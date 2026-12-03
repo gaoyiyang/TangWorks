@@ -636,12 +636,17 @@ export const defaultAutomationsBackend: AutomationsBackend = {
 // Store & Navigation
 // ---------------------------------------------------------------------------
 
+type AutomationSettingsPrefill = Pick<
+  AgentTask,
+  "projectRoot" | "isolation" | "base" | "provider" | "config" | "mcpOverrides" | "skillOverrides" | "memoryOverrides"
+>;
+
 export interface AutomationDialogRequest {
   open: boolean;
   editing: AgentAutomation_Serialize | null;
   prefillPrompt: string;
   prefillName: string;
-  prefillTask: AgentTask | null;
+  prefillSettings: AutomationSettingsPrefill | null;
 }
 
 interface AutomationsState {
@@ -666,7 +671,7 @@ export const useAutomations = create<AutomationsState>(() => ({
     editing: null,
     prefillPrompt: "",
     prefillName: "",
-    prefillTask: null,
+    prefillSettings: null,
   },
 }));
 
@@ -701,7 +706,7 @@ export function openAutomationDialog(opts?: {
   editing?: AgentAutomation_Serialize | null;
   prefillPrompt?: string;
   prefillName?: string;
-  prefillTask?: AgentTask | null;
+  prefillSettings?: AutomationSettingsPrefill | null;
 }): void {
   useAutomations.setState({
     dialog: {
@@ -709,7 +714,7 @@ export function openAutomationDialog(opts?: {
       editing: opts?.editing ?? null,
       prefillPrompt: opts?.prefillPrompt ?? "",
       prefillName: opts?.prefillName ?? "",
-      prefillTask: opts?.prefillTask ?? null,
+      prefillSettings: opts?.prefillSettings ?? null,
     },
   });
 }
