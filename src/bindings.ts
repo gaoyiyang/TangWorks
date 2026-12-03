@@ -17458,6 +17458,8 @@ export type SymbolMatch = {
 	path: IpcPath,
 	relPath: string,
 	range: Range,
+	/**  Whether the declaration carries its implementation (not a C/C++ prototype). */
+	definition: boolean,
 	score: number,
 	/**  Matched char indices within `name`. */
 	indices: number[],
