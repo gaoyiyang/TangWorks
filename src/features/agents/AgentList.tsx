@@ -49,6 +49,7 @@ import {
   afterRemove,
   matchesQuery,
   sortAgents,
+  tauriCommands,
   type CommandsBackend,
   type RegistryBackend,
 } from "./registry";
@@ -176,7 +177,12 @@ export function AgentList({
   registry: RegistryBackend;
   onChanged?: () => void;
 }) {
-  const [providers, setProviders] = useState<AgentProvider[] | null>(null);
+  // 若 store 中已有已探测的 providers 缓存，打开设置页立刻秒出，不再白屏转圈等待
+  const [providers, setProviders] = useState<AgentProvider[] | null>(() => {
+    if (backend !== tauriCommands) return null;
+    const cached = useAgents.getState().providers;
+    return cached.length > 0 ? cached : null;
+  });
   const [error, setError] = useState<string | null>(null);
   const [registry, setRegistry] = useState<AgentRegistry | null>(null);
   const [registryError, setRegistryError] = useState<string | null>(null);

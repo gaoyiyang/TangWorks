@@ -722,6 +722,220 @@ pub fn copilot_sessions(copilot_home: &Path, home: Option<&Path>, root: &Path) -
     copilot_sessions_for_roots(copilot_home, home, std::slice::from_ref(&key)).remove(&key).unwrap_or_default()
 }
 
+/// 简易百分号解码（支持中文目录如 `file:///D:/work/project/%E5%85%AC%E8%AF%81/gongzheng`）
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
+        {
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// 解析 Antigravity `workspace_uris` 中的首个本地路径（对齐 Codeg `parsers/antigravity.rs`）
+fn parse_file_uri_path(uri: &str) -> Option<PathBuf> {
+    let raw = uri.strip_prefix("file://")?;
+    let decoded = percent_decode_utf8(raw);
+    #[cfg(windows)]
+    let path_str = {
+        let trimmed = decoded.strip_prefix('/').unwrap_or(&decoded);
+        trimmed.replace('/', "\\")
+    };
+    #[cfg(not(windows))]
+    let path_str = decoded;
+    if path_str.is_empty() { None } else { Some(PathBuf::from(path_str)) }
+}
+
+fn norm_match_key(p: &Path) -> String {
+    let canon = dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = canon.to_string_lossy().replace('\\', "/");
+    let trimmed = s.trim_end_matches('/');
+    if cfg!(windows) { trimmed.to_lowercase() } else { trimmed.to_owned() }
+}
+
+fn path_belongs_to_root(cwd: &Path, root_key: &str) -> bool {
+    let ck = norm_match_key(cwd);
+    ck == root_key || ck.starts_with(&format!("{root_key}/"))
+}
+
+async fn read_antigravity_summary_rows(db_path: &Path) -> Vec<(String, String, String)> {
+    use sqlx::{Connection, Row};
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(db_path)
+        .read_only(true)
+        .create_if_missing(false)
+        .busy_timeout(std::time::Duration::from_millis(200));
+    let Ok(mut conn) = sqlx::SqliteConnection::connect_with(&options).await else {
+        return Vec::new();
+    };
+    let rows = sqlx::query(
+        "SELECT conversation_id, COALESCE(title, ''), COALESCE(workspace_uris, '') FROM conversation_summaries",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap_or_default();
+    let _ = conn.close().await;
+    rows.into_iter()
+        .filter_map(|row| {
+            let id: String = row.try_get(0).ok()?;
+            let title: String = row.try_get(1).unwrap_or_default();
+            let uris: String = row.try_get(2).unwrap_or_default();
+            Some((id, title, uris))
+        })
+        .collect()
+}
+
+/// 批量扫描 Google Antigravity (`agy`) 历史会话（对齐 Codeg `parsers/antigravity.rs`：读取 `~/.gemini/antigravity-cli/conversation_summaries.db`）
+pub fn antigravity_sessions_for_roots(home: &Path, roots: &[PathBuf]) -> HashMap<PathBuf, Vec<ExternalSession>> {
+    let mut by_root: HashMap<PathBuf, Vec<ExternalSession>> = roots.iter().map(|r| (r.clone(), Vec::new())).collect();
+    if roots.is_empty() {
+        return by_root;
+    }
+    let gemini_home = std::env::var_os("GEMINI_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".gemini"));
+    let cli_dir = gemini_home.join("antigravity-cli");
+    let summary_db = cli_dir.join("conversation_summaries.db");
+    if !summary_db.is_file() {
+        return by_root;
+    }
+
+    let rows = match tokio::runtime::Handle::try_current() {
+        Ok(handle) => tokio::task::block_in_place(|| handle.block_on(read_antigravity_summary_rows(&summary_db))),
+        Err(_) => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map(|rt| rt.block_on(read_antigravity_summary_rows(&summary_db)))
+            .unwrap_or_default(),
+    };
+    let conv_dir = cli_dir.join("conversations");
+    let root_keys: Vec<String> = roots.iter().map(|r| norm_match_key(r)).collect();
+
+    for (session_id, raw_title, uris_json) in rows {
+        let uris: Vec<String> = serde_json::from_str(&uris_json).unwrap_or_default();
+        let cwd_path = uris.iter().find_map(|u| parse_file_uri_path(u));
+        let Some(cwd_path) = cwd_path else { continue };
+        let hits: Vec<usize> = root_keys
+            .iter()
+            .enumerate()
+            .filter_map(|(i, rk)| path_belongs_to_root(&cwd_path, rk).then_some(i))
+            .collect();
+        if hits.is_empty() {
+            continue;
+        }
+        let db_file = conv_dir.join(format!("{session_id}.db"));
+        let updated_ms = if db_file.is_file() { mtime(&db_file) } else { mtime(&summary_db) };
+        let title = if raw_title.trim().is_empty() {
+            format!("Antigravity session {}", &session_id[..session_id.len().min(8)])
+        } else {
+            short(&raw_title)
+        };
+        let session = ExternalSession {
+            provider: "antigravity".to_owned(),
+            session_id,
+            title,
+            cwd: Some(cwd_path.to_string_lossy().into_owned()),
+            updated_ms,
+            in_use: false,
+        };
+        for idx in hits {
+            if let Some(list) = by_root.get_mut(&roots[idx]) {
+                list.push(session.clone());
+            }
+        }
+    }
+    by_root
+}
+
+/// 批量扫描 Gemini CLI 历史会话（对齐 Codeg `parsers/gemini.rs`：读取 `~/.gemini/projects.json` 与 `tmp/<slug>/chats/session-*.json`）
+pub fn gemini_sessions_for_roots(home: &Path, roots: &[PathBuf]) -> HashMap<PathBuf, Vec<ExternalSession>> {
+    let mut by_root: HashMap<PathBuf, Vec<ExternalSession>> = roots.iter().map(|r| (r.clone(), Vec::new())).collect();
+    if roots.is_empty() {
+        return by_root;
+    }
+    let gemini_dir = home.join(".gemini");
+    let projects_file = gemini_dir.join("projects.json");
+    let Ok(raw) = std::fs::read_to_string(&projects_file) else {
+        return by_root;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return by_root;
+    };
+    let Some(projects_obj) = val.get("projects").and_then(|p| p.as_object()).or_else(|| val.as_object()) else {
+        return by_root;
+    };
+    let tmp_dir = gemini_dir.join("tmp");
+    let root_keys: Vec<String> = roots.iter().map(|r| norm_match_key(r)).collect();
+
+    for (proj_path_str, slug_val) in projects_obj {
+        let Some(slug) = slug_val.as_str() else { continue };
+        let proj_path = Path::new(proj_path_str);
+        let hits: Vec<usize> = root_keys
+            .iter()
+            .enumerate()
+            .filter_map(|(i, rk)| path_belongs_to_root(proj_path, rk).then_some(i))
+            .collect();
+        if hits.is_empty() {
+            continue;
+        }
+        let chats_dir = tmp_dir.join(slug).join("chats");
+        let Ok(entries) = std::fs::read_dir(&chats_dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("session-") || !name.ends_with(".json") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+            let session_id = doc
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| name.trim_end_matches(".json").to_owned());
+            let first_msg = doc
+                .get("messages")
+                .and_then(|m| m.as_array())
+                .and_then(|arr| {
+                    arr.iter().find_map(|msg| {
+                        let ty = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        if ty != "user" {
+                            return None;
+                        }
+                        msg.get("content").and_then(|c| c.as_str()).map(short)
+                    })
+                })
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| format!("Gemini session {}", &session_id[..session_id.len().min(8)]));
+            let session = ExternalSession {
+                provider: "gemini".to_owned(),
+                session_id,
+                title: first_msg,
+                cwd: Some(proj_path_str.clone()),
+                updated_ms: mtime(&path),
+                in_use: false,
+            };
+            for &idx in &hits {
+                if let Some(list) = by_root.get_mut(&roots[idx]) {
+                    list.push(session.clone());
+                }
+            }
+        }
+    }
+    by_root
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

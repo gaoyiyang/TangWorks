@@ -225,7 +225,7 @@ export function TangWorksWorkbenchView() {
   const [justAddedPath, setJustAddedPath] = useState<string | null>(null);
   const [importingId, setImportingId] = useState<string | null>(null);
   const [importQuery, setImportQuery] = useState("");
-  const [importProvider, setImportProvider] = useState<"all" | "claude" | "codex" | "copilot">("all");
+  const [importProvider, setImportProvider] = useState<string>("all");
   const [importOnlyNew, setImportOnlyNew] = useState(false);
   const [importCollapsedFolders, setImportCollapsedFolders] = useState<Record<string, boolean>>({});
   const [extraExternal, setExtraExternal] = useState<ExternalSession[]>([]);
@@ -1261,6 +1261,23 @@ export function TangWorksWorkbenchView() {
       )
       .sort((a, b) => (b.ext.updatedMs ?? 0) - (a.ext.updatedMs ?? 0));
   }, [allTasks, extraExternal, importOnlyNew, importProvider, importQuery, project?.root, snapshot, targetProjectRoot]);
+
+  /** 动态汇总导入面板可用的智能体筛选列表（支持 agy / gemini / claude / codex / copilot 及所有已发现类型） */
+  const importProviderOptions = useMemo(() => {
+    const base = ["all", "claude", "codex", "antigravity", "gemini", "copilot"];
+    const set = new Set<string>(base);
+    for (const proj of snapshot?.projects ?? []) {
+      for (const wt of proj.worktrees) {
+        for (const ext of wt.externalSessions) {
+          if (ext.provider) set.add(ext.provider);
+        }
+      }
+    }
+    for (const ext of extraExternal) {
+      if (ext.provider) set.add(ext.provider);
+    }
+    return Array.from(set);
+  }, [extraExternal, snapshot]);
 
   /** 按文件夹归组的可导入会话列表（对齐 Codeg `import-sessions-window.tsx` 的按目录折叠与目录级全选） */
   const importFolderGroups = useMemo(() => {
@@ -2574,14 +2591,14 @@ export function TangWorksWorkbenchView() {
                   placeholder={tx("Search history sessions by title or project…")}
                   aria-label={tx("Search history sessions by title or project…")}
                 />
-                {(["all", "claude", "codex", "copilot"] as const).map((prov) => (
+                {importProviderOptions.map((prov) => (
                   <button
                     key={prov}
                     type="button"
                     className={clsx(styles.limitChip, importProvider === prov && styles.limitChipActive)}
                     onClick={() => setImportProvider(prov)}
                   >
-                    {prov === "all" ? <T>All</T> : prov}
+                    {prov === "all" ? <T>All</T> : prov === "antigravity" ? "Antigravity (agy)" : prov}
                   </button>
                 ))}
                 <button

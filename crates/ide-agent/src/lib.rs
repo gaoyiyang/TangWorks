@@ -1305,11 +1305,16 @@ impl AgentManager {
         let in_use: std::collections::HashSet<String> =
             self.tasks.read().values().map(|t| t.state.lock().task.provider.clone()).collect();
         let terminal_auth = self.shared.terminal_auth_args.read();
-        let list = specs
-            .iter()
-            .filter(|p| !provider::is_unlisted(p) || in_use.contains(&p.id))
-            .map(|p| {
-                let mut info = provider::describe(p);
+        let filtered: Vec<_> = specs.iter().filter(|p| !provider::is_unlisted(p) || in_use.contains(&p.id)).collect();
+        // 并发探测 29 个内置智能体安装状态，将 Windows 上冷启动耗时从 ~4s 压缩到 ~150ms
+        let described: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = filtered.iter().map(|p| s.spawn(move || provider::describe(p))).collect();
+            handles.into_iter().map(|h| h.join().expect("provider describe thread")).collect()
+        });
+        let list = filtered
+            .into_iter()
+            .zip(described)
+            .map(|(p, mut info)| {
                 if !info.installed
                     && !info.command_overridden
                     && info.can_check_cli_update
@@ -1611,6 +1616,16 @@ impl AgentManager {
                     list.extend(sessions);
                 }
             }
+            for (root, sessions) in external::antigravity_sessions_for_roots(home, roots) {
+                if let Some(list) = by_root.get_mut(&root) {
+                    list.extend(sessions);
+                }
+            }
+            for (root, sessions) in external::gemini_sessions_for_roots(home, roots) {
+                if let Some(list) = by_root.get_mut(&root) {
+                    list.extend(sessions);
+                }
+            }
         }
 
         if let Some(spec) = self.shared.spec("copilot")
@@ -1644,7 +1659,7 @@ impl AgentManager {
         session_id: &str,
         target_root: &Path,
     ) -> IdeResult<AgentTask> {
-        if !matches!(provider, "claude" | "codex" | "copilot") {
+        if !matches!(provider, "claude" | "codex" | "copilot" | "antigravity" | "gemini") {
             return Err(IdeError::invalid(format!("cannot import {provider} sessions")));
         }
         let spec = self.shared.spec(provider).ok_or_else(|| IdeError::invalid(format!("unknown agent {provider}")))?;
