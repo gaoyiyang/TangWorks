@@ -5387,6 +5387,7 @@
   "Tomcat did not confirm the deployment change for {name}.": "Tomcat did not confirm the deployment change for {name}.",
   "Next line / next suggestion": "Next line / next suggestion",
   "Previous line / previous suggestion": "Previous line / previous suggestion",
+<<<<<<< HEAD
   "TangWorks Mode": "TangWorks Mode",
   "Toggle TangWorks Workbench / Editor Mode": "Toggle TangWorks Workbench / Editor Mode",
   "TangWorks Workbench / Editor Switcher": "TangWorks Workbench / Editor Switcher",
@@ -5567,5 +5568,8 @@
   "Add a folder or select a workspace to browse its files.": "Add a folder or select a workspace to browse its files.",
   "Resize left sidebar": "Resize left sidebar",
   "Resize right inspector": "Resize right inspector",
-  "Workspace navigation": "Workspace navigation"
+  "Workspace navigation": "Workspace navigation",
+  "Maven build scripts found": "Maven build scripts found",
+  "Gradle build scripts found": "Gradle build scripts found",
+  "Load Gradle Project": "Load Gradle Project"
 }
