@@ -149,7 +149,7 @@ export function activate(): () => void {
     registerToolWindow({
       id: DOCUMENTATION_WINDOW,
       title: "Documentation",
-      icon: "info",
+      icon: "toolwindow-documentation",
       anchor: "right",
       secondary: true,
       stripe: "onUse",
