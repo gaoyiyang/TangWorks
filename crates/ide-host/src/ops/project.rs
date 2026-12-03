@@ -306,6 +306,10 @@ fn refresh_workspace(project: &Project) {
 
 /// Records `project` in `recent` (its branch, unless attached to a workspace, and display name).
 pub fn record_recent(recent: &ide_workspace::RecentProjects, project: &Project) -> IdeResult<()> {
+    // 锐唐阁内置无项目「自由聊天」目录不记入最近项目列表
+    if project.root.file_name().and_then(|n| n.to_str()) == Some("tangworks-chats") {
+        return Ok(());
+    }
     let info = info(project);
     let attached = info.workspace.as_ref().is_some_and(|w| !w.is_container(&project.root));
     let branch = if attached {

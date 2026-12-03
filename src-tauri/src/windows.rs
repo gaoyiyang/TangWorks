@@ -263,6 +263,10 @@ pub(crate) fn saved_remote(path: &Path) -> Option<RemoteLaunch> {
 /// What reopening `path` should launch. A remote location is recognised before any stat,
 /// so a WSL share that is down still comes back as a remote project.
 pub(crate) fn saved_project_launch(path: &Path) -> Option<Launch> {
+    // 锐唐阁内置无项目「自由聊天」目录不参与启动自动恢复，避免跳过启动模式选择页
+    if path.file_name().and_then(|n| n.to_str()) == Some("tangworks-chats") {
+        return None;
+    }
     if let Some(remote) = saved_remote(path) {
         return Some(Launch { remote: Some(remote), ..Default::default() });
     }

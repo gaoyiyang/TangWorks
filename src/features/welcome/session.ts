@@ -9,11 +9,19 @@ import { commands, isCancelled, isTauri, type Settings } from "@/platform/ipc";
 import { closeProject, openProject, startupLaunchHandled, useProject } from "@/platform/project";
 import { connectRemote, projectLocation, resolveRemoteLocation, useRemoteProgress } from "@/platform/remote";
 import { notifications } from "@/workbench/contributions";
+import { getRememberedStartupMode } from "@/workbench/tangworksMode";
 
 const SESSION_KEY = "openidea.session.openProject";
 const PREF_KEY = "openidea.welcome.reopenLastProject";
 /** Per-window (sessionStorage): the project this window shows, restored when the webview reloads. */
 const WINDOW_KEY = "openidea.window.project";
+
+/** 判断路径是否为锐唐阁内置的无项目「自由聊天」目录（绝不记录为最近项目，也不在启动时自动恢复） */
+function isInternalChatDir(path: string | null | undefined): boolean {
+  if (!path) return false;
+  const trimmed = path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  return trimmed.endsWith("/tangworks-chats") || trimmed === "tangworks-chats";
+}
 
 function windowProject(value?: string | null): string | null {
   try {
@@ -61,15 +69,20 @@ export function reopenEnabled(settings: Settings | null | undefined, pref: boole
 
 /** Keeps the remembered project in sync: set while a project is open, cleared on explicit close. */
 export function trackSession(): () => void {
+  // 清理之前误写入的内置自由聊天目录，防止下次启动跳过打开模式选择页
+  if (isInternalChatDir(read(SESSION_KEY))) write(SESSION_KEY, null);
+  if (isInternalChatDir(windowProject())) windowProject(null);
   const root = projectLocation(useProject.getState().project?.root);
-  if (root) {
+  if (root && !isInternalChatDir(root)) {
     write(SESSION_KEY, root);
     windowProject(root);
   }
   return useProject.subscribe((s, prev) => {
     // A remote project is remembered by its location (`ssh://…`), reopened over SSH.
-    const now = projectLocation(s.project?.root);
-    const before = projectLocation(prev.project?.root);
+    const rawNow = projectLocation(s.project?.root);
+    const rawBefore = projectLocation(prev.project?.root);
+    const now = isInternalChatDir(rawNow) ? null : rawNow;
+    const before = isInternalChatDir(rawBefore) ? null : rawBefore;
     if (now === before) return;
     if (now) write(SESSION_KEY, now);
     else if (before && !useSession.getState().reopening) write(SESSION_KEY, null);
@@ -108,14 +121,20 @@ export async function reopenLastProject(): Promise<void> {
   if (startup.project || startup.lightEdit) return;
   // A reloaded webview gets back its own project, whatever window it is.
   const own = windowProject();
-  if (own) {
+  if (own && !isInternalChatDir(own)) {
     await reopen(own);
     return;
   }
+  if (isInternalChatDir(own)) windowProject(null);
   // Secondary windows open the project they were created for (features/app/windows.ts).
   if (getCurrentWindow().label !== "main") return;
+  // 若用户尚未勾选「记住启动模式」，主窗口启动应展示工作台/编辑器模式选择页，而不是直接恢复上次项目
+  if (getRememberedStartupMode() !== "editor") return;
   const path = lastSessionProject();
-  if (!path) return;
+  if (!path || isInternalChatDir(path)) {
+    if (isInternalChatDir(path)) write(SESSION_KEY, null);
+    return;
+  }
   let settings: Settings | null = null;
   try {
     settings = await commands.settingsGet();
