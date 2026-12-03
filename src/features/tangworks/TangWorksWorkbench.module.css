@@ -1,0 +1,1561 @@
+/**
+ * 锐唐阁 (TangWorks) Codeg 风格多项目工作台样式。
+ * 严格遵循 OpenIDEA `src/styles/tokens.css` 颜色令牌与 Islands 浮岛体系，零硬编码色值。
+ */
+
+.workbench {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr) 316px calc(var(--stripe-icon-button) + var(--island-gap));
+  gap: var(--island-gap);
+  /* 保持背景透明以完整透出外层 .framed 的顶部项目渐变与 --bg-frame，与原生编辑器无缝一致 */
+  padding: 0 0 var(--island-gap) var(--island-gap);
+  background: transparent;
+  color: var(--fg);
+  overflow: hidden;
+}
+
+.workbenchNoRight {
+  grid-template-columns: 300px minmax(0, 1fr) calc(var(--stripe-icon-button) + var(--island-gap));
+}
+
+@media (max-width: 1120px) {
+  .workbench {
+    grid-template-columns: 256px minmax(0, 1fr) calc(var(--stripe-icon-button) + var(--island-gap));
+  }
+  .workbench > aside:nth-of-type(2) {
+    display: none;
+  }
+}
+
+/* OpenIDEA 原生 Islands 无边框圆角浮岛（靠 --bg-island 与 --bg-frame 的层次过渡，避免硬边框割裂） */
+.island {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-island);
+  border: none;
+  border-radius: var(--island-radius);
+  overflow: hidden;
+}
+
+.centerIsland {
+  background: var(--bg-editor, var(--bg-island));
+}
+
+/* 左浮岛顶部 Codeg 快捷操作列表 */
+.navActions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: var(--space-2) var(--space-2) var(--space-1-5);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.navActionBtn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 28px;
+  padding: 0 var(--space-2);
+  border: none;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.navActionBtn:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+
+.navActionBusy {
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-selected);
+  color: var(--accent);
+  pointer-events: none;
+}
+
+.navActionBusy::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent) 18%, transparent) 50%,
+    transparent 100%
+  );
+  animation: tangworksSweep 1.1s ease-in-out infinite;
+}
+
+@keyframes tangworksSweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+.justAddedRow {
+  animation: tangworksAddedPulse 2.2s ease-out;
+}
+
+@keyframes tangworksAddedPulse {
+  0% {
+    background: color-mix(in srgb, var(--accent) 28%, transparent);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  65% {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  100% {
+    background: transparent;
+    box-shadow: none;
+  }
+}
+
+.folderNoticeBar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin: 0 var(--space-1-5) var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm, 5px);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: var(--bg-selected);
+  color: var(--fg-strong);
+  font-size: var(--fs-tiny);
+}
+
+.topLevelProjectBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.importPanel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  overflow: hidden;
+}
+
+.importHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.importControls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.importList {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.importRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2-5);
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+
+.importRow:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.importRowMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.importRowTop {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.importRowMeta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+}
+
+.navActionActive {
+  background: var(--bg-selected);
+  color: var(--fg-strong);
+}
+
+.treeToolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1-5) var(--space-2);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.treeScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-1-5) var(--space-1-5) var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.sectionBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  margin-top: var(--space-1-5);
+  padding: 0 var(--space-1);
+}
+
+.sectionToggleBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 24px;
+  padding: 0 var(--space-1);
+  border: none;
+  border-radius: var(--radius-sm, 5px);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sectionToggleBtn:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+
+.inlineForm {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-1-5);
+}
+
+.groupRowMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: 26px;
+  border: none;
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  padding: 0;
+}
+
+.emptyGroupHint {
+  padding: var(--space-0-5) var(--space-2) var(--space-1) var(--space-4);
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+}
+
+.assignBar {
+  padding: var(--space-0-5) var(--space-1-5) var(--space-1) var(--space-4);
+}
+
+.assignSelect {
+  width: 100%;
+  height: 24px;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-sm, 5px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--fg-strong);
+  font-size: var(--fs-tiny);
+}
+
+.flatSectionList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 var(--space-0-5);
+}
+
+.recentProjectTag {
+  max-width: 72px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.groupBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid transparent;
+}
+
+.dropTarget {
+  border-color: var(--accent);
+  background: var(--bg-selected);
+}
+
+.groupRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: 26px;
+  padding: 0 var(--space-1-5);
+  border: none;
+  border-radius: var(--radius-sm, 5px);
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.groupRow:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+
+.projectBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: var(--space-2);
+}
+
+.worktreeBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: var(--space-2-5, 10px);
+}
+
+.treeRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  min-height: 26px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm, 5px);
+}
+
+.treeRow:hover {
+  background: var(--bg-hover);
+}
+
+.treeRowSelected {
+  background: var(--bg-selected);
+}
+
+.treeRowMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: 26px;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--fs-small);
+  cursor: pointer;
+  text-align: left;
+  padding: 0;
+}
+
+.treeLabel,
+.projectName,
+.wtLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.projectName {
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.wtLabel {
+  color: var(--fg-secondary);
+}
+
+.rowHoverActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+  flex-shrink: 0;
+}
+
+.treeRow:hover .rowHoverActions,
+.treeRow:focus-within .rowHoverActions {
+  opacity: 1;
+}
+
+.sessionList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: var(--space-3);
+}
+
+.sessionRowWrap {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: var(--radius-sm, 5px);
+}
+
+.sessionRowWrap:hover {
+  background: var(--bg-hover);
+}
+
+.sessionRowWrapActive {
+  background: var(--bg-selected);
+}
+
+.sessionRowWrap .rowHoverActions {
+  padding-right: 2px;
+}
+
+.sessionRowWrap:hover .rowHoverActions,
+.sessionRowWrap:focus-within .rowHoverActions {
+  opacity: 1;
+}
+
+.sessionRow {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: 26px;
+  padding: 0 var(--space-1-5);
+  border: none;
+  border-radius: var(--radius-sm, 5px);
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--fs-small);
+  cursor: pointer;
+  text-align: left;
+}
+
+.sessionRow:hover {
+  background: var(--bg-hover);
+}
+
+.sessionRowWrap .sessionRow:hover {
+  background: transparent;
+}
+
+.sessionRowActive {
+  background: var(--bg-selected);
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+
+.sessionRowWrapActive .sessionRowActive {
+  background: transparent;
+}
+
+.limitPopover {
+  margin: 0 var(--space-1-5) var(--space-1-5);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.limitPresets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.limitChip {
+  height: 22px;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--fg-secondary);
+  font-size: var(--fs-tiny);
+  cursor: pointer;
+}
+
+.limitChip:hover {
+  border-color: var(--border-strong);
+  color: var(--fg-strong);
+}
+
+.limitChipActive {
+  border-color: var(--accent);
+  background: var(--bg-selected);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.limitCustomRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1-5);
+  font-size: var(--fs-tiny);
+  color: var(--fg-secondary);
+}
+
+.limitNumInput {
+  width: 64px;
+  height: 22px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--fg-strong);
+  font-size: var(--fs-tiny);
+}
+
+.timeBucketLabel {
+  padding: var(--space-1) var(--space-1-5) 2px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--fg-muted);
+  letter-spacing: 0.02em;
+}
+
+.showMoreBtn {
+  height: 22px;
+  padding: 0 var(--space-1-5);
+  border: none;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--fs-tiny);
+  text-align: left;
+  cursor: pointer;
+}
+
+.showMoreBtn:hover {
+  background: var(--bg-hover);
+}
+
+.archivedMeta {
+  opacity: 0.72;
+}
+
+.sessionTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sessionAge {
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+
+.emptyWorktreeAction {
+  height: 24px;
+  padding: 0 var(--space-1-5);
+  border: none;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  text-align: left;
+  cursor: pointer;
+}
+
+.emptyWorktreeAction:hover {
+  background: var(--bg-hover);
+  color: var(--fg-secondary);
+}
+
+.leftFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  height: 32px;
+  padding: 0 var(--space-2);
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+  flex-shrink: 0;
+}
+
+.footerStats {
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+}
+
+/* 中央浮岛跨项目多标签栏 & 面包屑 */
+.canvasTabBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  height: 36px;
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-app);
+  flex-shrink: 0;
+}
+
+.canvasTabs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.canvasTab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 26px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-elev);
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.canvasTab:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+
+.canvasTabGroup {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  max-width: 220px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-elev);
+  color: var(--fg-secondary);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.canvasTabGroup:hover {
+  background: var(--bg-hover);
+}
+
+.canvasTabActive {
+  border-color: var(--accent);
+  background: var(--bg-selected);
+  color: var(--fg-strong);
+}
+
+.canvasTabBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 100%;
+  padding: 0 var(--space-1-5) 0 var(--space-2);
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: var(--fs-small);
+  font-weight: 500;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.canvasTabTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvasTabClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.canvasTabClose:hover {
+  color: var(--fg-strong);
+  background: var(--bg-hover);
+}
+
+/* 中央 Chat / CLI 切换开关 */
+.chatCliSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+}
+
+.chatCliBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 22px;
+  padding: 0 var(--space-2);
+  border: none;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: var(--fs-tiny);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chatCliBtn:hover {
+  color: var(--fg-strong);
+}
+
+.chatCliBtnActive {
+  background: var(--accent);
+  color: var(--fg-on-accent, var(--fg-strong));
+}
+
+/* 面包屑与内联分支 / 工作树切换浮层 */
+.breadcrumbWrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.branchTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 22px;
+  padding: 0 var(--space-1-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 5px);
+  background: var(--bg-app);
+  color: var(--accent);
+  font-size: var(--fs-small);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.branchTrigger:hover,
+.branchTriggerOpen {
+  border-color: var(--accent);
+  background: var(--bg-selected);
+}
+
+.wtPopover {
+  position: absolute;
+  top: 100%;
+  left: var(--space-2);
+  right: var(--space-2);
+  z-index: 40;
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) 1px minmax(220px, 0.9fr);
+  gap: var(--space-2-5, 10px);
+  padding: var(--space-2-5, 10px);
+  margin-top: var(--space-1);
+  border-radius: var(--radius-island, 10px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-popup, var(--bg-app));
+  box-shadow: var(--shadow-popup, 0 8px 24px color-mix(in srgb, var(--fg) 18%, transparent));
+}
+
+.wtPopoverCol {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.wtPopoverDivider {
+  background: var(--border);
+}
+
+.wtPopoverList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.wtOptionRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: 28px;
+  padding: 0 var(--space-2);
+  border: none;
+  border-radius: var(--radius-sm, 5px);
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--fs-small);
+  cursor: pointer;
+  text-align: left;
+}
+
+.wtOptionRow:hover {
+  background: var(--bg-hover);
+}
+
+.wtOptionRowActive {
+  background: var(--bg-selected);
+  color: var(--fg-strong);
+  font-weight: 600;
+}
+
+/* Codeg 风格智能体管理中心 & CLI 模式启动面板 */
+.agentsPanel,
+.cliLauncher {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-4, 16px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+}
+
+.agentsPanelHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+  flex-wrap: wrap;
+}
+
+.agentsPanelTitleCol {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.agentsPanelTitle {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.agentsPanelSub {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+}
+
+.customAgentForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3, 12px);
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--accent);
+  background: var(--bg-elev);
+}
+
+.formRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.envTextarea {
+  width: 100%;
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--fg-strong);
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny);
+  resize: vertical;
+  outline: none;
+}
+
+.envTextarea:focus {
+  border-color: var(--accent);
+}
+
+.agentCardsGrid,
+.cliGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: var(--space-2);
+}
+
+.agentCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2-5, 10px);
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.agentCardInstalled {
+  border-color: var(--border-strong);
+}
+
+.agentCardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.agentCardIdentity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.agentCardBadges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.agentCardActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-wrap: wrap;
+  margin-top: auto;
+}
+
+.agentEditBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.cliCard {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2-5, 10px);
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--fg);
+  cursor: pointer;
+  text-align: left;
+}
+
+.cliCard:hover {
+  border-color: var(--accent);
+  background: var(--bg-selected);
+}
+
+.errorBanner {
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
+
+.breadcrumbBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  height: 30px;
+  padding: 0 var(--space-2-5, 10px);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+  flex-shrink: 0;
+}
+
+.breadcrumbPath {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+}
+
+.breadcrumbProject {
+  font-weight: 600;
+  color: var(--fg-strong);
+  white-space: nowrap;
+}
+
+.breadcrumbSep {
+  color: var(--fg-muted);
+}
+
+.breadcrumbBranch {
+  color: var(--accent);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.breadcrumbFullPath {
+  margin-left: var(--space-1);
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvasBody {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 右浮岛检查器 & 最右侧 Codeg 垂直图标导轨 */
+.islandHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1-5);
+  height: 36px;
+  padding: 0 var(--space-2-5, 10px);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-app);
+  flex-shrink: 0;
+}
+
+.inspectorTitle {
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.headerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+.islandBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.embeddedToolHost {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.detailHero {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2-5, 10px);
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.detailTitleRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.detailTitleCol {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.detailTitle {
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--fg-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.statGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-1);
+  padding-top: var(--space-1-5);
+  border-top: 1px solid var(--border);
+}
+
+.statCell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.statVal {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-strong);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.statKey {
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+}
+
+/* 右侧工具条完全对齐 OpenIDEA 原生 Stripe：透明融入 --bg-frame，无硬边框与割裂接缝 */
+.rightRail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-0-5) 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+}
+
+.railBtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--stripe-icon-button);
+  height: var(--stripe-icon-button);
+  border: none;
+  border-radius: var(--radius-toolbar-button);
+  background: transparent;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+
+.railBtn:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+
+.railBtnActive {
+  background: var(--bg-selected);
+  color: var(--accent);
+}
+
+.railDot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+/* 通用列表与控件样式 */
+.sectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.sectionLabel {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-secondary);
+}
+
+.searchInput {
+  width: 100%;
+  height: 26px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--fg-strong);
+  font-size: var(--fs-small);
+  outline: none;
+}
+
+.searchInput:focus {
+  border-color: var(--accent);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.rowItem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid transparent;
+  background: var(--bg-elev);
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+}
+
+.rowItem:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.rowTop {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.rowName {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  color: var(--fg-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowSub {
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.miniCount {
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg-popup);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fg-muted);
+  flex-shrink: 0;
+}
+
+.dotLive {
+  background: var(--success);
+}
+
+.dotAccent {
+  background: var(--accent);
+}
+
+.pill {
+  padding: 1px var(--space-1-5);
+  border-radius: var(--radius-sm, 4px);
+  font-size: var(--fs-tiny);
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  color: var(--fg-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 1px var(--space-1-5);
+  border-radius: var(--radius-sm, 4px);
+  font-size: var(--fs-tiny);
+  background: var(--bg-popup);
+  border: 1px solid var(--border-strong);
+  color: var(--fg-secondary);
+  white-space: nowrap;
+}
+
+.badgeLive {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 45%, transparent);
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+}
+
+.highlightCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--accent);
+  background: var(--bg-selected);
+}
+
+.highlightCardText {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.mcpHero {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2-5, 10px);
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+}
+
+.mcpDesc {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+  line-height: 1.45;
+}
+
+.mcpActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-wrap: wrap;
+}
+
+.copiedNotice {
+  font-size: var(--fs-tiny);
+  color: var(--success);
+}
+
+.mcpRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.mcpRowInfo {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  flex: 1;
+}
+
+.toggleChip {
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-app);
+  color: var(--fg-secondary);
+  font-size: var(--fs-tiny);
+  cursor: pointer;
+}
+
+.toggleChipOn {
+  border-color: color-mix(in srgb, var(--success) 45%, transparent);
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--success);
+}
+
+.toolList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  max-height: 260px;
+  overflow-y: auto;
+  padding-right: var(--space-1);
+}
+
+.toolTag {
+  padding: 2px var(--space-1-5);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  color: var(--fg-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny);
+}
+
+.emptyHint {
+  padding: var(--space-2);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+/* TitleBar 双模式切换胶囊（原生融入 OpenIDEA 40px 标题栏） */
+.modeSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding: 2px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--bg-app) 70%, transparent);
+}
+
+.modeBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 22px;
+  padding: 0 var(--space-2);
+  border: none;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.modeBtn:hover {
+  color: var(--fg-strong);
+  background: var(--bg-hover);
+}
+
+.modeBtnActive {
+  background: var(--accent);
+  color: var(--fg-on-accent, var(--fg-strong));
+}
+
+.modeBtnActive:hover {
+  background: var(--accent);
+  color: var(--fg-on-accent, var(--fg-strong));
+}
+
+.rowNameWithIcon {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Pointer 拖拽时的悬浮跟随标签（绕过 WebView2 原生文件拖放限制） */
+.dragGhost {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 4px 10px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-popup);
+  border: 1px solid var(--accent);
+  color: var(--fg-strong);
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  box-shadow: var(--shadow-popup, 0 6px 18px rgba(0, 0, 0, 0.32));
+  white-space: nowrap;
+}

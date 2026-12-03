@@ -1,0 +1,327 @@
+/* Linked, not inlined in index.html: release builds hash inline <style> blocks into the CSP,
+   which voids style-src 'unsafe-inline' and blocks the editor's runtime-injected styles. */
+/* Start-up splash over the page until the window's launch project is open (platform/splash.ts).
+   Until tokens load, the colours are the last theme's --bg-frame / --fg-muted that boot.js
+   restored as --boot-*, else these built-in TangWorks sapphire defaults. */
+body,
+.splash {
+  background: var(--bg-frame, var(--boot-frame, #eaf0f7));
+}
+:root[data-theme="dark"] :is(body, .splash) {
+  background: var(--bg-frame, var(--boot-frame, #1b222d));
+}
+:root:is([data-theme="dark-hc"], [data-theme="dark"][data-contrast="high"]) :is(body, .splash) {
+  background: var(--bg-frame, var(--boot-frame, #1a1b1e));
+}
+.splash {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--splash-gap, 18px);
+  padding-bottom: var(--splash-offset, 34px);
+  box-sizing: border-box;
+  color: var(--fg-strong, var(--boot-fg, #18212e));
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+  overflow: hidden;
+  background-image:
+    radial-gradient(620px 360px at 50% 42%, rgb(0 104 192 / 0.14), transparent 72%),
+    radial-gradient(320px 220px at 50% 46%, rgb(77 163 255 / 0.1), transparent 70%);
+  animation: splash-in 220ms ease-out both;
+  transition:
+    opacity 240ms cubic-bezier(0.4, 0, 0.2, 1),
+    transform 240ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+:root[data-theme^="dark"] .splash {
+  color: var(--fg-strong, var(--boot-fg, #e2eaf4));
+  background-image:
+    radial-gradient(660px 380px at 50% 42%, rgb(0 104 192 / 0.28), transparent 72%),
+    radial-gradient(340px 240px at 50% 46%, rgb(77 163 255 / 0.16), transparent 70%);
+}
+.splash.splash-out {
+  opacity: 0;
+  transform: scale(1.025);
+  pointer-events: none;
+}
+/* A question asked while the window opens (Trust Project?) shows over the splash (platform/splash.ts). */
+.splash.splash-under-dialogs {
+  z-index: calc(var(--z-dialog, 900) - 1);
+}
+
+/* 锐唐阁星环轨道开屏舞台 */
+.splash-stage {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.splash-aura {
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgb(0 104 192 / 0.42) 0%, rgb(77 163 255 / 0.16) 46%, transparent 72%);
+  filter: blur(10px);
+  animation: splash-pulse 2.2s ease-in-out infinite;
+}
+.splash-ring {
+  position: absolute;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  pointer-events: none;
+}
+.splash-ring-outer {
+  inset: 0;
+  border-top-color: rgb(0 104 192 / 0.72);
+  border-right-color: rgb(77 163 255 / 0.34);
+  animation: splash-orbit-cw 2.6s linear infinite;
+}
+.splash-ring-inner {
+  inset: 10px;
+  border-bottom-color: rgb(77 163 255 / 0.85);
+  border-left-color: rgb(0 104 192 / 0.35);
+  animation: splash-orbit-ccw 1.9s linear infinite;
+}
+.splash-badge {
+  position: relative;
+  width: var(--splash-logo-size, 68px);
+  height: var(--splash-logo-size, 68px);
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow:
+    0 12px 30px -6px rgb(0 104 192 / 0.45),
+    0 0 0 1px rgb(255 255 255 / 0.22) inset;
+  animation: splash-badge-in 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.splash-logo {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.splash-glyph {
+  transform-origin: 50% 50%;
+  animation: splash-glyph-in 560ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+}
+.splash-sheen {
+  position: absolute;
+  inset: -40% -80%;
+  background: linear-gradient(115deg, transparent 38%, rgb(255 255 255 / 0.42) 50%, transparent 62%);
+  transform: translateX(-100%);
+  animation: splash-sheen 1.6s cubic-bezier(0.4, 0, 0.2, 1) 180ms infinite;
+  pointer-events: none;
+}
+
+/* 锐唐阁启动页品牌字标 */
+.splash-wordmark {
+  font: 700 20px / 1.2 var(--font-ui, "Segoe UI", system-ui, -apple-system, sans-serif);
+  letter-spacing: 0.08em;
+  color: inherit;
+  animation: splash-word-in 480ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both;
+}
+
+.splash-bar {
+  width: var(--splash-bar-width, 152px);
+  height: var(--splash-bar-height, 3px);
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgb(0 104 192 / 0.16);
+}
+:root[data-theme^="dark"] .splash-bar {
+  background: rgb(77 163 255 / 0.18);
+}
+/* Fake progress: eases towards ~92% over the 4 s cap; hideSplash() fills it before fading out. */
+.splash-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    var(--boot-accent, var(--accent, #0068c0)) 0%,
+    #4da3ff 55%,
+    var(--boot-accent, var(--accent, #0068c0)) 100%
+  );
+  background-size: 200% 100%;
+  box-shadow: 0 0 10px rgb(0 104 192 / 0.55);
+  transform-origin: left;
+  animation:
+    splash-fill var(--splash-progress-duration, 4s) var(--splash-progress-easing, cubic-bezier(0.1, 0.7, 0.3, 1)) both,
+    splash-bar-shimmer 1.2s linear infinite;
+}
+
+/* Settings window: a dialog, not a launch. Only the bar, and only if loading takes a while. */
+:root[data-window="settings"] .splash:not(.boot-error) {
+  animation-delay: 400ms;
+  background-image: none;
+}
+:root[data-window="settings"] .splash:not(.boot-error) > :not(.splash-bar) {
+  display: none;
+}
+
+@keyframes splash-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes splash-badge-in {
+  from {
+    opacity: 0;
+    transform: scale(0.76) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+@keyframes splash-glyph-in {
+  from {
+    opacity: 0;
+    transform: scale(0.86) rotate(-14deg);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+@keyframes splash-word-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+    letter-spacing: 0.22em;
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    letter-spacing: 0.08em;
+  }
+}
+@keyframes splash-orbit-cw {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes splash-orbit-ccw {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+@keyframes splash-pulse {
+  0%,
+  100% {
+    opacity: 0.65;
+    transform: scale(0.95);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+@keyframes splash-sheen {
+  0% {
+    transform: translateX(-110%);
+  }
+  55%,
+  100% {
+    transform: translateX(110%);
+  }
+}
+@keyframes splash-bar-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+@keyframes splash-fill {
+  from {
+    transform: scaleX(0.06);
+  }
+  to {
+    transform: scaleX(0.92);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splash,
+  .splash-aura,
+  .splash-ring,
+  .splash-badge,
+  .splash-glyph,
+  .splash-sheen,
+  .splash-wordmark {
+    animation: none;
+  }
+}
+
+.splash.boot-error {
+  align-items: stretch;
+  justify-content: center;
+  gap: 12px;
+  padding: 32px max(24px, calc((100vw - 560px) / 2));
+  overflow: auto;
+  animation: none;
+  background-image: none;
+  font: var(--fs-ui, 13px) / 1.5 var(--font-ui, system-ui, sans-serif);
+  -webkit-user-select: text;
+  user-select: text;
+}
+.boot-error h1 {
+  margin: 0;
+  color: var(--fg, inherit);
+  font-size: 20px;
+  font-weight: 600;
+}
+.boot-error p {
+  margin: 0;
+}
+.boot-error textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 140px;
+  height: 180px;
+  padding: 12px;
+  resize: vertical;
+  border: 1px solid var(--border-strong, currentColor);
+  border-radius: var(--radius-control, 4px);
+  background: var(--bg-input, transparent);
+  color: inherit;
+  font: 12px / 1.5 var(--font-mono, monospace);
+}
+.boot-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+.boot-error button {
+  padding: 6px 12px;
+  border: 1px solid var(--border-strong, currentColor);
+  border-radius: var(--radius-control, 4px);
+  background: var(--bg-elev, transparent);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.boot-error button:hover {
+  background: var(--bg-hover, transparent);
+}
+.boot-error a {
+  color: var(--link, inherit);
+  text-underline-offset: 3px;
+}
+.boot-error :is(button, a, textarea):focus-visible {
+  outline: 2px solid var(--focus-ring, var(--boot-accent, currentColor));
+  outline-offset: 2px;
+}

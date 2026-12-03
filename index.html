@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-color-theme="tangworks-light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TangWorks</title>
+    <script src="./boot.js"></script>
+    <link rel="stylesheet" href="./splash.css" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <div id="splash" class="splash" data-tauri-drag-region>
+      <div class="splash-stage" aria-hidden="true">
+        <span class="splash-aura"></span>
+        <span class="splash-ring splash-ring-outer"></span>
+        <span class="splash-ring splash-ring-inner"></span>
+        <div class="splash-badge">
+          <svg class="splash-logo" viewBox="6 6 88 88" aria-hidden="true">
+            <defs>
+              <linearGradient id="splash-tw-bg" x1="12" y1="8" x2="88" y2="94" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#0B74D0" />
+                <stop offset="52%" stop-color="#0068C0" />
+                <stop offset="100%" stop-color="#0057A8" />
+              </linearGradient>
+            </defs>
+            <rect x="6" y="6" width="88" height="88" rx="20" fill="url(#splash-tw-bg)" />
+            <path
+              class="splash-glyph splash-glyph-top"
+              fill="#FFFFFF"
+              d="M 29.5 34.5
+                 C 29.5 23.0, 39.2 16.5, 51.8 16.8
+                 C 68.2 17.2, 80.5 30.2, 80.5 47.6
+                 C 80.5 56.8, 77.2 64.2, 71.8 69.2
+                 C 74.6 62.4, 75.5 55.6, 74.5 48.2
+                 C 72.8 34.2, 62.6 24.4, 49.4 24.0
+                 C 40.8 23.8, 34.6 27.6, 33.8 32.8
+                 C 33.5 35.0, 35.4 36.2, 38.6 36.2
+                 L 54.6 36.2
+                 C 62.4 36.2, 67.2 40.4, 67.2 47.0
+                 C 67.2 52.4, 63.8 56.2, 58.2 57.5
+                 L 56.2 52.6
+                 C 59.8 51.8, 61.6 49.8, 61.6 46.8
+                 C 61.6 43.4, 59.0 41.4, 54.2 41.4
+                 L 46.2 41.4
+                 L 46.2 67.6
+                 L 40.0 67.6
+                 L 40.0 41.4
+                 L 36.8 41.4
+                 C 31.8 41.4, 29.5 38.6, 29.5 34.5 Z"
+            />
+            <path
+              class="splash-glyph splash-glyph-leg"
+              fill="#FFFFFF"
+              d="M 48.4 45.2
+                 C 51.6 50.6, 56.2 57.6, 61.8 63.4
+                 C 64.6 66.2, 67.2 68.4, 68.2 70.6
+                 C 64.6 69.8, 59.8 66.8, 55.6 62.4
+                 C 51.6 58.0, 48.8 52.8, 48.4 45.2 Z"
+            />
+            <path
+              class="splash-glyph splash-glyph-bot"
+              fill="#FFFFFF"
+              d="M 27.4 33.4
+                 C 24.6 39.2, 23.6 45.6, 24.8 52.6
+                 C 27.0 66.0, 37.8 75.4, 51.4 75.6
+                 C 58.8 75.8, 64.6 73.4, 68.6 69.8
+                 C 64.6 77.6, 56.4 82.8, 46.8 82.6
+                 C 31.2 82.2, 19.2 69.4, 19.2 53.2
+                 C 19.2 45.2, 22.2 38.2, 27.4 33.4 Z"
+            />
+          </svg>
+          <span class="splash-sheen"></span>
+        </div>
+      </div>
+      <!-- 锐唐阁启动页品牌字标（中文环境由 boot.js 首帧切换为「锐唐阁」） -->
+      <div id="splash-wordmark" class="splash-wordmark" role="img" aria-label="TangWorks">TangWorks</div>
+      <div class="splash-bar" role="progressbar" aria-label="Loading"><i></i></div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

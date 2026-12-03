@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "e2e-bridge",
+  "description": "Debug-only automation bridge",
+  "windows": [
+    "main",
+    "tangworks-workbench",
+    "project-*",
+    "settings-*",
+    "comparison-*",
+    "diff-*",
+    "editor-*",
+    "deployment-*",
+    "new-project-*",
+    "clone-*",
+    "connect-*"
+  ],
+  "permissions": ["mcp-bridge:default"]
+}

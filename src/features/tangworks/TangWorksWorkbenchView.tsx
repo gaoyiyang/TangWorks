@@ -1,0 +1,2888 @@
+/**
+ * 锐唐阁 (TangWorks) Codeg 风格多项目、多 Worktree 协同工作台。
+ *
+ * 完整融合 Codeg 工作流与 OpenIDEA 原生内核：
+ *  - 左侧多项目树（支持文件夹自定义分组与拖拽归组/排序、按需引入工作树、移除项目/工作树、`文件夹 / 聊天 / 最近` 三大折叠分区）
+ *  - 中央跨项目多标签画布：支持 **Chat 模式**（ACP 结构化流式对话）与 **CLI 模式**（原生 ConPTY 交互式终端 CLI）一键切换，
+ *    以及会话内「切换分支 / 引入已有工作树 / 新建工作树」浮层
+ *  - Codeg 风格智能体中心（替代原 IDEA ACP 注册表），支持 Chat/CLI 双模式与环境变量/自定义 Agent 管理
+ *  - 右侧会话详情 + 垂直图标导轨（详情与变更 / 一键启停内置 IDE MCP 59 项工具 / 原生终端）
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import clsx from "clsx";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import type {
+  AgentProvider_Serialize,
+  AgentTask,
+  Branch,
+  ExternalSession,
+  FileStatus,
+  McpProbeResult,
+  McpServerStatus,
+  McpServer_Serialize,
+  WorkbenchProject,
+  WorkbenchSnapshot,
+  WorkbenchWorktree,
+} from "@/bindings";
+import { executeAction } from "@/platform/actions";
+import { useTx } from "@/platform/i18n";
+import { call, commands, onIdeEvent } from "@/platform/ipc";
+import { basename, dirname, openProject, useProject } from "@/platform/project";
+import { Button, Icon, IconButton, Spinner, T, copyText } from "@/ui";
+import { fileIconName, isIconName, themedFolderIconName, useFileIconRevision } from "@/ui/icons";
+import {
+  EditorShownProvider,
+  ToolWindowShownProvider,
+  maybeEditorService,
+  useContributions,
+  type EditorInput,
+  type OpenEditorTab,
+} from "@/workbench/contributions";
+import { ErrorBoundary } from "@/workbench/ErrorBoundary";
+import {
+  claimWorkbenchWindow,
+  isStandaloneChatPath,
+  openEditorWindow,
+  setRememberedStartupMode,
+  useTangWorksMode,
+} from "@/workbench/tangworksMode";
+import { CodegAgentsPanel, getCachedAgentProviders, loadCachedAgentProviders } from "./CodegAgentsPanel";
+import { normWorkbenchPath, useWorkbenchGroups } from "./workbenchGroups";
+import styles from "./TangWorksWorkbench.module.css";
+
+const AGENT_HOME_KIND = "agent-home";
+const AGENT_HOME_KEY = "agent:new";
+const AGENT_SESSION_KIND = "agent-session";
+const AGENT_CHANGES_KIND = "agent-changes";
+const AGENT_AUTOMATIONS_KIND = "agent-automations";
+const AGENT_AUTOMATIONS_KEY = "agent:automations";
+const CLI_KIND = "cli";
+const CODEG_AGENTS_KEY = "tangworks:agents";
+const IMPORT_SESSIONS_KEY = "tangworks:import";
+
+const IMPORT_SESSIONS_INPUT: EditorInput = {
+  kind: "tangworks-import",
+  key: IMPORT_SESSIONS_KEY,
+  data: {},
+};
+
+const HOME_INPUT: EditorInput = {
+  kind: AGENT_HOME_KIND,
+  key: AGENT_HOME_KEY,
+  data: {},
+};
+
+const AUTOMATIONS_INPUT: EditorInput = {
+  kind: AGENT_AUTOMATIONS_KIND,
+  key: AGENT_AUTOMATIONS_KEY,
+  data: {},
+};
+
+const AGENTS_HUB_INPUT: EditorInput = {
+  kind: "tangworks-agents",
+  key: CODEG_AGENTS_KEY,
+  data: {},
+};
+
+let cliSeq = 0;
+// 模块级工作台快照缓存：切换模式/重开工作台视图时 0ms 立即渲染，后台按需静默刷新
+let cachedWorkbenchSnapshot: WorkbenchSnapshot | null = null;
+let lastWorkbenchRefreshAt = 0;
+const FOCUS_REFRESH_COOLDOWN_MS = 60_000;
+const LIMIT_PRESETS = [5, 10, 20, 50, 0] as const;
+
+type TimeBucketKey = "inProgress" | "today" | "yesterday" | "last7Days" | "last30Days" | "older";
+
+/** 参考 Codeg 将最近会话按时间段归类（进行中 / 今天 / 昨天 / 最近 7 天 / 最近 30 天 / 更早） */
+function classifyTimeBucket(updatedMs: number, busy: boolean, nowMs: number): TimeBucketKey {
+  if (busy) return "inProgress";
+  const now = new Date(nowMs);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayMs = 86_400_000;
+  if (updatedMs >= startOfToday) return "today";
+  if (updatedMs >= startOfToday - dayMs) return "yesterday";
+  if (updatedMs >= startOfToday - 7 * dayMs) return "last7Days";
+  if (updatedMs >= startOfToday - 30 * dayMs) return "last30Days";
+  return "older";
+}
+
+function makeCliInput(name: string, command: string, cwd?: string): EditorInput {
+  return {
+    kind: CLI_KIND,
+    key: `cli:tw${++cliSeq}-${Date.now().toString(36)}`,
+    data: {
+      name,
+      command,
+      ...(cwd ? { cwd } : {}),
+    },
+  };
+}
+
+function isWorkbenchCanvasKind(kind: string | undefined): boolean {
+  return (
+    kind === AGENT_HOME_KIND ||
+    kind === AGENT_SESSION_KIND ||
+    kind === AGENT_CHANGES_KIND ||
+    kind === AGENT_AUTOMATIONS_KIND ||
+    kind === CLI_KIND
+  );
+}
+
+function normPath(p: string | null | undefined): string {
+  return p ? normWorkbenchPath(p) : "";
+}
+
+function agentBrandIcon(providerId: string): string {
+  const alias: Record<string, string> = {
+    "claude-acp": "claude",
+    "codex-acp": "codex",
+    "kimi-code": "kimi",
+    "opencode-v2": "opencode",
+    antigravity: "antigravity-acp",
+    codebuddy: "codebuddy-code",
+    grok: "grok-build",
+    pi: "pi-acp",
+  };
+  const key = alias[providerId] ?? (providerId.startsWith("hermes-") ? "hermes" : providerId);
+  return isIconName(`agent-${key}`) ? `agent-${key}` : "toolwindow-agents";
+}
+
+function shortAge(ms: number | null | undefined): string {
+  if (!ms || !Number.isFinite(ms)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return "now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
+  if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)}d`;
+  return `${Math.floor(diffSec / (86400 * 30))}mo`;
+}
+
+function slugBranch(branch: string): string {
+  return branch
+    .trim()
+    .replace(/[\\/:\s]+/g, "-")
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fa5._-]/g, "");
+}
+
+function buildStdioConfig(status: McpServerStatus | null): string | null {
+  if (!status || status.stdioCommand.length === 0) return null;
+  const [command, ...args] = status.stdioCommand;
+  return JSON.stringify({ mcpServers: { tangworks: { type: "stdio", command, args } } }, null, 2);
+}
+
+function buildHttpConfig(status: McpServerStatus | null): string | null {
+  if (!status?.url || !status?.token) return null;
+  return JSON.stringify(
+    {
+      mcpServers: {
+        tangworks: {
+          type: "http",
+          url: status.url,
+          headers: { Authorization: `Bearer ${status.token}` },
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
+
+type InspectorTab = "details" | "mcp" | "terminal";
+type DragPayload = { kind: "project"; path: string } | { kind: "group"; id: string };
+
+export function TangWorksWorkbenchView() {
+  const tx = useTx();
+  // 订阅 IDEA 图标主题变更版本号，切换图标主题时立即重绘文件夹与文件图标
+  useFileIconRevision();
+  const project = useProject((s) => s.project);
+  const targetProjectRoot = useTangWorksMode((s) => s.targetProjectRoot);
+  const targetBranch = useTangWorksMode((s) => s.targetBranch);
+  const standaloneChatRoot = useTangWorksMode((s) => s.standaloneChatRoot);
+  const rememberedStartupMode = useTangWorksMode((s) => s.rememberedStartupMode);
+  const setTargetWorkspace = useTangWorksMode((s) => s.setTargetWorkspace);
+
+  const editorKinds = useContributions((s) => s.editorKinds);
+  const toolWindows = useContributions((s) => s.toolWindows);
+
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("details");
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+
+  // 多项目工作台全量快照（优先使用模块缓存实现 0ms 瞬开）
+  const [snapshot, setSnapshot] = useState<WorkbenchSnapshot | null>(() => cachedWorkbenchSnapshot);
+  const [nowAnchorMs, setNowAnchorMs] = useState<number>(() => Date.now());
+  const [staleBackend, setStaleBackend] = useState(false);
+  const [loadingTree, setLoadingTree] = useState(false);
+  const [treeQuery, setTreeQuery] = useState("");
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [expandedWorktrees, setExpandedWorktrees] = useState<Record<string, boolean>>({});
+  const [limitMenuOpen, setLimitMenuOpen] = useState(false);
+  const [addingFolder, setAddingFolder] = useState(false);
+  const [folderNotice, setFolderNotice] = useState<string | null>(null);
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const [justAddedPath, setJustAddedPath] = useState<string | null>(null);
+  const [importingId, setImportingId] = useState<string | null>(null);
+  const [importQuery, setImportQuery] = useState("");
+  const [importProvider, setImportProvider] = useState<"all" | "claude" | "codex" | "copilot">("all");
+  const [extraExternal, setExtraExternal] = useState<ExternalSession[]>([]);
+  const [loadingImportList, setLoadingImportList] = useState(false);
+  const [selectedImportKeys, setSelectedImportKeys] = useState<string[]>([]);
+  const [batchImporting, setBatchImporting] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  // 在旧版 exe 降级模式下缓存当前窗口已导入的会话任务，防止刷新快照时丢失
+  const localTasksRef = useRef<Map<string, AgentTask>>(new Map());
+  const refreshingRef = useRef(false);
+
+  // 左侧四大折叠分区（文件夹 / 聊天 / 最近 / 已归档）+ 自定义分组 + 显示条数 + 归档状态
+  const [sectionsOpen, setSectionsOpen] = useState({ folders: true, chats: true, recent: true, archived: false });
+  const customGroups = useWorkbenchGroups((s) => s.groups);
+  const groupAssignments = useWorkbenchGroups((s) => s.assignments);
+  const pinnedWorktrees = useWorkbenchGroups((s) => s.pinnedWorktrees);
+  const dismissedWorktrees = useWorkbenchGroups((s) => s.dismissedWorktrees);
+  const hiddenProjects = useWorkbenchGroups((s) => s.hiddenProjects);
+  const recentSessionLimit = useWorkbenchGroups((s) => s.recentSessionLimit);
+  const recentGroupedByTime = useWorkbenchGroups((s) => s.recentGroupedByTime);
+  const archivedExternalIds = useWorkbenchGroups((s) => s.archivedExternalIds);
+  const createGroup = useWorkbenchGroups((s) => s.createGroup);
+  const deleteGroup = useWorkbenchGroups((s) => s.deleteGroup);
+  const reorderGroups = useWorkbenchGroups((s) => s.reorderGroups);
+  const assignProject = useWorkbenchGroups((s) => s.assignProject);
+  const pinWorktree = useWorkbenchGroups((s) => s.pinWorktree);
+  const removeWorktree = useWorkbenchGroups((s) => s.removeWorktree);
+  const hideProject = useWorkbenchGroups((s) => s.hideProject);
+  const unhideProject = useWorkbenchGroups((s) => s.unhideProject);
+  const setRecentSessionLimit = useWorkbenchGroups((s) => s.setRecentSessionLimit);
+  const setRecentGroupedByTime = useWorkbenchGroups((s) => s.setRecentGroupedByTime);
+  const archiveExternal = useWorkbenchGroups((s) => s.archiveExternal);
+  const unarchiveExternal = useWorkbenchGroups((s) => s.unarchiveExternal);
+
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [newGroupName, setNewGroupName] = useState("");
+  const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
+  const [dragGhost, setDragGhost] = useState<{ label: string; kind: "project" | "group"; x: number; y: number } | null>(
+    null,
+  );
+  const suppressNextClickRef = useRef(false);
+
+  // 会话内「切换分支 / 引入已有工作树 / 新建工作树」浮层状态
+  const [wtMenuOpen, setWtMenuOpen] = useState(false);
+  const [wtMenuQuery, setWtMenuQuery] = useState("");
+  const [newWtBranch, setNewWtBranch] = useState("");
+  const [newWtBase, setNewWtBase] = useState("");
+  const [projectBranches, setProjectBranches] = useState<Branch[]>([]);
+  const [creatingWt, setCreatingWt] = useState(false);
+  const [wtError, setWtError] = useState<string | null>(null);
+
+  // CLI 模式快捷启动条状态（优先复用共享缓存，切换 CLI 模式零延迟）
+  const [cliProviders, setCliProviders] = useState<AgentProvider_Serialize[]>(() =>
+    (getCachedAgentProviders() ?? []).filter((p) => p.installed),
+  );
+  const [cliPickerOpen, setCliPickerOpen] = useState(false);
+
+  // 中央跨项目多标签画布（包含 Chat 会话与 CLI 终端会话）
+  const [agentTabs, setAgentTabs] = useState<OpenEditorTab[]>(() => {
+    const all = maybeEditorService()?.openTabs?.() ?? [];
+    return all.filter((t) => isWorkbenchCanvasKind(t.input.kind) && t.input.key !== AGENT_HOME_KEY);
+  });
+  const [activeCanvas, setActiveCanvas] = useState<EditorInput>(() => {
+    const active = maybeEditorService()?.activeInput?.();
+    return active && isWorkbenchCanvasKind(active.kind) ? active : HOME_INPUT;
+  });
+  const lastSeenActiveKeyRef = useRef<string | null>(maybeEditorService()?.activeInput?.()?.key ?? null);
+
+  // 右侧检查器：Git 变更、IDE MCP 服务与工具
+  const [changes, setChanges] = useState<FileStatus[]>([]);
+  const [mcpStatus, setMcpStatus] = useState<McpServerStatus | null>(null);
+  const [mcpTools, setMcpTools] = useState<McpProbeResult | null>(null);
+  const [mcpServers, setMcpServers] = useState<McpServer_Serialize[]>([]);
+  const [mcpFilter, setMcpFilter] = useState("");
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [copiedHint, setCopiedHint] = useState<string | null>(null);
+
+  /** 拉取跨项目工作台完整快照（支持静默后台刷新、并发去重与模块缓存，避免反复转圈卡顿） */
+  const refreshWorkbench = useCallback(async (opts?: { silent?: boolean }) => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
+    const silent = opts?.silent ?? cachedWorkbenchSnapshot !== null;
+    if (!silent) setLoadingTree(true);
+    try {
+      const snap = await call(commands.workbenchSnapshot());
+      cachedWorkbenchSnapshot = snap;
+      lastWorkbenchRefreshAt = Date.now();
+      setNowAnchorMs(lastWorkbenchRefreshAt);
+      setStaleBackend(false);
+      setSnapshot(snap);
+      if (snap.chatRoot) {
+        useTangWorksMode.getState().setStandaloneChatRoot(snap.chatRoot);
+        // 若当前窗口尚未打开任何代码项目，静默挂载内置「自由聊天」目录作为后台上下文，确保 0 项目也能直接聊天
+        if (!useProject.getState().project) {
+          void openProject(snap.chatRoot).catch(() => {});
+        }
+      }
+    } catch {
+      setStaleBackend(true);
+      const [recent, wts, ext] = await Promise.all([
+        commands.recentProjects().catch(() => []),
+        call(commands.vcsWorktrees(null)).catch(() => []),
+        call(commands.agentExternalSessions()).catch(() => []),
+      ]);
+      const curr = useProject.getState().project;
+      const projects: WorkbenchProject[] = [];
+      const seen = new Set<string>();
+      const pushProject = (pPath: string, pName: string, pBranch: string | null, pWts: WorkbenchWorktree[]) => {
+        const key = normPath(pPath);
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        const parts = pPath.replace(/\\/g, "/").split("/").filter(Boolean);
+        const group = parts.length >= 2 ? parts[parts.length - 2]! : "Workspace";
+        projects.push({
+          path: pPath,
+          name: pName || basename(pPath),
+          group,
+          isGit: pWts.length > 0,
+          branch: pBranch,
+          worktrees: pWts,
+        });
+      };
+      if (curr?.root) {
+        const currWts: WorkbenchWorktree[] =
+          wts.length > 0
+            ? wts.map((wt) => ({
+                path: wt.path,
+                name: basename(wt.path),
+                branch: wt.branch,
+                head: wt.head,
+                main: wt.main,
+                externalSessions: wt.main ? ext : [],
+              }))
+            : [{ path: curr.root, name: curr.name, branch: null, head: null, main: true, externalSessions: ext }];
+        pushProject(curr.root, curr.name, currWts.find((w) => w.main)?.branch ?? null, currWts);
+      }
+      for (const rp of recent) {
+        pushProject(rp.path, rp.name || basename(rp.path), rp.branch, [
+          {
+            path: rp.path,
+            name: rp.name || basename(rp.path),
+            branch: rp.branch,
+            head: null,
+            main: true,
+            externalSessions: [],
+          },
+        ]);
+      }
+      const cachedTasks = Array.from(localTasksRef.current.values());
+      const fallbackSnap = { projects, tasks: cachedTasks, totalExternalSessions: ext.length, chatRoot: "" };
+      cachedWorkbenchSnapshot = fallbackSnap;
+      lastWorkbenchRefreshAt = Date.now();
+      setSnapshot(fallbackSnap);
+    } finally {
+      refreshingRef.current = false;
+      if (!silent) setLoadingTree(false);
+    }
+  }, []);
+
+  /** 渐进式拉取右侧检查器与本机 CLI 列表 */
+  const refreshInspector = useCallback(async () => {
+    await Promise.allSettled([
+      call(commands.vcsStatus())
+        .then((chg) => setChanges(chg))
+        .catch(() => setChanges([])),
+      call(commands.mcpServerStatus())
+        .then((st) => setMcpStatus(st))
+        .catch(() => setMcpStatus(null)),
+      call(commands.mcpServerTools())
+        .then((tl) => setMcpTools(tl))
+        .catch(() => setMcpTools(null)),
+      call(commands.agentMcpList())
+        .then((list) => setMcpServers(list))
+        .catch(() => setMcpServers([])),
+      loadCachedAgentProviders(false)
+        .then((list) => setCliProviders(list.filter((p) => p.installed)))
+        .catch(() => {}),
+    ]);
+  }, []);
+
+  const syncTabsFromEditor = useCallback(() => {
+    const svc = maybeEditorService();
+    if (!svc) return;
+    const all = svc.openTabs?.() ?? [];
+    const filtered = all.filter((t) => isWorkbenchCanvasKind(t.input.kind) && t.input.key !== AGENT_HOME_KEY);
+    setAgentTabs(filtered);
+
+    const active = svc.activeInput?.() ?? null;
+    if (active && isWorkbenchCanvasKind(active.kind)) {
+      setActiveCanvas(active);
+      lastSeenActiveKeyRef.current = active.key;
+    } else if (!filtered.some((t) => t.input.key === lastSeenActiveKeyRef.current)) {
+      setActiveCanvas((prev) =>
+        prev.key === AGENT_HOME_KEY || prev.key === AGENT_AUTOMATIONS_KEY || prev.key === CODEG_AGENTS_KEY
+          ? prev
+          : filtered.some((t) => t.input.key === prev.key)
+            ? prev
+            : HOME_INPUT,
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    const svc = maybeEditorService();
+    if (!svc) return;
+    lastSeenActiveKeyRef.current = svc.activeInput?.()?.key ?? null;
+
+    const offTabs = svc.onOpenTabsChange?.(() => {
+      // 切标签仅同步本地标签栏状态，绝不触发全量多项目磁盘重扫
+      syncTabsFromEditor();
+    });
+    const offActive = svc.onActiveInputChange?.((next) => {
+      if (!next) {
+        syncTabsFromEditor();
+        return;
+      }
+      const prevKey = lastSeenActiveKeyRef.current;
+      lastSeenActiveKeyRef.current = next.key;
+      if (isWorkbenchCanvasKind(next.kind)) {
+        setActiveCanvas(next);
+        setCliPickerOpen(false);
+        syncTabsFromEditor();
+      } else if (prevKey !== next.key && useTangWorksMode.getState().mode === "workbench") {
+        // 工作台窗口内打开普通文件时，始终新弹出独立编辑器窗口，绝不覆盖工作台本身
+        const filePath = (next.data as { path?: string } | undefined)?.path;
+        if (filePath) void openEditorWindow(useProject.getState().project?.root ?? null, [filePath]);
+      }
+    });
+    return () => {
+      offTabs?.();
+      offActive?.();
+    };
+  }, [refreshWorkbench, syncTabsFromEditor]);
+
+  useEffect(() => {
+    claimWorkbenchWindow();
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    // 首次挂载刷新（若已有缓存则静默后台刷新）
+    void Promise.resolve().then(() => {
+      if (!alive) return;
+      void refreshWorkbench({ silent: cachedWorkbenchSnapshot !== null });
+      void refreshInspector();
+    });
+    // Git 变更仅刷新右侧未提交文件列表，不再重扫整个多项目会话树
+    const offVcs = onIdeEvent("vcsChanged", () => {
+      if (!alive) return;
+      void call(commands.vcsStatus())
+        .then((chg) => setChanges(chg))
+        .catch(() => {});
+    });
+    const offSettings = onIdeEvent("settingsChanged", (e) => {
+      if (!e.key || e.key.startsWith("mcpServer") || e.key.startsWith("agents")) void refreshInspector();
+    });
+    // 窗口重新聚焦做 60 秒节流 + 静默刷新，避免每次切回窗口都重新加载左侧文件夹
+    const onFocus = () => {
+      if (!alive) return;
+      if (Date.now() - lastWorkbenchRefreshAt >= FOCUS_REFRESH_COOLDOWN_MS) {
+        void refreshWorkbench({ silent: true });
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      alive = false;
+      offVcs();
+      offSettings();
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [project?.root, refreshInspector, refreshWorkbench]);
+
+  useEffect(() => {
+    if (!copiedHint) return;
+    const timer = window.setTimeout(() => setCopiedHint(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copiedHint]);
+
+  useEffect(() => {
+    if (!folderNotice) return;
+    const timer = window.setTimeout(() => setFolderNotice(null), 2800);
+    return () => window.clearTimeout(timer);
+  }, [folderNotice]);
+
+  useEffect(() => {
+    if (!justAddedPath) return;
+    const timer = window.setTimeout(() => setJustAddedPath(null), 2400);
+    return () => window.clearTimeout(timer);
+  }, [justAddedPath]);
+
+  /** 过滤掉被移除的项目以及已经作为某个主项目下属 linked worktree 存在的重复顶层目录 */
+  const visibleProjects = useMemo(() => {
+    const raw = snapshot?.projects ?? [];
+    const hiddenSet = new Set(hiddenProjects);
+    const linkedWorktreePaths = new Set<string>();
+    for (const p of raw) {
+      if (hiddenSet.has(normPath(p.path))) continue;
+      for (const wt of p.worktrees) {
+        if (!wt.main) linkedWorktreePaths.add(normPath(wt.path));
+      }
+    }
+    return raw.filter((p) => {
+      const k = normPath(p.path);
+      return !hiddenSet.has(k) && !linkedWorktreePaths.has(k);
+    });
+  }, [hiddenProjects, snapshot]);
+
+  // 同步当前工作台纳管的项目列表到共享状态，供「新任务」页底部下拉直接切换项目或自由聊天
+  useEffect(() => {
+    useTangWorksMode
+      .getState()
+      .setWorkbenchProjects(visibleProjects.map((p) => ({ path: p.path, name: p.name, branch: p.branch })));
+  }, [visibleProjects]);
+
+  const archivedExtSet = useMemo(() => new Set(archivedExternalIds), [archivedExternalIds]);
+
+  /**
+   * 构建 Codeg 风格左侧文件夹树：
+   * - 未归入自定义分组的文件夹直接平铺显示在「文件夹」根下，不再自动按父目录套假分组
+   * - 仅用户手动创建的自定义分组展示为可折叠分组容器，支持拖拽归组与拖回根部取消分组
+   * - 按需引入工作树：默认仅显示 `main [ root ]` + 已显式引入（pinned）+ 已有未归档会话的工作树
+   */
+  const { customGroupBuckets, ungroupedProjects } = useMemo(() => {
+    const q = treeQuery.trim().toLowerCase();
+    const tasks = snapshot?.tasks ?? [];
+    const dismissedSet = new Set(dismissedWorktrees);
+
+    const tasksByPath = new Map<string, AgentTask[]>();
+    for (const task of tasks) {
+      if (task.status === "archived") continue;
+      const key = normPath(task.cwd || task.projectRoot);
+      const list = tasksByPath.get(key) ?? [];
+      list.push(task);
+      tasksByPath.set(key, list);
+    }
+
+    type ProjectEntry = {
+      project: WorkbenchProject;
+      totalWorktrees: number;
+      worktrees: Array<{ wt: WorkbenchWorktree; liveTasks: AgentTask[]; extSessions: ExternalSession[] }>;
+    };
+    type CustomGroupBucket = {
+      id: string;
+      name: string;
+      entries: ProjectEntry[];
+    };
+
+    const customById = new Map(customGroups.map((g) => [g.id, g]));
+    const buckets = new Map<string, CustomGroupBucket>();
+    const ungrouped: ProjectEntry[] = [];
+
+    for (const cg of customGroups) {
+      buckets.set(cg.id, { id: cg.id, name: cg.name, entries: [] });
+    }
+
+    for (const proj of visibleProjects) {
+      const pKey = normPath(proj.path);
+      const pinnedSet = new Set(pinnedWorktrees[pKey] ?? []);
+      const assignedId = groupAssignments[pKey];
+      const customGroup = assignedId ? customById.get(assignedId) : undefined;
+
+      const matchedWorktrees: ProjectEntry["worktrees"] = [];
+      const projectHit =
+        !q || proj.name.toLowerCase().includes(q) || (customGroup?.name.toLowerCase().includes(q) ?? false);
+
+      for (const wt of proj.worktrees) {
+        const wtKey = normPath(wt.path);
+        const liveTasks = tasks
+          .filter(
+            (t) =>
+              t.status !== "archived" &&
+              (normPath(t.cwd) === wtKey ||
+                (wt.main && normPath(t.projectRoot) === wtKey && !tasksByPath.has(normPath(t.cwd)))),
+          )
+          .sort((a, b) => (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0));
+
+        const unarchivedExt = wt.externalSessions.filter((s) => !archivedExtSet.has(`${s.provider}:${s.sessionId}`));
+
+        // Codeg 按需工作树策略：未搜索时，非主工作树只有在被引入（pinned）或拥有未归档会话且未被移除时才展示
+        const hasSessions = liveTasks.length > 0 || unarchivedExt.length > 0;
+        const isIntroduced = wt.main || pinnedSet.has(wtKey) || (hasSessions && !dismissedSet.has(wtKey));
+        if (!q && !isIntroduced) continue;
+
+        const wtHit =
+          projectHit ||
+          (wt.branch ?? "").toLowerCase().includes(q) ||
+          wt.name.toLowerCase().includes(q) ||
+          wt.path.toLowerCase().includes(q);
+        const filteredLive = wtHit
+          ? liveTasks
+          : liveTasks.filter((t) => t.title.toLowerCase().includes(q) || t.provider.toLowerCase().includes(q));
+        const filteredExt = wtHit
+          ? unarchivedExt
+          : unarchivedExt.filter((s) => s.title.toLowerCase().includes(q) || s.provider.toLowerCase().includes(q));
+
+        if (wtHit || filteredLive.length > 0 || filteredExt.length > 0) {
+          matchedWorktrees.push({ wt, liveTasks: filteredLive, extSessions: filteredExt });
+        }
+      }
+
+      if (matchedWorktrees.length > 0) {
+        const entry: ProjectEntry = {
+          project: proj,
+          totalWorktrees: proj.worktrees.length,
+          worktrees: matchedWorktrees,
+        };
+        if (customGroup) {
+          buckets.get(customGroup.id)?.entries.push(entry);
+        } else {
+          ungrouped.push(entry);
+        }
+      }
+    }
+
+    return {
+      customGroupBuckets: [...buckets.values()].filter((b) => b.entries.length > 0 || !q),
+      ungroupedProjects: ungrouped,
+    };
+  }, [
+    archivedExtSet,
+    customGroups,
+    dismissedWorktrees,
+    groupAssignments,
+    pinnedWorktrees,
+    snapshot,
+    treeQuery,
+    visibleProjects,
+  ]);
+
+  /** Codeg「聊天」分区：所有未归档的实时多 Agent 会话 */
+  const liveChats = useMemo(() => {
+    const q = treeQuery.trim().toLowerCase();
+    const list = (snapshot?.tasks ?? [])
+      .filter((t) => t.status !== "archived")
+      .filter((t) => !q || t.title.toLowerCase().includes(q) || t.provider.toLowerCase().includes(q))
+      .sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
+    return !q && recentSessionLimit > 0 ? list.slice(0, recentSessionLimit) : list;
+  }, [recentSessionLimit, snapshot, treeQuery]);
+
+  /** Codeg「最近」分区：跨全部项目与 Worktree 最近 N 条未归档会话（支持自定义 N 与按时间段分组） */
+  const recentTimeline = useMemo(() => {
+    const q = treeQuery.trim().toLowerCase();
+    type RecentItem =
+      | {
+          kind: "live";
+          key: string;
+          title: string;
+          provider: string;
+          projectLabel: string;
+          updatedMs: number;
+          busy: boolean;
+          task: AgentTask;
+        }
+      | {
+          kind: "external";
+          key: string;
+          title: string;
+          provider: string;
+          projectLabel: string;
+          updatedMs: number;
+          busy: boolean;
+          ext: ExternalSession;
+          worktreeRoot: string;
+        };
+    const items: RecentItem[] = [];
+    for (const task of snapshot?.tasks ?? []) {
+      if (task.status === "archived") continue;
+      items.push({
+        kind: "live",
+        key: `live:${task.id}`,
+        title: task.title,
+        provider: task.provider,
+        projectLabel: basename(task.cwd || task.projectRoot || ""),
+        updatedMs: task.updatedMs ?? task.createdMs ?? 0,
+        busy: task.status === "running" || task.status === "starting" || task.status === "needsInput",
+        task,
+      });
+    }
+    for (const proj of visibleProjects) {
+      for (const wt of proj.worktrees) {
+        for (const ext of wt.externalSessions) {
+          if (archivedExtSet.has(`${ext.provider}:${ext.sessionId}`)) continue;
+          items.push({
+            kind: "external",
+            key: `ext:${ext.provider}:${ext.sessionId}`,
+            title: ext.title,
+            provider: ext.provider,
+            projectLabel: wt.branch ? `${proj.name}/${wt.branch}` : proj.name,
+            updatedMs: ext.updatedMs ?? 0,
+            busy: false,
+            ext,
+            worktreeRoot: wt.path,
+          });
+        }
+      }
+    }
+    const sorted = items
+      .filter((it) => !q || it.title.toLowerCase().includes(q) || it.projectLabel.toLowerCase().includes(q))
+      .sort((a, b) => b.updatedMs - a.updatedMs);
+    return !q && recentSessionLimit > 0 ? sorted.slice(0, recentSessionLimit) : sorted;
+  }, [archivedExtSet, recentSessionLimit, snapshot, treeQuery, visibleProjects]);
+
+  /** 按 Codeg 时间段分组的「最近」时间线 */
+  const recentTimeGroups = useMemo(() => {
+    const order: TimeBucketKey[] = ["inProgress", "today", "yesterday", "last7Days", "last30Days", "older"];
+    const map = new Map<TimeBucketKey, typeof recentTimeline>();
+    for (const item of recentTimeline) {
+      const b = classifyTimeBucket(item.updatedMs, item.busy, nowAnchorMs);
+      const arr = map.get(b) ?? [];
+      arr.push(item);
+      map.set(b, arr);
+    }
+    return order.filter((k) => (map.get(k)?.length ?? 0) > 0).map((k) => ({ key: k, items: map.get(k)! }));
+  }, [nowAnchorMs, recentTimeline]);
+
+  /** Codeg「已归档」分区：聚合所有已归档的实时会话与外部 CLI 会话，支持一键取消归档恢复 */
+  const archivedSessions = useMemo(() => {
+    const q = treeQuery.trim().toLowerCase();
+    type ArchivedItem =
+      | {
+          kind: "live";
+          key: string;
+          title: string;
+          provider: string;
+          projectLabel: string;
+          updatedMs: number;
+          task: AgentTask;
+        }
+      | {
+          kind: "external";
+          key: string;
+          extKey: string;
+          title: string;
+          provider: string;
+          projectLabel: string;
+          updatedMs: number;
+          ext: ExternalSession;
+          worktreeRoot: string;
+        };
+    const items: ArchivedItem[] = [];
+    for (const task of snapshot?.tasks ?? []) {
+      if (task.status !== "archived") continue;
+      items.push({
+        kind: "live",
+        key: `arch-live:${task.id}`,
+        title: task.title,
+        provider: task.provider,
+        projectLabel: basename(task.cwd || task.projectRoot || ""),
+        updatedMs: task.updatedMs ?? task.createdMs ?? 0,
+        task,
+      });
+    }
+    for (const proj of visibleProjects) {
+      for (const wt of proj.worktrees) {
+        for (const ext of wt.externalSessions) {
+          const extKey = `${ext.provider}:${ext.sessionId}`;
+          if (!archivedExtSet.has(extKey)) continue;
+          items.push({
+            kind: "external",
+            key: `arch-ext:${extKey}`,
+            extKey,
+            title: ext.title,
+            provider: ext.provider,
+            projectLabel: wt.branch ? `${proj.name}/${wt.branch}` : proj.name,
+            updatedMs: ext.updatedMs ?? 0,
+            ext,
+            worktreeRoot: wt.path,
+          });
+        }
+      }
+    }
+    return items
+      .filter((it) => !q || it.title.toLowerCase().includes(q) || it.projectLabel.toLowerCase().includes(q))
+      .sort((a, b) => b.updatedMs - a.updatedMs);
+  }, [archivedExtSet, snapshot, treeQuery, visibleProjects]);
+
+  /** 当前活跃会话上下文（所属项目、所属工作树、分支） */
+  const activeTaskId =
+    activeCanvas.kind === AGENT_SESSION_KIND || activeCanvas.kind === AGENT_CHANGES_KIND
+      ? ((activeCanvas.data as { task?: string } | undefined)?.task ?? null)
+      : null;
+
+  const activeTask = useMemo(() => {
+    if (!activeTaskId || !snapshot) return null;
+    return snapshot.tasks.find((t) => t.id === activeTaskId) ?? null;
+  }, [activeTaskId, snapshot]);
+
+  const activeCliCwd =
+    activeCanvas.kind === CLI_KIND ? ((activeCanvas.data as { cwd?: string } | undefined)?.cwd ?? null) : null;
+
+  const activeWorkspacePath =
+    activeTask?.cwd || activeTask?.projectRoot || activeCliCwd || targetProjectRoot || project?.root || "";
+
+  /** 当前会话/新建画布是否处于无项目「自由聊天」模式 */
+  const isStandaloneChat =
+    isStandaloneChatPath(activeWorkspacePath, standaloneChatRoot) || (!activeWorkspacePath && !!standaloneChatRoot);
+
+  /** 根据 activeWorkspacePath 反查它所属的主项目（用于面包屑的「切换分支 / 引入或新建工作树」弹层） */
+  const activeOwnerProject = useMemo(() => {
+    const k = normPath(activeWorkspacePath);
+    if (!k) return visibleProjects[0] ?? null;
+    for (const p of visibleProjects) {
+      if (normPath(p.path) === k || p.worktrees.some((w) => normPath(w.path) === k)) {
+        return p;
+      }
+    }
+    return visibleProjects[0] ?? null;
+  }, [activeWorkspacePath, visibleProjects]);
+
+  const activeWorktreeObj = useMemo(() => {
+    const k = normPath(activeWorkspacePath);
+    return (
+      activeOwnerProject?.worktrees.find((w) => normPath(w.path) === k) ?? activeOwnerProject?.worktrees[0] ?? null
+    );
+  }, [activeOwnerProject, activeWorkspacePath]);
+
+  const activeWorkspaceBranch =
+    activeTask?.branch || activeTask?.base || activeWorktreeObj?.branch || targetBranch || "";
+  const activeProjectName =
+    activeOwnerProject?.name ?? (activeWorkspacePath ? basename(activeWorkspacePath) : "TangWorks");
+
+  const totalSessionsCount = useMemo(() => {
+    const live = (snapshot?.tasks ?? []).filter((t) => t.status !== "archived").length;
+    return live + (snapshot?.totalExternalSessions ?? 0);
+  }, [snapshot]);
+
+  const filteredMcpTools = useMemo(() => {
+    const list = mcpTools?.tools ?? [];
+    const q = mcpFilter.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((t) => t.name.toLowerCase().includes(q) || (t.description ?? "").toLowerCase().includes(q));
+  }, [mcpFilter, mcpTools]);
+
+  // 打开分支/工作树切换弹层时拉取该项目的所有本地分支
+  useEffect(() => {
+    if (!wtMenuOpen || !activeOwnerProject) return;
+    let alive = true;
+    const repoArg = normPath(activeOwnerProject.path) === normPath(project?.root) ? null : activeOwnerProject.path;
+    void call(commands.vcsBranches(repoArg))
+      .then((list) => {
+        if (!alive) return;
+        const locals = list.filter((b) => !b.remote);
+        setProjectBranches(locals);
+        setNewWtBase((prev) => prev || activeWorkspaceBranch || locals[0]?.name || "main");
+      })
+      .catch(() => {
+        if (alive) setProjectBranches([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [activeOwnerProject, activeWorkspaceBranch, project?.root, wtMenuOpen]);
+
+  const isCliMode = activeCanvas.kind === CLI_KIND || cliPickerOpen;
+
+  const toggleCollapse = (key: string) => {
+    setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  /** 在指定项目或 Worktree 发起 Chat 新会话 */
+  const startNewSessionAt = (rootPath: string | null, branch: string | null = null, ownerProjectPath?: string) => {
+    if (ownerProjectPath && rootPath && normPath(ownerProjectPath) !== normPath(rootPath)) {
+      pinWorktree(ownerProjectPath, rootPath);
+    }
+    setTargetWorkspace(rootPath, branch);
+    setCliPickerOpen(false);
+    setActiveCanvas(HOME_INPUT);
+    lastSeenActiveKeyRef.current = AGENT_HOME_KEY;
+  };
+
+  /** 启动一个交互式 PTY CLI 会话并直接内嵌到中央多标签画布 */
+  const launchCliSession = (name: string, command: string, cwdPath?: string) => {
+    const dir = cwdPath || activeWorkspacePath || project?.root || undefined;
+    const input = makeCliInput(name, command, dir);
+    setCliPickerOpen(false);
+    setActiveCanvas(input);
+    lastSeenActiveKeyRef.current = input.key;
+    void maybeEditorService()?.openInput(input, { focus: true });
+  };
+
+  /** 中央顶栏一键切换 Chat 模式 ⇄ CLI 模式 */
+  const switchCenterMode = (mode: "chat" | "cli") => {
+    if (mode === "chat") {
+      setCliPickerOpen(false);
+      if (
+        activeCanvas.kind === CLI_KIND ||
+        activeCanvas.key === CODEG_AGENTS_KEY ||
+        activeCanvas.key === AGENT_AUTOMATIONS_KEY
+      ) {
+        const lastChat = agentTabs.find((t) => t.input.kind === AGENT_SESSION_KIND)?.input ?? HOME_INPUT;
+        setActiveCanvas(lastChat);
+        lastSeenActiveKeyRef.current = lastChat.key;
+      }
+      return;
+    }
+    // 切换到 CLI 模式：若已有打开的 CLI 标签则直接切过去，否则展示 CLI 启动选择器（先退出智能体/自动化视图）
+    const existingCli = agentTabs.find((t) => t.input.kind === CLI_KIND);
+    if (existingCli) {
+      setCliPickerOpen(false);
+      setActiveCanvas(existingCli.input);
+      lastSeenActiveKeyRef.current = existingCli.input.key;
+      void maybeEditorService()?.openInput(existingCli.input, { focus: true });
+    } else {
+      if (activeCanvas.key === CODEG_AGENTS_KEY || activeCanvas.key === AGENT_AUTOMATIONS_KEY) {
+        setActiveCanvas(HOME_INPUT);
+        lastSeenActiveKeyRef.current = AGENT_HOME_KEY;
+      }
+      setCliPickerOpen(true);
+    }
+  };
+
+  /** 在会话面包屑里切换到已有工作树（自动引入到左侧） */
+  const switchToExistingWorktree = (ownerProj: WorkbenchProject, wt: WorkbenchWorktree) => {
+    pinWorktree(ownerProj.path, wt.path);
+    setTargetWorkspace(wt.path, wt.branch);
+    setWtMenuOpen(false);
+    setWtMenuQuery("");
+    if (activeCanvas.kind === CLI_KIND) {
+      launchCliSession(`${wt.branch || wt.name} CLI`, cliProviders[0]?.defaultProgram || "", wt.path);
+    } else {
+      setCliPickerOpen(false);
+      setActiveCanvas(HOME_INPUT);
+      lastSeenActiveKeyRef.current = AGENT_HOME_KEY;
+    }
+  };
+
+  /** 在会话面包屑里新建 Git Worktree 并自动引入到左侧 */
+  const handleCreateWorktree = async () => {
+    if (!activeOwnerProject) return;
+    const branch = newWtBranch.trim();
+    if (!branch) return;
+    setCreatingWt(true);
+    setWtError(null);
+    try {
+      const parent = dirname(activeOwnerProject.path);
+      const slug = slugBranch(branch) || `wt-${Date.now().toString(36)}`;
+      const sep = activeOwnerProject.path.includes("\\") ? "\\" : "/";
+      const targetDir = `${parent}${sep}${activeOwnerProject.name}-${slug}`;
+      const repoArg = normPath(activeOwnerProject.path) === normPath(project?.root) ? null : activeOwnerProject.path;
+      const base = newWtBase.trim() || activeWorkspaceBranch || "HEAD";
+      await call(commands.vcsAddWorktree(repoArg, targetDir, base, branch, true, null));
+      pinWorktree(activeOwnerProject.path, targetDir);
+      setTargetWorkspace(targetDir, branch);
+      setNewWtBranch("");
+      setWtMenuOpen(false);
+      await refreshWorkbench();
+    } catch (e) {
+      setWtError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCreatingWt(false);
+    }
+  };
+
+  const openLiveTask = async (task: AgentTask) => {
+    setSessionError(null);
+    setCliPickerOpen(false);
+    localTasksRef.current.set(task.id, task);
+    // 先把任务同步注入 OpenIDEA 原生 useAgents store，确保 SessionEditor 立即渲染完整对话历史而非空状态
+    await executeAction("agents.adoptTask", { task });
+    if (task.cwd || task.projectRoot) {
+      setTargetWorkspace(task.cwd || task.projectRoot || null, task.branch || task.base || null);
+    }
+    const input: EditorInput = {
+      kind: AGENT_SESSION_KIND,
+      key: `agent:${task.id}`,
+      data: { task: task.id, title: task.title },
+    };
+    setActiveCanvas(input);
+    lastSeenActiveKeyRef.current = input.key;
+    void maybeEditorService()?.openInput(input, { focus: true });
+  };
+
+  const handleImportExternal = async (ext: ExternalSession, worktreeRoot: string) => {
+    const key = `${ext.provider}:${ext.sessionId}`;
+    setImportingId(key);
+    setSessionError(null);
+    try {
+      // 1. 优先复用已导入的实时任务，避免重复导入
+      const existing = (snapshot?.tasks ?? []).find(
+        (t) =>
+          t.provider === ext.provider &&
+          (t.id === ext.sessionId ||
+            (t.title === ext.title && normPath(t.cwd || t.projectRoot) === normPath(worktreeRoot))),
+      );
+      if (existing) {
+        await openLiveTask(existing);
+        return;
+      }
+
+      // 2. 优先走多项目工作台导入命令；若当前运行的仍是旧版二进制，自动回退到原生 agentImportSession
+      let task: AgentTask;
+      try {
+        task = await call(commands.workbenchImportSession(ext.provider, ext.sessionId, worktreeRoot));
+      } catch {
+        task = await call(commands.agentImportSession(ext.provider, ext.sessionId));
+      }
+
+      localTasksRef.current.set(task.id, task);
+      await executeAction("agents.adoptTask", { task, provider: ext.provider, sessionId: ext.sessionId });
+      await openLiveTask(task);
+      void refreshWorkbench({ silent: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setSessionError(msg);
+      console.warn("import external session failed", err);
+    } finally {
+      setImportingId(null);
+    }
+  };
+
+  /** 归档实时会话（调用后端 agentArchive 并乐观更新本地快照，参考 Codeg 归档体验） */
+  const handleArchiveLiveTask = async (task: AgentTask) => {
+    try {
+      await call(commands.agentArchive(task.id));
+      closeAgentTab(`agent:${task.id}`);
+      localTasksRef.current.set(task.id, { ...task, status: "archived" });
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        const next = {
+          ...prev,
+          tasks: prev.tasks.map((t) => (t.id === task.id ? { ...t, status: "archived" as const } : t)),
+        };
+        cachedWorkbenchSnapshot = next;
+        return next;
+      });
+    } catch (err) {
+      setSessionError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  /** 取消归档实时会话并恢复到左侧活跃列表 */
+  const handleUnarchiveLiveTask = async (task: AgentTask) => {
+    try {
+      await call(commands.agentUnarchive(task.id));
+      const restored: AgentTask = { ...task, status: "ready" };
+      localTasksRef.current.set(restored.id, restored);
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        const next: WorkbenchSnapshot = {
+          ...prev,
+          tasks: prev.tasks.map((t) => (t.id === restored.id ? restored : t)),
+        };
+        cachedWorkbenchSnapshot = next;
+        return next;
+      });
+    } catch (err) {
+      setSessionError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleArchiveExternal = (ext: ExternalSession) => {
+    archiveExternal(`${ext.provider}:${ext.sessionId}`);
+  };
+
+  const handleUnarchiveExternal = (extKey: string) => {
+    unarchiveExternal(extKey);
+  };
+
+  const timeBucketTitle = (bucket: TimeBucketKey): string => {
+    switch (bucket) {
+      case "inProgress":
+        return tx("In progress");
+      case "today":
+        return tx("Today");
+      case "yesterday":
+        return tx("Yesterday");
+      case "last7Days":
+        return tx("Previous 7 days");
+      case "last30Days":
+        return tx("Previous 30 days");
+      case "older":
+        return tx("Older");
+    }
+  };
+
+  const handleAddFolder = async () => {
+    setFolderError(null);
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: tx("Add Project or Workspace Folder"),
+      });
+      if (typeof picked !== "string" || !picked) return;
+      const pickedKey = normPath(picked);
+      const pickedName = basename(picked) || picked;
+      unhideProject(picked);
+      setSectionsOpen((s) => ({ ...s, folders: true }));
+      setAddingFolder(true);
+      setLoadingTree(true);
+
+      const next = await call(commands.workbenchAddFolder(picked));
+      for (const p of next.projects) {
+        if (normPath(p.path) === pickedKey) unhideProject(p.path);
+        // 若用户直接选中的是某个已有主项目的 linked worktree，自动引入到该项目的左侧树下，绝不静默过滤掉
+        const matchedWt = p.worktrees.find((w) => !w.main && normPath(w.path) === pickedKey);
+        if (matchedWt) {
+          unhideProject(p.path);
+          pinWorktree(p.path, matchedWt.path);
+          setCollapsed((prev) => ({ ...prev, [`p:${p.path}`]: false }));
+        }
+      }
+
+      cachedWorkbenchSnapshot = next;
+      lastWorkbenchRefreshAt = Date.now();
+      setNowAnchorMs(lastWorkbenchRefreshAt);
+      setSnapshot(next);
+      setCollapsed((prev) => ({ ...prev, [`p:${picked}`]: false }));
+      setJustAddedPath(pickedKey);
+      setFolderNotice(`${tx("Added folder")}: ${pickedName}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setFolderError(msg);
+      console.warn("workbenchAddFolder failed", err);
+    } finally {
+      setAddingFolder(false);
+      setLoadingTree(false);
+    }
+  };
+
+  const handleRemoveProject = async (path: string) => {
+    hideProject(path);
+    try {
+      const next = await call(commands.workbenchRemoveProject(path));
+      cachedWorkbenchSnapshot = next;
+      lastWorkbenchRefreshAt = Date.now();
+      setSnapshot(next);
+    } catch {
+      // 即使处于旧版降级模式，hideProject 也已立即从左侧隐藏
+    }
+  };
+
+  const openInNewEditorWindow = async (path: string) => {
+    if (!path) return;
+    await openEditorWindow(path);
+  };
+
+  const openAutomationsCanvas = () => {
+    setCliPickerOpen(false);
+    setActiveCanvas(AUTOMATIONS_INPUT);
+    lastSeenActiveKeyRef.current = AGENT_AUTOMATIONS_KEY;
+    void maybeEditorService()?.openInput(AUTOMATIONS_INPUT, { focus: true });
+  };
+
+  const openCodegAgentsHub = () => {
+    setCliPickerOpen(false);
+    setActiveCanvas(AGENTS_HUB_INPUT);
+    lastSeenActiveKeyRef.current = CODEG_AGENTS_KEY;
+  };
+
+  /** 打开 Codeg 风格「导入历史会话」面板，按需扫描外部 CLI 会话并同步写入本地 SQLite 数据库 */
+  const openImportSessionsView = () => {
+    setCliPickerOpen(false);
+    setActiveCanvas(IMPORT_SESSIONS_INPUT);
+    lastSeenActiveKeyRef.current = IMPORT_SESSIONS_KEY;
+    setLoadingImportList(true);
+    void Promise.allSettled([
+      call(commands.workbenchScanExternalSessions()).then((snap) => {
+        cachedWorkbenchSnapshot = snap;
+        lastWorkbenchRefreshAt = Date.now();
+        setNowAnchorMs(lastWorkbenchRefreshAt);
+        setSnapshot(snap);
+      }),
+      call(commands.agentExternalSessions())
+        .then((list) => setExtraExternal(list))
+        .catch(() => {}),
+    ]).finally(() => setLoadingImportList(false));
+  };
+
+  /** 聚合所有可导入的历史外部会话（覆盖所有工作台项目/Worktree 及当前项目） */
+  const importableSessions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ key: string; ext: ExternalSession; worktreeRoot: string; projectLabel: string }> = [];
+    for (const proj of snapshot?.projects ?? []) {
+      for (const wt of proj.worktrees) {
+        for (const ext of wt.externalSessions) {
+          const key = `${ext.provider}:${ext.sessionId}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          list.push({
+            key,
+            ext,
+            worktreeRoot: wt.path,
+            projectLabel: wt.branch ? `${proj.name} · ${wt.branch}` : proj.name,
+          });
+        }
+      }
+    }
+    const fallbackRoot = project?.root ?? targetProjectRoot ?? "";
+    for (const ext of extraExternal) {
+      const key = `${ext.provider}:${ext.sessionId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const root = ext.cwd || fallbackRoot;
+      list.push({
+        key,
+        ext,
+        worktreeRoot: root,
+        projectLabel: root ? basename(root) : ext.provider,
+      });
+    }
+    const q = importQuery.trim().toLowerCase();
+    return list
+      .filter((it) => importProvider === "all" || it.ext.provider === importProvider)
+      .filter(
+        (it) =>
+          !q ||
+          it.ext.title.toLowerCase().includes(q) ||
+          it.projectLabel.toLowerCase().includes(q) ||
+          it.ext.provider.toLowerCase().includes(q),
+      )
+      .sort((a, b) => (b.ext.updatedMs ?? 0) - (a.ext.updatedMs ?? 0));
+  }, [extraExternal, importProvider, importQuery, project?.root, snapshot, targetProjectRoot]);
+
+  const toggleImportSelect = (key: string) => {
+    setSelectedImportKeys((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  };
+
+  const handleBatchImport = async () => {
+    if (selectedImportKeys.length === 0) return;
+    setBatchImporting(true);
+    setSessionError(null);
+    try {
+      const byKey = new Map(importableSessions.map((it) => [it.key, it]));
+      const results = await Promise.allSettled(
+        selectedImportKeys.map(async (key) => {
+          const item = byKey.get(key);
+          if (!item) return null;
+          const task = await call(
+            commands.workbenchImportSession(item.ext.provider, item.ext.sessionId, item.worktreeRoot),
+          ).catch(() => call(commands.agentImportSession(item.ext.provider, item.ext.sessionId)));
+          localTasksRef.current.set(task.id, task);
+          await executeAction("agents.adoptTask", {
+            task,
+            provider: item.ext.provider,
+            sessionId: item.ext.sessionId,
+          });
+          return task;
+        }),
+      );
+      const imported = results
+        .map((r) => (r.status === "fulfilled" ? r.value : null))
+        .filter((t): t is NonNullable<typeof t> => t !== null);
+      const lastTask = imported.at(-1) ?? null;
+      setSelectedImportKeys([]);
+      await refreshWorkbench({ silent: true });
+      if (lastTask) await openLiveTask(lastTask);
+    } finally {
+      setBatchImporting(false);
+    }
+  };
+
+  const selectAgentTab = (input: EditorInput) => {
+    setCliPickerOpen(false);
+    setActiveCanvas(input);
+    lastSeenActiveKeyRef.current = input.key;
+    void maybeEditorService()?.openInput(input, { focus: true });
+  };
+
+  const closeAgentTab = (key: string) => {
+    void maybeEditorService()?.closeInput?.(key);
+    if (activeCanvas.key === key) {
+      const remaining = agentTabs.filter((t) => t.input.key !== key);
+      const fallback = remaining[0]?.input ?? HOME_INPUT;
+      setActiveCanvas(fallback);
+      lastSeenActiveKeyRef.current = fallback.key;
+    }
+  };
+
+  const openActiveTaskChanges = () => {
+    if (!activeTaskId) return;
+    selectAgentTab({
+      kind: AGENT_CHANGES_KIND,
+      key: `agent-changes:${activeTaskId}`,
+      data: { task: activeTaskId },
+    });
+  };
+
+  const toggleIdeMcpServer = async () => {
+    const nextEnabled = !(mcpStatus?.running ?? false);
+    setMcpBusy(true);
+    try {
+      await call(commands.settingsSet("global", "mcpServer.enabled", String(nextEnabled)));
+      await new Promise((r) => window.setTimeout(r, 250));
+      await refreshInspector();
+    } catch (err) {
+      console.warn("toggleIdeMcpServer failed", err);
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const toggleAgentMcp = async (srv: McpServer_Serialize) => {
+    try {
+      const updated = await call(commands.agentMcpSetEnabled(srv.id, !srv.enabled));
+      setMcpServers(updated);
+    } catch (err) {
+      console.warn("toggleAgentMcp failed", err);
+    }
+  };
+
+  const handleCopyMcp = async (kind: "stdio" | "http") => {
+    const text = kind === "stdio" ? buildStdioConfig(mcpStatus) : buildHttpConfig(mcpStatus);
+    if (!text) return;
+    await copyText(text);
+    setCopiedHint(kind === "stdio" ? tx("Copied Stdio MCP config") : tx("Copied HTTP MCP config"));
+  };
+
+  const openChangedFileInEditor = async (path: string) => {
+    await openEditorWindow(activeWorkspacePath || project?.root || null, [path]);
+  };
+
+  const selectRailTab = (tab: InspectorTab) => {
+    if (inspectorOpen && inspectorTab === tab) {
+      setInspectorOpen(false);
+    } else {
+      setInspectorTab(tab);
+      setInspectorOpen(true);
+    }
+  };
+
+  /**
+   * 基于 Pointer Events 的自定义拖拽（替代 HTML5 draggable）：
+   * Tauri v2 在 Windows WebView2 中默认启用原生文件拖放，会劫持 HTML5 onDrop 事件，
+   * 改用 Pointer Events 命中检测 `data-drop-group` 可在所有平台稳定丝滑地把项目拖入/拖出分组或排序。
+   */
+  const startPointerDrag = (e: ReactPointerEvent, payload: DragPayload, label: string) => {
+    if (e.button !== 0) return;
+    // 忽略点击右侧操作图标按钮（+ / ↗ / ×）时的按下事件
+    if ((e.target as HTMLElement | null)?.closest(`.${styles.rowHoverActions}`)) return;
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragging = false;
+    let activeDropKey: string | null = null;
+
+    const resolveDropKey = (clientX: number, clientY: number): string | null => {
+      const el = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>("[data-drop-group]");
+      const key = el?.dataset.dropGroup ?? null;
+      if (!key) return null;
+      if (payload.kind === "group") {
+        if (!key.startsWith("g:") || key === `g:${payload.id}`) return null;
+      }
+      return key;
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      setDragGhost(null);
+      setDropTargetKey(null);
+      if (dragging) {
+        window.setTimeout(() => {
+          suppressNextClickRef.current = false;
+        }, 0);
+      }
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if (!dragging) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return;
+        dragging = true;
+        suppressNextClickRef.current = true;
+      }
+      ev.preventDefault();
+      setDragGhost({ label, kind: payload.kind, x: ev.clientX, y: ev.clientY });
+      const nextKey = resolveDropKey(ev.clientX, ev.clientY);
+      if (nextKey !== activeDropKey) {
+        activeDropKey = nextKey;
+        setDropTargetKey(nextKey);
+      }
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (dragging) {
+        const finalKey = resolveDropKey(ev.clientX, ev.clientY) ?? activeDropKey;
+        if (finalKey) {
+          if (payload.kind === "project") {
+            if (finalKey === "ungrouped") {
+              assignProject(payload.path, null);
+            } else if (finalKey.startsWith("g:")) {
+              const groupId = finalKey.slice(2);
+              assignProject(payload.path, groupId);
+              // 自动展开目标分组，让用户立刻看到项目落入分组内
+              setCollapsed((prev) => ({ ...prev, [finalKey]: false }));
+            }
+          } else if (payload.kind === "group" && finalKey.startsWith("g:")) {
+            reorderGroups(payload.id, finalKey.slice(2));
+          }
+        }
+      }
+      cleanup();
+    };
+
+    const onCancel = () => cleanup();
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  };
+
+  const TerminalToolWindow = toolWindows.get("terminal")?.component;
+  const ActiveCanvasKind = editorKinds.get(activeCanvas.kind);
+  const ActiveCanvasComponent = ActiveCanvasKind?.component;
+
+  // 工作树切换弹层过滤列表
+  const popoverWorktrees = useMemo(() => {
+    const list = activeOwnerProject?.worktrees ?? [];
+    const q = wtMenuQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (w) =>
+        (w.branch ?? "").toLowerCase().includes(q) ||
+        w.name.toLowerCase().includes(q) ||
+        w.path.toLowerCase().includes(q),
+    );
+  }, [activeOwnerProject, wtMenuQuery]);
+
+  return (
+    <div className={clsx(styles.workbench, !inspectorOpen && styles.workbenchNoRight)}>
+      {/* 左浮岛：Codeg 风格导航（新建会话 / 自动化 / 智能体 / 添加文件夹）+ 文件夹（可拖拽与按需工作树）/ 聊天 / 最近 */}
+      <aside className={styles.island} aria-label={tx("Multi-Project Workspace Tree")}>
+        <div className={styles.navActions}>
+          <button
+            type="button"
+            className={clsx(
+              styles.navActionBtn,
+              activeCanvas.key === AGENT_HOME_KEY && !cliPickerOpen && styles.navActionActive,
+            )}
+            onClick={() => startNewSessionAt(standaloneChatRoot ?? targetProjectRoot ?? project?.root ?? null, null)}
+          >
+            <Icon name="plus" size={14} />
+            <T>New Conversation</T>
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.navActionBtn, activeCanvas.key === AGENT_AUTOMATIONS_KEY && styles.navActionActive)}
+            onClick={openAutomationsCanvas}
+          >
+            <Icon name="history" size={14} />
+            <T>Automations</T>
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.navActionBtn, activeCanvas.key === CODEG_AGENTS_KEY && styles.navActionActive)}
+            onClick={openCodegAgentsHub}
+          >
+            <Icon name="toolwindow-agents" size={14} />
+            <T>Agents</T>
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.navActionBtn, addingFolder && styles.navActionBusy)}
+            disabled={addingFolder}
+            onClick={() => void handleAddFolder()}
+          >
+            {addingFolder ? <Spinner size={14} /> : <Icon name="folder" size={14} />}
+            {addingFolder ? <T>Adding folder…</T> : <T>Add Folder / Project…</T>}
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.navActionBtn, activeCanvas.key === IMPORT_SESSIONS_KEY && styles.navActionActive)}
+            onClick={openImportSessionsView}
+          >
+            <Icon name="download" size={14} />
+            <T>Import History Sessions</T>
+          </button>
+        </div>
+
+        <div className={styles.treeToolbar}>
+          <input
+            type="search"
+            className={styles.searchInput}
+            value={treeQuery}
+            onChange={(e) => setTreeQuery(e.target.value)}
+            placeholder={tx("Filter projects, worktrees or sessions…")}
+            aria-label={tx("Filter projects, worktrees or sessions…")}
+          />
+          <IconButton icon="sliders" title={tx("Session Display Limit")} onClick={() => setLimitMenuOpen((v) => !v)} />
+          <IconButton
+            icon="refresh"
+            title={tx("Refresh")}
+            disabled={loadingTree}
+            onClick={() => void refreshWorkbench({ silent: false })}
+          />
+        </div>
+
+        {/* Codeg 风格最近会话条数与分组配置浮层 */}
+        {limitMenuOpen && (
+          <div className={styles.limitPopover}>
+            <div className={styles.limitCustomRow}>
+              <span>
+                <T>Recent sessions limit</T>
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={500}
+                className={styles.limitNumInput}
+                value={recentSessionLimit}
+                aria-label={tx("Recent sessions limit")}
+                onChange={(e) => {
+                  const val = Number.parseInt(e.target.value, 10);
+                  if (!Number.isNaN(val)) setRecentSessionLimit(val);
+                }}
+              />
+            </div>
+            <div className={styles.limitPresets}>
+              {LIMIT_PRESETS.map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={clsx(styles.limitChip, recentSessionLimit === n && styles.limitChipActive)}
+                  onClick={() => setRecentSessionLimit(n)}
+                >
+                  {n === 0 ? <T>All</T> : n}
+                </button>
+              ))}
+            </div>
+            <div className={styles.limitCustomRow}>
+              <span>
+                <T>Group recent by time</T>
+              </span>
+              <button
+                type="button"
+                className={clsx(styles.limitChip, recentGroupedByTime && styles.limitChipActive)}
+                onClick={() => setRecentGroupedByTime(!recentGroupedByTime)}
+              >
+                {recentGroupedByTime ? <T>Enabled</T> : <T>Disabled</T>}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className={styles.treeScroll}>
+          {staleBackend && (
+            <div className={styles.highlightCard}>
+              <span className={styles.rowSub}>
+                <T>
+                  Restart with the newly built TangWorks binary to enable adding folders and cross-project agent
+                  sessions.
+                </T>
+              </span>
+            </div>
+          )}
+
+          {folderNotice && (
+            <div className={styles.folderNoticeBar}>
+              <Icon name="green-checkmark" size={13} />
+              <span className={styles.sessionTitle}>{folderNotice}</span>
+            </div>
+          )}
+
+          {folderError && (
+            <div className={styles.errorBanner} style={{ margin: "0 var(--space-1-5) var(--space-1)" }}>
+              <span className={styles.sessionTitle}>{folderError}</span>
+              <IconButton icon="close" title={tx("Close")} onClick={() => setFolderError(null)} />
+            </div>
+          )}
+
+          {/* 分区 1：文件夹（平铺显示所选文件夹；支持用户手动建分组、拖拽归组/取消分组、按需引入工作树与移除） */}
+          <div
+            data-drop-group="ungrouped"
+            className={clsx(styles.sectionBar, dropTargetKey === "ungrouped" && styles.dropTarget)}
+          >
+            <button
+              type="button"
+              className={styles.sectionToggleBtn}
+              onClick={() => setSectionsOpen((s) => ({ ...s, folders: !s.folders }))}
+            >
+              <span>
+                <T>Folders</T>
+              </span>
+              <Icon name={sectionsOpen.folders ? "chevron-down" : "chevron-right"} size={12} />
+            </button>
+            <div className={styles.headerActions}>
+              {loadingTree && <Spinner size={12} />}
+              <IconButton
+                icon="plus"
+                title={tx("Create Folder Group")}
+                onClick={() => {
+                  setSectionsOpen((s) => ({ ...s, folders: true }));
+                  setCreatingGroup((v) => !v);
+                }}
+              />
+            </div>
+          </div>
+
+          {sectionsOpen.folders &&
+            (() => {
+              const renderProjectNode = (
+                {
+                  project: proj,
+                  worktrees,
+                }: {
+                  project: WorkbenchProject;
+                  totalWorktrees: number;
+                  worktrees: Array<{ wt: WorkbenchWorktree; liveTasks: AgentTask[]; extSessions: ExternalSession[] }>;
+                },
+                indented: boolean,
+              ) => {
+                const projKey = `p:${proj.path}`;
+                const projClosed = !!collapsed[projKey];
+                const isJustAdded = justAddedPath === normPath(proj.path);
+                return (
+                  <div key={projKey} className={indented ? styles.projectBlock : styles.topLevelProjectBlock}>
+                    <div
+                      className={clsx(styles.treeRow, isJustAdded && styles.justAddedRow)}
+                      onPointerDown={(e) => startPointerDrag(e, { kind: "project", path: proj.path }, proj.name)}
+                    >
+                      <button
+                        type="button"
+                        className={styles.treeRowMain}
+                        title={proj.path}
+                        onClick={() => {
+                          if (suppressNextClickRef.current) return;
+                          toggleCollapse(projKey);
+                        }}
+                      >
+                        <Icon name={projClosed ? "chevron-right" : "chevron-down"} size={12} />
+                        <Icon
+                          name={themedFolderIconName(proj.name, !projClosed, false, proj.path) ?? "folder"}
+                          size={14}
+                        />
+                        <span className={styles.projectName}>{proj.name}</span>
+                        {worktrees.length > 1 && <span className={styles.miniCount}>{worktrees.length}</span>}
+                      </button>
+                      <div className={styles.rowHoverActions}>
+                        <IconButton
+                          icon="plus"
+                          title={tx("New Conversation Here")}
+                          onClick={() => startNewSessionAt(proj.path, proj.branch, proj.path)}
+                        />
+                        <IconButton
+                          icon="external-link"
+                          title={tx("Open in Editor Window")}
+                          onClick={() => void openInNewEditorWindow(proj.path)}
+                        />
+                        <IconButton
+                          icon="close"
+                          title={tx("Remove from Workbench")}
+                          onClick={() => void handleRemoveProject(proj.path)}
+                        />
+                      </div>
+                    </div>
+
+                    {!projClosed &&
+                      worktrees.map(({ wt, liveTasks, extSessions }) => {
+                        const wtKey = `w:${wt.path}`;
+                        const wtClosed = !!collapsed[wtKey];
+                        const isSelectedTarget =
+                          activeCanvas.key === AGENT_HOME_KEY && normPath(targetProjectRoot) === normPath(wt.path);
+                        const isWtJustAdded = justAddedPath === normPath(wt.path);
+                        const wtDisplay = wt.branch
+                          ? `${wt.branch} [ ${wt.main ? "root" : wt.name} ]`
+                          : wt.main
+                            ? `${wt.name} [ root ]`
+                            : wt.name;
+                        const sessCount = liveTasks.length + extSessions.length;
+
+                        return (
+                          <div key={wtKey} className={styles.worktreeBlock}>
+                            <div
+                              className={clsx(
+                                styles.treeRow,
+                                isSelectedTarget && styles.treeRowSelected,
+                                isWtJustAdded && styles.justAddedRow,
+                              )}
+                            >
+                              <button
+                                type="button"
+                                className={styles.treeRowMain}
+                                title={wt.path}
+                                onClick={() => toggleCollapse(wtKey)}
+                              >
+                                <Icon name={wtClosed ? "chevron-right" : "chevron-down"} size={11} />
+                                <Icon name={proj.isGit ? "branch" : "folder"} size={12} />
+                                <span className={styles.wtLabel}>{wtDisplay}</span>
+                                {sessCount > 0 && <span className={styles.miniCount}>{sessCount}</span>}
+                              </button>
+                              <div className={styles.rowHoverActions}>
+                                <IconButton
+                                  icon="plus"
+                                  title={tx("New Conversation in Worktree")}
+                                  onClick={() => startNewSessionAt(wt.path, wt.branch, proj.path)}
+                                />
+                                <IconButton
+                                  icon="external-link"
+                                  title={tx("Open in Editor Window")}
+                                  onClick={() => void openInNewEditorWindow(wt.path)}
+                                />
+                                {!wt.main && (
+                                  <IconButton
+                                    icon="close"
+                                    title={tx("Remove Worktree from Sidebar")}
+                                    onClick={() => removeWorktree(proj.path, wt.path)}
+                                  />
+                                )}
+                              </div>
+                            </div>
+
+                            {!wtClosed &&
+                              (() => {
+                                const merged: Array<
+                                  | { kind: "live"; updatedMs: number; task: AgentTask }
+                                  | { kind: "ext"; updatedMs: number; ext: ExternalSession }
+                                > = [
+                                  ...liveTasks.map((task) => ({
+                                    kind: "live" as const,
+                                    updatedMs: task.updatedMs ?? task.createdMs ?? 0,
+                                    task,
+                                  })),
+                                  ...extSessions.map((ext) => ({
+                                    kind: "ext" as const,
+                                    updatedMs: ext.updatedMs ?? 0,
+                                    ext,
+                                  })),
+                                ].sort((a, b) => b.updatedMs - a.updatedMs);
+
+                                const isExpanded = !!expandedWorktrees[wtKey] || !!treeQuery.trim();
+                                const cap = !isExpanded && recentSessionLimit > 0 ? recentSessionLimit : merged.length;
+                                const visibleEntries = merged.slice(0, cap);
+                                const hiddenCount = merged.length - visibleEntries.length;
+
+                                return (
+                                  <div className={styles.sessionList}>
+                                    {visibleEntries.map((entry) => {
+                                      if (entry.kind === "live") {
+                                        const { task } = entry;
+                                        const isActive = activeTaskId === task.id;
+                                        const busy =
+                                          task.status === "running" ||
+                                          task.status === "starting" ||
+                                          task.status === "needsInput";
+                                        return (
+                                          <div
+                                            key={task.id}
+                                            className={clsx(
+                                              styles.sessionRowWrap,
+                                              isActive && styles.sessionRowWrapActive,
+                                            )}
+                                          >
+                                            <button
+                                              type="button"
+                                              className={clsx(styles.sessionRow, isActive && styles.sessionRowActive)}
+                                              title={task.title}
+                                              onClick={() => void openLiveTask(task)}
+                                            >
+                                              <Icon name={agentBrandIcon(task.provider)} size={13} />
+                                              <span className={styles.sessionTitle}>{task.title}</span>
+                                              {busy && <span className={clsx(styles.dot, styles.dotLive)} />}
+                                              <span className={styles.sessionAge}>{shortAge(task.updatedMs)}</span>
+                                            </button>
+                                            <div className={styles.rowHoverActions}>
+                                              <IconButton
+                                                icon="archive"
+                                                title={tx("Archive Conversation")}
+                                                onClick={() => void handleArchiveLiveTask(task)}
+                                              />
+                                            </div>
+                                          </div>
+                                        );
+                                      }
+                                      const { ext } = entry;
+                                      const extKey = `${ext.provider}:${ext.sessionId}`;
+                                      const busy = importingId === extKey;
+                                      return (
+                                        <div key={extKey} className={styles.sessionRowWrap}>
+                                          <button
+                                            type="button"
+                                            className={styles.sessionRow}
+                                            title={`${ext.provider} · ${ext.title}`}
+                                            disabled={busy}
+                                            onClick={() => void handleImportExternal(ext, wt.path)}
+                                          >
+                                            {busy ? (
+                                              <Spinner size={12} />
+                                            ) : (
+                                              <Icon name={agentBrandIcon(ext.provider)} size={13} />
+                                            )}
+                                            <span className={styles.sessionTitle}>{ext.title}</span>
+                                            <span className={styles.sessionAge}>{shortAge(ext.updatedMs)}</span>
+                                          </button>
+                                          <div className={styles.rowHoverActions}>
+                                            <IconButton
+                                              icon="archive"
+                                              title={tx("Archive Conversation")}
+                                              onClick={() => handleArchiveExternal(ext)}
+                                            />
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+
+                                    {hiddenCount > 0 && (
+                                      <button
+                                        type="button"
+                                        className={styles.showMoreBtn}
+                                        onClick={() => setExpandedWorktrees((prev) => ({ ...prev, [wtKey]: true }))}
+                                      >
+                                        <T>Show more</T> (+{hiddenCount})
+                                      </button>
+                                    )}
+
+                                    {isExpanded &&
+                                      !treeQuery.trim() &&
+                                      recentSessionLimit > 0 &&
+                                      merged.length > recentSessionLimit && (
+                                        <button
+                                          type="button"
+                                          className={styles.showMoreBtn}
+                                          onClick={() => setExpandedWorktrees((prev) => ({ ...prev, [wtKey]: false }))}
+                                        >
+                                          <T>Show less</T>
+                                        </button>
+                                      )}
+
+                                    {merged.length === 0 && (
+                                      <button
+                                        type="button"
+                                        className={styles.emptyWorktreeAction}
+                                        onClick={() => startNewSessionAt(wt.path, wt.branch, proj.path)}
+                                      >
+                                        <T>New Conversation</T>
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })()}
+                          </div>
+                        );
+                      })}
+                  </div>
+                );
+              };
+
+              return (
+                <>
+                  {creatingGroup && (
+                    <form
+                      className={styles.inlineForm}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (createGroup(newGroupName)) {
+                          setNewGroupName("");
+                          setCreatingGroup(false);
+                        }
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className={styles.searchInput}
+                        value={newGroupName}
+                        onChange={(e) => setNewGroupName(e.target.value)}
+                        placeholder={tx("New group name…")}
+                        autoFocus
+                      />
+                      <Button size="small" variant="primary" type="submit" disabled={!newGroupName.trim()}>
+                        <T>Create</T>
+                      </Button>
+                    </form>
+                  )}
+
+                  {customGroupBuckets.length === 0 && ungroupedProjects.length === 0 && !loadingTree ? (
+                    <div className={styles.emptyHint}>
+                      <T>Click Add Folder / Project to load multiple projects and worktrees together.</T>
+                    </div>
+                  ) : (
+                    <>
+                      {/* 用户手动创建的自定义分组 */}
+                      {customGroupBuckets.map((bucket) => {
+                        const groupKey = `g:${bucket.id}`;
+                        const groupClosed = !!collapsed[groupKey];
+                        const isDropHere = dropTargetKey === groupKey;
+                        return (
+                          <div
+                            key={groupKey}
+                            data-drop-group={groupKey}
+                            className={clsx(styles.groupBlock, isDropHere && styles.dropTarget)}
+                          >
+                            <div
+                              className={styles.treeRow}
+                              onPointerDown={(e) => startPointerDrag(e, { kind: "group", id: bucket.id }, bucket.name)}
+                            >
+                              <button
+                                type="button"
+                                className={styles.groupRowMain}
+                                onClick={() => {
+                                  if (suppressNextClickRef.current) return;
+                                  toggleCollapse(groupKey);
+                                }}
+                              >
+                                <Icon name={groupClosed ? "chevron-right" : "chevron-down"} size={12} />
+                                <Icon name="layers" size={14} />
+                                <span className={styles.treeLabel}>{bucket.name}</span>
+                                <span className={styles.miniCount}>{bucket.entries.length}</span>
+                              </button>
+                              <div className={styles.rowHoverActions}>
+                                <IconButton
+                                  icon="close"
+                                  title={tx("Delete Group")}
+                                  onClick={() => deleteGroup(bucket.id)}
+                                />
+                              </div>
+                            </div>
+
+                            {!groupClosed && bucket.entries.length === 0 && (
+                              <div className={styles.emptyGroupHint}>
+                                <T>Empty</T>
+                              </div>
+                            )}
+
+                            {!groupClosed && bucket.entries.map((entry) => renderProjectNode(entry, true))}
+                          </div>
+                        );
+                      })}
+
+                      {/* 未分组的文件夹：直接平铺展示（不再自动按父目录强行套分组） */}
+                      {ungroupedProjects.map((entry) => renderProjectNode(entry, false))}
+                    </>
+                  )}
+                </>
+              );
+            })()}
+
+          {/* 分区 2：聊天（跨项目活跃多 Agent 实时对话） */}
+          <div className={styles.sectionBar}>
+            <button
+              type="button"
+              className={styles.sectionToggleBtn}
+              onClick={() => setSectionsOpen((s) => ({ ...s, chats: !s.chats }))}
+            >
+              <span>
+                <T>Chats</T>
+              </span>
+              {liveChats.length > 0 && <span className={styles.miniCount}>{liveChats.length}</span>}
+              <Icon name={sectionsOpen.chats ? "chevron-down" : "chevron-right"} size={12} />
+            </button>
+            <IconButton
+              icon="plus"
+              title={tx("New Conversation")}
+              onClick={() => startNewSessionAt(standaloneChatRoot ?? null, null)}
+            />
+          </div>
+
+          {sectionsOpen.chats && (
+            <div className={styles.flatSectionList}>
+              {liveChats.length === 0 ? (
+                <button
+                  type="button"
+                  className={styles.emptyWorktreeAction}
+                  onClick={() => startNewSessionAt(standaloneChatRoot ?? null, null)}
+                >
+                  <T>No active chats — click to start one</T>
+                </button>
+              ) : (
+                liveChats.map((task) => {
+                  const isActive = activeTaskId === task.id;
+                  const busy = task.status === "running" || task.status === "starting" || task.status === "needsInput";
+                  return (
+                    <div
+                      key={`chat:${task.id}`}
+                      className={clsx(styles.sessionRowWrap, isActive && styles.sessionRowWrapActive)}
+                    >
+                      <button
+                        type="button"
+                        className={clsx(styles.sessionRow, isActive && styles.sessionRowActive)}
+                        title={task.title}
+                        onClick={() => void openLiveTask(task)}
+                      >
+                        <Icon name={agentBrandIcon(task.provider)} size={13} />
+                        <span className={styles.sessionTitle}>{task.title}</span>
+                        {busy && <span className={clsx(styles.dot, styles.dotLive)} />}
+                        <span className={styles.sessionAge}>{shortAge(task.updatedMs)}</span>
+                      </button>
+                      <div className={styles.rowHoverActions}>
+                        <IconButton
+                          icon="archive"
+                          title={tx("Archive Conversation")}
+                          onClick={() => void handleArchiveLiveTask(task)}
+                        />
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {/* 分区 3：最近（跨项目与工作树统一时间线，支持按时间段分组 + 自定义显示最近 N 条） */}
+          <div className={styles.sectionBar}>
+            <button
+              type="button"
+              className={styles.sectionToggleBtn}
+              onClick={() => setSectionsOpen((s) => ({ ...s, recent: !s.recent }))}
+            >
+              <span>
+                <T>Recent</T>
+              </span>
+              {recentTimeline.length > 0 && <span className={styles.miniCount}>{recentTimeline.length}</span>}
+              <Icon name={sectionsOpen.recent ? "chevron-down" : "chevron-right"} size={12} />
+            </button>
+            <div className={styles.headerActions}>
+              <IconButton
+                icon="clock"
+                title={tx("Group recent by time")}
+                onClick={() => setRecentGroupedByTime(!recentGroupedByTime)}
+              />
+            </div>
+          </div>
+
+          {sectionsOpen.recent && (
+            <div className={styles.flatSectionList}>
+              {recentTimeline.length === 0 ? (
+                <div className={styles.emptyHint}>
+                  <T>No recent conversations yet.</T>
+                </div>
+              ) : recentGroupedByTime && !treeQuery.trim() ? (
+                recentTimeGroups.map((group) => (
+                  <div key={group.key}>
+                    <div className={styles.timeBucketLabel}>{timeBucketTitle(group.key)}</div>
+                    {group.items.map((item) => {
+                      const isImporting =
+                        item.kind === "external" && importingId === `${item.ext.provider}:${item.ext.sessionId}`;
+                      const isActive = item.kind === "live" && activeTaskId === item.task.id;
+                      return (
+                        <div
+                          key={item.key}
+                          className={clsx(styles.sessionRowWrap, isActive && styles.sessionRowWrapActive)}
+                        >
+                          <button
+                            type="button"
+                            className={clsx(styles.sessionRow, isActive && styles.sessionRowActive)}
+                            title={`${item.projectLabel} · ${item.title}`}
+                            disabled={isImporting}
+                            onClick={() =>
+                              item.kind === "live"
+                                ? void openLiveTask(item.task)
+                                : void handleImportExternal(item.ext, item.worktreeRoot)
+                            }
+                          >
+                            {isImporting ? (
+                              <Spinner size={12} />
+                            ) : (
+                              <Icon name={agentBrandIcon(item.provider)} size={13} />
+                            )}
+                            <span className={styles.sessionTitle}>{item.title}</span>
+                            <span className={styles.recentProjectTag}>{item.projectLabel}</span>
+                            <span className={styles.sessionAge}>{shortAge(item.updatedMs)}</span>
+                          </button>
+                          <div className={styles.rowHoverActions}>
+                            <IconButton
+                              icon="archive"
+                              title={tx("Archive Conversation")}
+                              onClick={() =>
+                                item.kind === "live"
+                                  ? void handleArchiveLiveTask(item.task)
+                                  : handleArchiveExternal(item.ext)
+                              }
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))
+              ) : (
+                recentTimeline.map((item) => {
+                  const isImporting =
+                    item.kind === "external" && importingId === `${item.ext.provider}:${item.ext.sessionId}`;
+                  const isActive = item.kind === "live" && activeTaskId === item.task.id;
+                  return (
+                    <div
+                      key={item.key}
+                      className={clsx(styles.sessionRowWrap, isActive && styles.sessionRowWrapActive)}
+                    >
+                      <button
+                        type="button"
+                        className={clsx(styles.sessionRow, isActive && styles.sessionRowActive)}
+                        title={`${item.projectLabel} · ${item.title}`}
+                        disabled={isImporting}
+                        onClick={() =>
+                          item.kind === "live"
+                            ? void openLiveTask(item.task)
+                            : void handleImportExternal(item.ext, item.worktreeRoot)
+                        }
+                      >
+                        {isImporting ? <Spinner size={12} /> : <Icon name={agentBrandIcon(item.provider)} size={13} />}
+                        <span className={styles.sessionTitle}>{item.title}</span>
+                        <span className={styles.recentProjectTag}>{item.projectLabel}</span>
+                        <span className={styles.sessionAge}>{shortAge(item.updatedMs)}</span>
+                      </button>
+                      <div className={styles.rowHoverActions}>
+                        <IconButton
+                          icon="archive"
+                          title={tx("Archive Conversation")}
+                          onClick={() =>
+                            item.kind === "live"
+                              ? void handleArchiveLiveTask(item.task)
+                              : handleArchiveExternal(item.ext)
+                          }
+                        />
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {/* 分区 4：已归档（参考 Codeg 归档管理，支持随时恢复） */}
+          <div className={styles.sectionBar}>
+            <button
+              type="button"
+              className={styles.sectionToggleBtn}
+              onClick={() => setSectionsOpen((s) => ({ ...s, archived: !s.archived }))}
+            >
+              <span>
+                <T>Archived</T>
+              </span>
+              {archivedSessions.length > 0 && <span className={styles.miniCount}>{archivedSessions.length}</span>}
+              <Icon name={sectionsOpen.archived ? "chevron-down" : "chevron-right"} size={12} />
+            </button>
+          </div>
+
+          {sectionsOpen.archived && (
+            <div className={styles.flatSectionList}>
+              {archivedSessions.length === 0 ? (
+                <div className={styles.emptyHint}>
+                  <T>No archived conversations.</T>
+                </div>
+              ) : (
+                archivedSessions.map((item) => (
+                  <div key={item.key} className={clsx(styles.sessionRowWrap, styles.archivedMeta)}>
+                    <button
+                      type="button"
+                      className={styles.sessionRow}
+                      title={`${item.projectLabel} · ${item.title}`}
+                      onClick={() =>
+                        item.kind === "live" ? void openLiveTask(item.task) : void handleUnarchiveExternal(item.extKey)
+                      }
+                    >
+                      <Icon name={agentBrandIcon(item.provider)} size={13} />
+                      <span className={styles.sessionTitle}>{item.title}</span>
+                      <span className={styles.recentProjectTag}>{item.projectLabel}</span>
+                      <span className={styles.sessionAge}>{shortAge(item.updatedMs)}</span>
+                    </button>
+                    <div className={styles.rowHoverActions}>
+                      <IconButton
+                        icon="undo"
+                        title={tx("Unarchive Conversation")}
+                        onClick={() =>
+                          item.kind === "live"
+                            ? void handleUnarchiveLiveTask(item.task)
+                            : handleUnarchiveExternal(item.extKey)
+                        }
+                      />
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className={styles.leftFooter}>
+          <span className={styles.footerStats}>
+            {visibleProjects.length} <T>Projects</T> · {totalSessionsCount} <T>Sessions</T>
+          </span>
+          <div className={styles.headerActions}>
+            {rememberedStartupMode && (
+              <IconButton icon="undo" title={tx("Reset Startup Mode")} onClick={() => setRememberedStartupMode(null)} />
+            )}
+            <IconButton icon="settings" title={tx("Agents")} onClick={openCodegAgentsHub} />
+          </div>
+        </div>
+      </aside>
+
+      {/* 中央浮岛：跨项目多标签栏 + Chat/CLI 模式切换 + 会话内工作树/分支切换与新建 + 实时画布 */}
+      <section className={clsx(styles.island, styles.centerIsland)} aria-label={tx("TangWorks Multi-Agent Workspace")}>
+        <div className={styles.canvasTabBar}>
+          <div className={styles.canvasTabs} role="tablist" aria-label={tx("Agent Conversations")}>
+            {agentTabs.map((tab) => {
+              const kind = editorKinds.get(tab.input.kind);
+              const iconName =
+                tab.input.kind === CLI_KIND ? "toolwindow-terminal" : (kind?.icon?.(tab.input) ?? "toolwindow-agents");
+              const label = kind?.title(tab.input) ?? tab.title ?? tx("Agent Task");
+              const selected = !cliPickerOpen && activeCanvas.key === tab.input.key;
+              return (
+                <div key={tab.input.key} className={clsx(styles.canvasTabGroup, selected && styles.canvasTabActive)}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    className={styles.canvasTabBtn}
+                    title={label}
+                    onClick={() => selectAgentTab(tab.input)}
+                  >
+                    <span className={clsx(styles.dot, selected && styles.dotAccent)} />
+                    <Icon name={iconName} size={13} />
+                    <span className={styles.canvasTabTitle}>{label}</span>
+                    {kind?.trailing?.(tab.input)}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.canvasTabClose}
+                    aria-label={tx("Close Tab")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closeAgentTab(tab.input.key);
+                    }}
+                  >
+                    <Icon name="close" size={11} />
+                  </button>
+                </div>
+              );
+            })}
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!cliPickerOpen && activeCanvas.key === AGENT_HOME_KEY}
+              className={clsx(
+                styles.canvasTab,
+                !cliPickerOpen && activeCanvas.key === AGENT_HOME_KEY && styles.canvasTabActive,
+              )}
+              onClick={() => startNewSessionAt(standaloneChatRoot ?? targetProjectRoot ?? project?.root ?? null, null)}
+            >
+              <Icon name="plus" size={12} />
+              <T>New Task</T>
+            </button>
+          </div>
+
+          {/* 中央 Chat 模式 / CLI 模式切换胶囊 + 任务动作 */}
+          <div className={styles.headerActions}>
+            <div className={styles.chatCliSwitch} role="tablist" aria-label={tx("Conversation Mode")}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!isCliMode}
+                className={clsx(styles.chatCliBtn, !isCliMode && styles.chatCliBtnActive)}
+                onClick={() => switchCenterMode("chat")}
+              >
+                <Icon name="toolwindow-agents" size={12} />
+                <span>Chat</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isCliMode}
+                className={clsx(styles.chatCliBtn, isCliMode && styles.chatCliBtnActive)}
+                onClick={() => switchCenterMode("cli")}
+              >
+                <Icon name="toolwindow-terminal" size={12} />
+                <span>CLI</span>
+              </button>
+            </div>
+
+            {activeTaskId && (
+              <>
+                <Button size="small" onClick={openActiveTaskChanges}>
+                  <T>Task Diff</T>
+                </Button>
+                {activeTask && activeTask.status !== "archived" && (
+                  <IconButton
+                    icon="archive"
+                    title={tx("Archive Conversation")}
+                    onClick={() => void handleArchiveLiveTask(activeTask)}
+                  />
+                )}
+                <IconButton
+                  icon="external-link"
+                  title={tx("Open in New Window")}
+                  onClick={() => void executeAction("agents.moveToNewWindow", activeTaskId)}
+                />
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Codeg 风格面包屑 + 会话内分支 / 工作树切换与新建弹层 */}
+        <div className={styles.breadcrumbWrap}>
+          <div className={styles.breadcrumbBar}>
+            <div className={styles.breadcrumbPath}>
+              {isStandaloneChat ? (
+                <>
+                  <Icon name="toolwindow-agents" size={13} />
+                  <span className={styles.breadcrumbProject}>
+                    <T>Free Chat</T>
+                  </span>
+                  {activeOwnerProject && (
+                    <>
+                      <span className={styles.breadcrumbSep}>›</span>
+                      <button
+                        type="button"
+                        className={clsx(styles.branchTrigger, wtMenuOpen && styles.branchTriggerOpen)}
+                        onClick={() => setWtMenuOpen((v) => !v)}
+                        title={tx("Switch Branch or Worktree")}
+                      >
+                        <Icon name="branch" size={12} />
+                        <span>{tx("Select Worktree")}</span>
+                        <Icon name="chevron-down" size={11} />
+                      </button>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Icon
+                    name={
+                      themedFolderIconName(activeProjectName, true, false, activeOwnerProject?.path ?? null) ?? "folder"
+                    }
+                    size={13}
+                  />
+                  <span className={styles.breadcrumbProject}>{activeProjectName}</span>
+                  <span className={styles.breadcrumbSep}>›</span>
+                  <button
+                    type="button"
+                    className={clsx(styles.branchTrigger, wtMenuOpen && styles.branchTriggerOpen)}
+                    onClick={() => setWtMenuOpen((v) => !v)}
+                    title={tx("Switch Branch or Worktree")}
+                  >
+                    <Icon name="branch" size={12} />
+                    <span>{activeWorkspaceBranch || tx("Select Worktree")}</span>
+                    <Icon name="chevron-down" size={11} />
+                  </button>
+                  {activeWorkspacePath && <span className={styles.breadcrumbFullPath}>{activeWorkspacePath}</span>}
+                </>
+              )}
+            </div>
+            <div className={styles.headerActions}>
+              {!isStandaloneChat && standaloneChatRoot && (
+                <Button size="small" onClick={() => startNewSessionAt(standaloneChatRoot, null)}>
+                  <T>Free Chat</T>
+                </Button>
+              )}
+              {!isStandaloneChat && activeWorkspacePath && (
+                <Button size="small" onClick={() => void openInNewEditorWindow(activeWorkspacePath)}>
+                  <T>Open Editor Window</T>
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {/* 展开的「切换已有工作树（引入左侧） / 新建工作树」浮层 */}
+          {wtMenuOpen && activeOwnerProject && (
+            <div className={styles.wtPopover}>
+              <div className={styles.wtPopoverCol}>
+                <div className={styles.sectionHeader}>
+                  <span className={styles.sectionLabel}>
+                    <T>Existing Worktrees</T> ({activeOwnerProject.worktrees.length})
+                  </span>
+                  <IconButton icon="close" title={tx("Close")} onClick={() => setWtMenuOpen(false)} />
+                </div>
+                {activeOwnerProject.worktrees.length > 4 && (
+                  <input
+                    type="search"
+                    className={styles.searchInput}
+                    value={wtMenuQuery}
+                    onChange={(e) => setWtMenuQuery(e.target.value)}
+                    placeholder={tx("Search existing worktrees…")}
+                    autoFocus
+                  />
+                )}
+                <div className={styles.wtPopoverList}>
+                  {popoverWorktrees.map((wt) => {
+                    const current = normPath(wt.path) === normPath(activeWorkspacePath);
+                    return (
+                      <button
+                        key={wt.path}
+                        type="button"
+                        className={clsx(styles.wtOptionRow, current && styles.wtOptionRowActive)}
+                        onClick={() => switchToExistingWorktree(activeOwnerProject, wt)}
+                      >
+                        <Icon name="branch" size={12} />
+                        <span className={styles.sessionTitle}>
+                          {wt.branch || wt.name}
+                          {wt.main ? " [ root ]" : ""}
+                        </span>
+                        <span className={styles.pill}>{wt.main ? "root" : tx("Pin to sidebar")}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className={styles.wtPopoverDivider} />
+
+              <div className={styles.wtPopoverCol}>
+                <span className={styles.sectionLabel}>
+                  <T>Create New Worktree</T>
+                </span>
+                <input
+                  type="text"
+                  className={styles.searchInput}
+                  value={newWtBranch}
+                  onChange={(e) => setNewWtBranch(e.target.value)}
+                  placeholder={tx("New branch name (e.g. feature/my-task)")}
+                />
+                <select
+                  className={styles.assignSelect}
+                  value={newWtBase}
+                  aria-label={tx("Base Branch")}
+                  onChange={(e) => setNewWtBase(e.target.value)}
+                >
+                  <option value={activeWorkspaceBranch || "HEAD"}>
+                    {tx("Base")}: {activeWorkspaceBranch || "HEAD"}
+                  </option>
+                  {projectBranches.map((b) => (
+                    <option key={b.name} value={b.name}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+                {wtError && <div className={styles.errorBanner}>{wtError}</div>}
+                <Button
+                  size="small"
+                  variant="primary"
+                  disabled={creatingWt || !newWtBranch.trim()}
+                  onClick={() => void handleCreateWorktree()}
+                >
+                  {creatingWt && <Spinner size={12} />}
+                  <T>Create & Introduce Worktree</T>
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 中央画布主体：Codeg 智能体管理 / CLI 模式启动面板 / 原生流式 Chat 或 CLI 终端 */}
+        <div className={styles.canvasBody}>
+          {sessionError && (
+            <div className={styles.errorBanner} style={{ margin: "var(--space-2) var(--space-3) 0" }}>
+              <span>{sessionError}</span>
+              <IconButton icon="close" title={tx("Close")} onClick={() => setSessionError(null)} />
+            </div>
+          )}
+          {activeCanvas.key === CODEG_AGENTS_KEY ? (
+            <CodegAgentsPanel
+              onLaunchChat={() => startNewSessionAt(activeWorkspacePath || null, activeWorkspaceBranch || null)}
+              onLaunchCli={(name, cmd) => launchCliSession(name, cmd)}
+              onProvidersUpdated={(list) => setCliProviders(list.filter((p) => p.installed))}
+            />
+          ) : activeCanvas.key === IMPORT_SESSIONS_KEY ? (
+            <div className={styles.importPanel}>
+              <div className={styles.importHeader}>
+                <h2 className={styles.agentsPanelTitle}>
+                  <T>Import History Sessions</T> ({importableSessions.length})
+                </h2>
+                <div className={styles.headerActions}>
+                  {selectedImportKeys.length > 0 && (
+                    <Button
+                      size="small"
+                      variant="primary"
+                      disabled={batchImporting}
+                      onClick={() => void handleBatchImport()}
+                    >
+                      {batchImporting && <Spinner size={12} />}
+                      <T>Import Selected</T> ({selectedImportKeys.length})
+                    </Button>
+                  )}
+                  <Button size="small" disabled={loadingImportList} onClick={openImportSessionsView}>
+                    {loadingImportList && <Spinner size={12} />}
+                    <T>Refresh</T>
+                  </Button>
+                </div>
+              </div>
+
+              <div className={styles.importControls}>
+                <input
+                  type="search"
+                  className={styles.searchInput}
+                  value={importQuery}
+                  onChange={(e) => setImportQuery(e.target.value)}
+                  placeholder={tx("Search history sessions by title or project…")}
+                  aria-label={tx("Search history sessions by title or project…")}
+                />
+                {(["all", "claude", "codex", "copilot"] as const).map((prov) => (
+                  <button
+                    key={prov}
+                    type="button"
+                    className={clsx(styles.limitChip, importProvider === prov && styles.limitChipActive)}
+                    onClick={() => setImportProvider(prov)}
+                  >
+                    {prov === "all" ? <T>All</T> : prov}
+                  </button>
+                ))}
+              </div>
+
+              <div className={styles.importList}>
+                {loadingImportList && importableSessions.length === 0 ? (
+                  <div className={styles.emptyHint}>
+                    <Spinner size={16} />
+                  </div>
+                ) : importableSessions.length === 0 ? (
+                  <div className={styles.emptyHint}>
+                    <T>No external history sessions found for current workbench folders.</T>
+                  </div>
+                ) : (
+                  importableSessions.map((item) => {
+                    const checked = selectedImportKeys.includes(item.key);
+                    const busy = importingId === item.key;
+                    return (
+                      <div key={item.key} className={styles.importRow}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          aria-label={item.ext.title}
+                          onChange={() => toggleImportSelect(item.key)}
+                        />
+                        <Icon name={agentBrandIcon(item.ext.provider)} size={15} />
+                        <div className={styles.importRowMain}>
+                          <div className={styles.importRowTop}>
+                            <span className={styles.rowName}>{item.ext.title}</span>
+                          </div>
+                          <div className={styles.importRowMeta}>
+                            <span>{item.ext.provider}</span>
+                            <span>{item.projectLabel}</span>
+                            <span>{shortAge(item.ext.updatedMs)}</span>
+                          </div>
+                        </div>
+                        <Button
+                          size="small"
+                          disabled={busy || batchImporting}
+                          onClick={() => void handleImportExternal(item.ext, item.worktreeRoot)}
+                        >
+                          {busy && <Spinner size={12} />}
+                          <T>Import</T>
+                        </Button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          ) : cliPickerOpen ? (
+            <div className={styles.cliLauncher}>
+              <h2 className={styles.agentsPanelTitle}>
+                <T>Terminal</T>
+              </h2>
+              <div className={styles.cliGrid}>
+                {cliProviders.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={styles.cliCard}
+                    onClick={() => launchCliSession(`${p.name} CLI`, p.defaultProgram || p.program || p.id)}
+                  >
+                    <Icon name={agentBrandIcon(p.id)} size={18} />
+                    <div className={styles.detailTitleCol}>
+                      <span className={styles.detailTitle}>{p.name}</span>
+                      <span className={styles.rowSub}>{p.defaultProgram || p.program || p.id}</span>
+                    </div>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className={styles.cliCard}
+                  onClick={() => launchCliSession(`${activeProjectName} Shell`, "")}
+                >
+                  <Icon name="toolwindow-terminal" size={18} />
+                  <div className={styles.detailTitleCol}>
+                    <span className={styles.detailTitle}>
+                      <T>Interactive Shell</T>
+                    </span>
+                    <span className={styles.rowSub}>{activeWorkspacePath || project?.root || ""}</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <EditorShownProvider value={true}>
+              <ErrorBoundary name="tangworks agent canvas">
+                {ActiveCanvasComponent ? (
+                  <ActiveCanvasComponent key={activeCanvas.key} input={activeCanvas} />
+                ) : (
+                  <div className={styles.emptyHint}>
+                    <Spinner size={16} />
+                  </div>
+                )}
+              </ErrorBoundary>
+            </EditorShownProvider>
+          )}
+        </div>
+      </section>
+
+      {/* 右浮岛：Codeg 会话详情 / 变更 Diff / IDE MCP / 原生终端 */}
+      {inspectorOpen && (
+        <aside className={styles.island} aria-label={tx("Workbench Inspector")}>
+          <div className={styles.islandHeader}>
+            <span className={styles.inspectorTitle}>
+              {inspectorTab === "details" ? (
+                <T>Session Details</T>
+              ) : inspectorTab === "mcp" ? (
+                <T>Built-in IDE MCP Server</T>
+              ) : (
+                <T>Terminal</T>
+              )}
+            </span>
+            <IconButton icon="close" title={tx("Toggle Inspector Panel")} onClick={() => setInspectorOpen(false)} />
+          </div>
+
+          {inspectorTab === "details" && (
+            <div className={styles.islandBody}>
+              <div className={styles.detailHero}>
+                <div className={styles.detailTitleRow}>
+                  <Icon
+                    name={
+                      activeCanvas.kind === CLI_KIND
+                        ? "toolwindow-terminal"
+                        : activeTask
+                          ? agentBrandIcon(activeTask.provider)
+                          : "toolwindow-agents"
+                    }
+                    size={22}
+                  />
+                  <div className={styles.detailTitleCol}>
+                    <span className={styles.detailTitle}>{activeTask?.title ?? activeProjectName}</span>
+                    <span className={styles.rowSub}>
+                      {activeCanvas.kind === CLI_KIND
+                        ? tx("Interactive CLI Mode")
+                        : activeTask
+                          ? `${activeTask.provider}${activeTask.model ? ` · ${activeTask.model}` : ""}`
+                          : tx("Ready")}
+                    </span>
+                  </div>
+                </div>
+                <div className={styles.statGrid}>
+                  <div className={styles.statCell}>
+                    <span className={styles.statVal}>{activeWorkspaceBranch || "—"}</span>
+                    <span className={styles.statKey}>
+                      <T>Git Branch</T>
+                    </span>
+                  </div>
+                  <div className={styles.statCell}>
+                    <span className={styles.statVal}>{activeTask ? activeTask.id.slice(0, 8) : "—"}</span>
+                    <span className={styles.statKey}>
+                      <T>Session ID</T>
+                    </span>
+                  </div>
+                  <div className={styles.statCell}>
+                    <span className={styles.statVal}>
+                      {activeCanvas.kind === CLI_KIND ? "CLI" : (activeTask?.status ?? "ready")}
+                    </span>
+                    <span className={styles.statKey}>
+                      <T>Status</T>
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {activeTaskId && (
+                <div className={styles.highlightCard}>
+                  <div className={styles.highlightCardText}>
+                    <span className={styles.rowName}>
+                      <T>Task Diff</T>
+                    </span>
+                  </div>
+                  <Button size="small" variant="primary" onClick={openActiveTaskChanges}>
+                    <T>Review Diff</T>
+                  </Button>
+                </div>
+              )}
+
+              <div className={styles.sectionHeader}>
+                <span className={styles.sectionLabel}>
+                  <T>Uncommitted Changes</T> ({changes.length})
+                </span>
+                <Button
+                  size="small"
+                  onClick={() => {
+                    void openEditorWindow(activeWorkspacePath || project?.root || null);
+                  }}
+                >
+                  <T>Commit</T>
+                </Button>
+              </div>
+
+              <div className={styles.list}>
+                {changes.length === 0 ? (
+                  <div className={styles.emptyHint}>
+                    <T>Working tree is clean.</T>
+                  </div>
+                ) : (
+                  changes.slice(0, 50).map((f) => {
+                    const statusTag = f.staged ?? f.unstaged ?? "modified";
+                    return (
+                      <button
+                        key={f.path}
+                        type="button"
+                        className={styles.rowItem}
+                        title={f.relPath}
+                        onClick={() => void openChangedFileInEditor(f.path)}
+                      >
+                        <div className={styles.rowTop}>
+                          <span className={styles.rowNameWithIcon}>
+                            <Icon name={fileIconName(basename(f.relPath), f.path)} size={14} />
+                            <span className={styles.rowName}>{basename(f.relPath)}</span>
+                          </span>
+                          <span className={styles.pill}>{statusTag}</span>
+                        </div>
+                        <span className={styles.rowSub}>{f.relPath}</span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {inspectorTab === "mcp" && (
+            <div className={styles.islandBody}>
+              <div className={styles.mcpHero}>
+                <div className={styles.rowTop}>
+                  <span className={clsx(styles.dot, mcpStatus?.running && styles.dotLive)} />
+                  <span className={styles.rowName}>
+                    <T>Built-in IDE MCP Server</T>
+                  </span>
+                  <span className={clsx(styles.badge, mcpStatus?.running && styles.badgeLive)}>
+                    {mcpStatus?.running
+                      ? `${tx("Auto-injected")}${mcpStatus.port ? ` · :${mcpStatus.port}` : ""}`
+                      : tx("Standby")}
+                  </span>
+                </div>
+                <div className={styles.mcpActions}>
+                  <Button
+                    size="small"
+                    variant={mcpStatus?.running ? "secondary" : "primary"}
+                    disabled={mcpBusy}
+                    onClick={() => void toggleIdeMcpServer()}
+                  >
+                    {mcpBusy && <Spinner size={12} />}
+                    {mcpStatus?.running ? <T>Stop IDE MCP</T> : <T>Enable IDE MCP</T>}
+                  </Button>
+                  <Button
+                    size="small"
+                    disabled={!buildStdioConfig(mcpStatus)}
+                    onClick={() => void handleCopyMcp("stdio")}
+                  >
+                    <T>Copy Stdio</T>
+                  </Button>
+                  <Button
+                    size="small"
+                    disabled={!buildHttpConfig(mcpStatus)}
+                    onClick={() => void handleCopyMcp("http")}
+                  >
+                    <T>Copy HTTP</T>
+                  </Button>
+                </div>
+                {copiedHint && <div className={styles.copiedNotice}>{copiedHint}</div>}
+              </div>
+
+              <div className={styles.sectionHeader}>
+                <span className={styles.sectionLabel}>
+                  <T>MCP Connections</T> ({mcpServers.length})
+                </span>
+                <Button size="small" onClick={() => void executeAction("agents.mcpServers")}>
+                  <T>Configure</T>
+                </Button>
+              </div>
+
+              {mcpServers.length > 0 && (
+                <div className={styles.list}>
+                  {mcpServers.map((srv) => (
+                    <div key={srv.id} className={styles.mcpRow}>
+                      <div className={styles.mcpRowInfo}>
+                        <span className={clsx(styles.dot, srv.enabled && styles.dotLive)} />
+                        <span className={styles.rowName}>{srv.name}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className={clsx(styles.toggleChip, srv.enabled && styles.toggleChipOn)}
+                        onClick={() => void toggleAgentMcp(srv)}
+                      >
+                        {srv.enabled ? <T>Enabled</T> : <T>Disabled</T>}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className={styles.sectionHeader}>
+                <span className={styles.sectionLabel}>
+                  <T>Injected IDE MCP Tools</T> ({filteredMcpTools.length}/{mcpTools?.tools?.length ?? 0})
+                </span>
+              </div>
+
+              <input
+                type="search"
+                className={styles.searchInput}
+                value={mcpFilter}
+                onChange={(e) => setMcpFilter(e.target.value)}
+                placeholder={tx("Filter IDE MCP tools…")}
+                aria-label={tx("Filter IDE MCP tools…")}
+              />
+
+              <div className={styles.toolList}>
+                {filteredMcpTools.map((tool) => (
+                  <span key={tool.name} className={styles.toolTag} title={tool.description ?? tool.name}>
+                    {tool.name}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {inspectorTab === "terminal" && (
+            <div className={styles.embeddedToolHost}>
+              {TerminalToolWindow ? (
+                <ToolWindowShownProvider value={true}>
+                  <ErrorBoundary name="tangworks terminal">
+                    <TerminalToolWindow id="terminal" />
+                  </ErrorBoundary>
+                </ToolWindowShownProvider>
+              ) : (
+                <div className={styles.emptyHint}>
+                  <Spinner size={14} />
+                </div>
+              )}
+            </div>
+          )}
+        </aside>
+      )}
+
+      {/* 最右侧垂直工具导轨（复用 IDEA 原生 20x20 ToolWindow 主题图标） */}
+      <nav className={styles.rightRail} aria-label={tx("Inspector Tabs")}>
+        <button
+          type="button"
+          className={clsx(styles.railBtn, inspectorOpen && inspectorTab === "details" && styles.railBtnActive)}
+          title={tx("Session Details")}
+          aria-label={tx("Session Details")}
+          onClick={() => selectRailTab("details")}
+        >
+          <Icon name="toolwindow-commit" size={18} />
+        </button>
+        <button
+          type="button"
+          className={clsx(styles.railBtn, inspectorOpen && inspectorTab === "mcp" && styles.railBtnActive)}
+          title={tx("Built-in IDE MCP Server")}
+          aria-label={tx("Built-in IDE MCP Server")}
+          onClick={() => selectRailTab("mcp")}
+        >
+          <Icon name="toolwindow-services" size={18} />
+          {mcpStatus?.running && <span className={styles.railDot} />}
+        </button>
+        <button
+          type="button"
+          className={clsx(styles.railBtn, inspectorOpen && inspectorTab === "terminal" && styles.railBtnActive)}
+          title={tx("Terminal")}
+          aria-label={tx("Terminal")}
+          onClick={() => selectRailTab("terminal")}
+        >
+          <Icon name="toolwindow-terminal" size={18} />
+        </button>
+      </nav>
+      {dragGhost && (
+        <div className={styles.dragGhost} style={{ left: dragGhost.x + 12, top: dragGhost.y + 12 }}>
+          <Icon name={dragGhost.kind === "group" ? "layers" : "folder"} size={14} />
+          <span>{dragGhost.label}</span>
+        </div>
+      )}
+    </div>
+  );
+}

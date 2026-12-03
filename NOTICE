@@ -1,0 +1,20 @@
+锐唐阁 · TangWorks
+Copyright 2026 TangWorks Contributors
+
+This product is licensed under the Apache License, Version 2.0.
+
+This project is built upon and inspired by the following Apache-2.0
+open-source projects:
+
+1. OpenIDEA (https://github.com/l0ng-ai/openidea)
+   Copyright OpenIDEA Contributors — Licensed under Apache-2.0.
+   Provides the Rust + Tauri v2 + CodeMirror 6 IntelliJ-style IDE core,
+   Islands UI, 60+ language LSP/DAP/DB/HTTP engines, and ide-mcp server.
+
+2. Codeg (https://github.com/spacering-net/codeg)
+   Copyright spacering-net / feitao — Licensed under Apache-2.0.
+   Inspired the multi-agent command workbench mode, cross-project session
+   aggregation, and dual-mode multi-window workflow.
+
+Not affiliated with JetBrains s.r.o. IntelliJ IDEA is a trademark of
+JetBrains s.r.o.
