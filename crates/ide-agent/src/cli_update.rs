@@ -1,6 +1,6 @@
 //! Installs built-in CLIs into IDE-owned npm prefixes and updates the npm installation selected by the launcher.
-use crate::{provider, AgentManager, AgentSource};
-use ide_core::{error::ErrorKind, CancellationToken, IdeError, IdeResult};
+use crate::{AgentManager, AgentSource, provider};
+use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
@@ -38,6 +38,7 @@ pub enum AgentCliInstallResult {
 }
 
 pub(crate) fn package(id: &str) -> Option<&'static str> {
+    // 对齐 Codeg `src-tauri/src/acp/registry.rs` 官方验证的 npm 包名，支持未安装智能体一键托管安装
     Some(match id {
         "claude" => "@anthropic-ai/claude-code",
         "codex" => "@openai/codex",
@@ -47,12 +48,15 @@ pub(crate) fn package(id: &str) -> Option<&'static str> {
         "cline" => "cline",
         "openclaw" => "openclaw",
         "codebuddy" => "@tencent-ai/codebuddy-code",
+        "kimi" => "@moonshot-ai/kimi-code",
+        "grok" => "@xai-official/grok",
+        "zcode" => "zcode-acp-server",
+        "hermes" => "hermes-agent",
         "qwen" => "@qwen-code/qwen-code",
         "auggie" => "@augmentcode/auggie",
         "qoder" => "@qoder-ai/qodercli",
         "pi" => "pi-acp",
         "command-code" => "command-code",
-        "minimax-code" => "@minimax-ai/code",
         "omp" => "@oh-my-pi/pi-coding-agent",
         _ => return None,
     })

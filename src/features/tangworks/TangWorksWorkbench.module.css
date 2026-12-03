@@ -1559,3 +1559,38 @@
   box-shadow: var(--shadow-popup, 0 6px 18px rgba(0, 0, 0, 0.32));
   white-space: nowrap;
 }
+
+/* Codeg 风格按目录分组的导入历史会话列表 */
+.importFolderGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+}
+
+.importFolderHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 5px 8px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-elev);
+}
+
+.importFolderToggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  border: none;
+  background: transparent;
+  color: var(--fg-strong);
+  cursor: pointer;
+  text-align: left;
+  padding: 0;
+}
+
+.importRowImported {
+  opacity: 0.62;
+}

@@ -54,16 +54,16 @@ export interface CodegInstallGuide {
   url: string;
 }
 
-/** 独立二进制 / uv / pip 等非托管 npm 渠道的官方安装指引 */
+/** 独立二进制 / 官方安装器渠道的安装指引（完全对齐 Codeg `src-tauri/src/acp/registry.rs`） */
 const CODEG_INSTALL_GUIDES: Record<string, CodegInstallGuide> = {
   antigravity: {
     windowsCommand: "irm https://antigravity.google/install.ps1 | iex",
     unixCommand: "curl -fsSL https://antigravity.google/install.sh | bash",
-    url: "https://antigravity.google",
+    url: "https://github.com/google-antigravity/antigravity-cli/releases",
   },
   "deepseek-harness": {
-    windowsCommand: "pip install deepseek-harness",
-    unixCommand: "pip install deepseek-harness",
+    windowsCommand: "npm install -g deepseek-acp",
+    unixCommand: "npm install -g deepseek-acp",
     url: "https://github.com/deepseek-ai",
   },
   cursor: {
@@ -72,18 +72,18 @@ const CODEG_INSTALL_GUIDES: Record<string, CodegInstallGuide> = {
     url: "https://cursor.com/cli",
   },
   kimi: {
-    windowsCommand: "uv tool install --python 3.13 kimi-cli",
-    unixCommand: "uv tool install --python 3.13 kimi-cli",
+    windowsCommand: "npm install -g @moonshot-ai/kimi-code",
+    unixCommand: "npm install -g @moonshot-ai/kimi-code",
     url: "https://github.com/MoonshotAI/kimi-cli",
   },
   kiro: {
     windowsCommand: "curl -fsSL https://cli.kiro.dev/install | bash",
     unixCommand: "curl -fsSL https://cli.kiro.dev/install | bash",
-    url: "https://kiro.dev/cli/",
+    url: "https://kiro.dev/docs/getting-started/installation/",
   },
   grok: {
-    windowsCommand: "npm install -g @vibe-kit/grok-cli",
-    unixCommand: "npm install -g @vibe-kit/grok-cli",
+    windowsCommand: "npm install -g @xai-official/grok",
+    unixCommand: "npm install -g @xai-official/grok",
     url: "https://x.ai",
   },
   qodercn: {
@@ -101,6 +101,11 @@ const CODEG_INSTALL_GUIDES: Record<string, CodegInstallGuide> = {
     unixCommand: "npm install -g @trae-ai/trae-cli",
     url: "https://www.trae.ai",
   },
+  "minimax-code": {
+    windowsCommand: "npm install -g @minimax-ai/code",
+    unixCommand: "npm install -g @minimax-ai/code",
+    url: "https://github.com/MiniMax-AI/minimax-code#quick-start",
+  },
   goose: {
     windowsCommand: "irm https://github.com/block/goose/releases/download/stable/download_cli.ps1 | iex",
     unixCommand: "curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | bash",
@@ -112,8 +117,8 @@ const CODEG_INSTALL_GUIDES: Record<string, CodegInstallGuide> = {
     url: "https://github.com/mistralai/mistral-vibe",
   },
   hermes: {
-    windowsCommand: "pip install hermes-agent",
-    unixCommand: "pip install hermes-agent",
+    windowsCommand: "npm install -g hermes-agent",
+    unixCommand: "npm install -g hermes-agent",
     url: "https://github.com/NousResearch/hermes-agent",
   },
 };

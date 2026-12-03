@@ -46,6 +46,7 @@ import {
   setRememberedStartupMode,
   useTangWorksMode,
 } from "@/workbench/tangworksMode";
+import { useAgents } from "@/features/agents/store";
 import { CodegAgentsPanel, getCachedAgentProviders, loadCachedAgentProviders } from "./CodegAgentsPanel";
 import { normWorkbenchPath, useWorkbenchGroups } from "./workbenchGroups";
 import styles from "./TangWorksWorkbench.module.css";
@@ -195,6 +196,8 @@ export function TangWorksWorkbenchView() {
   // 订阅 IDEA 图标主题变更版本号，切换图标主题时立即重绘文件夹与文件图标
   useFileIconRevision();
   const project = useProject((s) => s.project);
+  // 实时订阅原生 useAgents 任务表，新发起的对话（如 agy / claude / codex）毫秒级立刻出现在左侧项目树与聊天/最近栏
+  const liveStoreTasks = useAgents((s) => s.tasks);
   const targetProjectRoot = useTangWorksMode((s) => s.targetProjectRoot);
   const targetBranch = useTangWorksMode((s) => s.targetBranch);
   const standaloneChatRoot = useTangWorksMode((s) => s.standaloneChatRoot);
@@ -223,6 +226,8 @@ export function TangWorksWorkbenchView() {
   const [importingId, setImportingId] = useState<string | null>(null);
   const [importQuery, setImportQuery] = useState("");
   const [importProvider, setImportProvider] = useState<"all" | "claude" | "codex" | "copilot">("all");
+  const [importOnlyNew, setImportOnlyNew] = useState(false);
+  const [importCollapsedFolders, setImportCollapsedFolders] = useState<Record<string, boolean>>({});
   const [extraExternal, setExtraExternal] = useState<ExternalSession[]>([]);
   const [loadingImportList, setLoadingImportList] = useState(false);
   const [selectedImportKeys, setSelectedImportKeys] = useState<string[]>([]);
@@ -537,6 +542,14 @@ export function TangWorksWorkbenchView() {
 
   const archivedExtSet = useMemo(() => new Set(archivedExternalIds), [archivedExternalIds]);
 
+  /** 合并工作台快照任务与实时 useAgents 任务（实时任务优先覆盖，新建/标题更新/状态变化零延迟同步） */
+  const allTasks = useMemo(() => {
+    const byId = new Map<string, AgentTask>();
+    for (const t of snapshot?.tasks ?? []) byId.set(t.id, t);
+    for (const t of liveStoreTasks.values()) byId.set(t.id, t);
+    return Array.from(byId.values());
+  }, [snapshot?.tasks, liveStoreTasks]);
+
   /**
    * 构建 Codeg 风格左侧文件夹树：
    * - 未归入自定义分组的文件夹直接平铺显示在「文件夹」根下，不再自动按父目录套假分组
@@ -545,7 +558,7 @@ export function TangWorksWorkbenchView() {
    */
   const { customGroupBuckets, ungroupedProjects } = useMemo(() => {
     const q = treeQuery.trim().toLowerCase();
-    const tasks = snapshot?.tasks ?? [];
+    const tasks = allTasks;
     const dismissedSet = new Set(dismissedWorktrees);
 
     const tasksByPath = new Map<string, AgentTask[]>();
@@ -640,12 +653,12 @@ export function TangWorksWorkbenchView() {
       ungroupedProjects: ungrouped,
     };
   }, [
+    allTasks,
     archivedExtSet,
     customGroups,
     dismissedWorktrees,
     groupAssignments,
     pinnedWorktrees,
-    snapshot,
     treeQuery,
     visibleProjects,
   ]);
@@ -653,12 +666,12 @@ export function TangWorksWorkbenchView() {
   /** Codeg「聊天」分区：所有未归档的实时多 Agent 会话 */
   const liveChats = useMemo(() => {
     const q = treeQuery.trim().toLowerCase();
-    const list = (snapshot?.tasks ?? [])
+    const list = allTasks
       .filter((t) => t.status !== "archived")
       .filter((t) => !q || t.title.toLowerCase().includes(q) || t.provider.toLowerCase().includes(q))
       .sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
     return !q && recentSessionLimit > 0 ? list.slice(0, recentSessionLimit) : list;
-  }, [recentSessionLimit, snapshot, treeQuery]);
+  }, [allTasks, recentSessionLimit, treeQuery]);
 
   /** Codeg「最近」分区：跨全部项目与 Worktree 最近 N 条未归档会话（支持自定义 N 与按时间段分组） */
   const recentTimeline = useMemo(() => {
@@ -686,7 +699,7 @@ export function TangWorksWorkbenchView() {
           worktreeRoot: string;
         };
     const items: RecentItem[] = [];
-    for (const task of snapshot?.tasks ?? []) {
+    for (const task of allTasks) {
       if (task.status === "archived") continue;
       items.push({
         kind: "live",
@@ -721,7 +734,7 @@ export function TangWorksWorkbenchView() {
       .filter((it) => !q || it.title.toLowerCase().includes(q) || it.projectLabel.toLowerCase().includes(q))
       .sort((a, b) => b.updatedMs - a.updatedMs);
     return !q && recentSessionLimit > 0 ? sorted.slice(0, recentSessionLimit) : sorted;
-  }, [archivedExtSet, recentSessionLimit, snapshot, treeQuery, visibleProjects]);
+  }, [allTasks, archivedExtSet, recentSessionLimit, treeQuery, visibleProjects]);
 
   /** 按 Codeg 时间段分组的「最近」时间线 */
   const recentTimeGroups = useMemo(() => {
@@ -761,7 +774,7 @@ export function TangWorksWorkbenchView() {
           worktreeRoot: string;
         };
     const items: ArchivedItem[] = [];
-    for (const task of snapshot?.tasks ?? []) {
+    for (const task of allTasks) {
       if (task.status !== "archived") continue;
       items.push({
         kind: "live",
@@ -795,7 +808,7 @@ export function TangWorksWorkbenchView() {
     return items
       .filter((it) => !q || it.title.toLowerCase().includes(q) || it.projectLabel.toLowerCase().includes(q))
       .sort((a, b) => b.updatedMs - a.updatedMs);
-  }, [archivedExtSet, snapshot, treeQuery, visibleProjects]);
+  }, [allTasks, archivedExtSet, treeQuery, visibleProjects]);
 
   /** 当前活跃会话上下文（所属项目、所属工作树、分支） */
   const activeTaskId =
@@ -804,9 +817,9 @@ export function TangWorksWorkbenchView() {
       : null;
 
   const activeTask = useMemo(() => {
-    if (!activeTaskId || !snapshot) return null;
-    return snapshot.tasks.find((t) => t.id === activeTaskId) ?? null;
-  }, [activeTaskId, snapshot]);
+    if (!activeTaskId) return null;
+    return allTasks.find((t) => t.id === activeTaskId) ?? null;
+  }, [activeTaskId, allTasks]);
 
   const activeCliCwd =
     activeCanvas.kind === CLI_KIND ? ((activeCanvas.data as { cwd?: string } | undefined)?.cwd ?? null) : null;
@@ -843,9 +856,9 @@ export function TangWorksWorkbenchView() {
     activeOwnerProject?.name ?? (activeWorkspacePath ? basename(activeWorkspacePath) : "TangWorks");
 
   const totalSessionsCount = useMemo(() => {
-    const live = (snapshot?.tasks ?? []).filter((t) => t.status !== "archived").length;
+    const live = allTasks.filter((t) => t.status !== "archived").length;
     return live + (snapshot?.totalExternalSessions ?? 0);
-  }, [snapshot]);
+  }, [allTasks, snapshot?.totalExternalSessions]);
 
   const filteredMcpTools = useMemo(() => {
     const list = mcpTools?.tools ?? [];
@@ -1190,10 +1203,20 @@ export function TangWorksWorkbenchView() {
     ]).finally(() => setLoadingImportList(false));
   };
 
-  /** 聚合所有可导入的历史外部会话（覆盖所有工作台项目/Worktree 及当前项目） */
+  /** 聚合所有可导入的历史外部会话（对齐 Codeg：按文件夹分组展示 + 标记已导入状态） */
   const importableSessions = useMemo(() => {
+    const importedIds = new Set<string>();
+    for (const t of allTasks) {
+      importedIds.add(`${t.provider}:${t.id}`);
+    }
     const seen = new Set<string>();
-    const list: Array<{ key: string; ext: ExternalSession; worktreeRoot: string; projectLabel: string }> = [];
+    const list: Array<{
+      key: string;
+      ext: ExternalSession;
+      worktreeRoot: string;
+      projectLabel: string;
+      alreadyImported: boolean;
+    }> = [];
     for (const proj of snapshot?.projects ?? []) {
       for (const wt of proj.worktrees) {
         for (const ext of wt.externalSessions) {
@@ -1205,6 +1228,7 @@ export function TangWorksWorkbenchView() {
             ext,
             worktreeRoot: wt.path,
             projectLabel: wt.branch ? `${proj.name} · ${wt.branch}` : proj.name,
+            alreadyImported: importedIds.has(key),
           });
         }
       }
@@ -1220,20 +1244,71 @@ export function TangWorksWorkbenchView() {
         ext,
         worktreeRoot: root,
         projectLabel: root ? basename(root) : ext.provider,
+        alreadyImported: importedIds.has(key),
       });
     }
     const q = importQuery.trim().toLowerCase();
     return list
       .filter((it) => importProvider === "all" || it.ext.provider === importProvider)
+      .filter((it) => !importOnlyNew || !it.alreadyImported)
       .filter(
         (it) =>
           !q ||
           it.ext.title.toLowerCase().includes(q) ||
           it.projectLabel.toLowerCase().includes(q) ||
+          it.worktreeRoot.toLowerCase().includes(q) ||
           it.ext.provider.toLowerCase().includes(q),
       )
       .sort((a, b) => (b.ext.updatedMs ?? 0) - (a.ext.updatedMs ?? 0));
-  }, [extraExternal, importProvider, importQuery, project?.root, snapshot, targetProjectRoot]);
+  }, [allTasks, extraExternal, importOnlyNew, importProvider, importQuery, project?.root, snapshot, targetProjectRoot]);
+
+  /** 按文件夹归组的可导入会话列表（对齐 Codeg `import-sessions-window.tsx` 的按目录折叠与目录级全选） */
+  const importFolderGroups = useMemo(() => {
+    const map = new Map<string, { folderKey: string; label: string; path: string; items: typeof importableSessions }>();
+    for (const item of importableSessions) {
+      const fk = normPath(item.worktreeRoot) || item.projectLabel;
+      let group = map.get(fk);
+      if (!group) {
+        group = { folderKey: fk, label: item.projectLabel, path: item.worktreeRoot, items: [] };
+        map.set(fk, group);
+      }
+      group.items.push(item);
+    }
+    return Array.from(map.values());
+  }, [importableSessions]);
+
+  const selectableImportKeys = useMemo(
+    () => importableSessions.filter((it) => !it.alreadyImported).map((it) => it.key),
+    [importableSessions],
+  );
+
+  const toggleImportFolderSelect = (folderItems: typeof importableSessions) => {
+    const keys = folderItems.filter((it) => !it.alreadyImported).map((it) => it.key);
+    if (keys.length === 0) return;
+    setSelectedImportKeys((prev) => {
+      const set = new Set(prev);
+      const allChecked = keys.every((k) => set.has(k));
+      if (allChecked) {
+        for (const k of keys) set.delete(k);
+      } else {
+        for (const k of keys) set.add(k);
+      }
+      return Array.from(set);
+    });
+  };
+
+  const allImportFoldersCollapsed =
+    importFolderGroups.length > 0 && importFolderGroups.every((g) => !!importCollapsedFolders[g.folderKey]);
+
+  const toggleAllImportFolders = () => {
+    if (allImportFoldersCollapsed) {
+      setImportCollapsedFolders({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const g of importFolderGroups) next[g.folderKey] = true;
+      setImportCollapsedFolders(next);
+    }
+  };
 
   const toggleImportSelect = (key: string) => {
     setSelectedImportKeys((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
@@ -2509,6 +2584,31 @@ export function TangWorksWorkbenchView() {
                     {prov === "all" ? <T>All</T> : prov}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  className={clsx(styles.limitChip, importOnlyNew && styles.limitChipActive)}
+                  onClick={() => setImportOnlyNew((v) => !v)}
+                >
+                  <T>Only Importable</T>
+                </button>
+                {selectableImportKeys.length > 0 && (
+                  <button
+                    type="button"
+                    className={styles.limitChip}
+                    onClick={() =>
+                      setSelectedImportKeys((prev) =>
+                        prev.length === selectableImportKeys.length ? [] : selectableImportKeys,
+                      )
+                    }
+                  >
+                    {selectedImportKeys.length === selectableImportKeys.length ? <T>Clear</T> : <T>Select All</T>}
+                  </button>
+                )}
+                {importFolderGroups.length > 1 && (
+                  <button type="button" className={styles.limitChip} onClick={toggleAllImportFolders}>
+                    {allImportFoldersCollapsed ? <T>Expand All</T> : <T>Collapse All</T>}
+                  </button>
+                )}
               </div>
 
               <div className={styles.importList}>
@@ -2516,41 +2616,89 @@ export function TangWorksWorkbenchView() {
                   <div className={styles.emptyHint}>
                     <Spinner size={16} />
                   </div>
-                ) : importableSessions.length === 0 ? (
+                ) : importFolderGroups.length === 0 ? (
                   <div className={styles.emptyHint}>
                     <T>No external history sessions found for current workbench folders.</T>
                   </div>
                 ) : (
-                  importableSessions.map((item) => {
-                    const checked = selectedImportKeys.includes(item.key);
-                    const busy = importingId === item.key;
+                  importFolderGroups.map((group) => {
+                    const folderClosed = !!importCollapsedFolders[group.folderKey];
+                    const selectableInFolder = group.items.filter((it) => !it.alreadyImported);
+                    const selectedInFolder = selectableInFolder.filter((it) =>
+                      selectedImportKeys.includes(it.key),
+                    ).length;
+                    const folderChecked =
+                      selectableInFolder.length > 0 && selectedInFolder === selectableInFolder.length;
                     return (
-                      <div key={item.key} className={styles.importRow}>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          aria-label={item.ext.title}
-                          onChange={() => toggleImportSelect(item.key)}
-                        />
-                        <Icon name={agentBrandIcon(item.ext.provider)} size={15} />
-                        <div className={styles.importRowMain}>
-                          <div className={styles.importRowTop}>
-                            <span className={styles.rowName}>{item.ext.title}</span>
-                          </div>
-                          <div className={styles.importRowMeta}>
-                            <span>{item.ext.provider}</span>
-                            <span>{item.projectLabel}</span>
-                            <span>{shortAge(item.ext.updatedMs)}</span>
-                          </div>
+                      <div key={group.folderKey} className={styles.importFolderGroup}>
+                        <div className={styles.importFolderHeader}>
+                          <input
+                            type="checkbox"
+                            checked={folderChecked}
+                            disabled={selectableInFolder.length === 0}
+                            aria-label={group.label}
+                            onChange={() => toggleImportFolderSelect(group.items)}
+                          />
+                          <button
+                            type="button"
+                            className={styles.importFolderToggle}
+                            onClick={() =>
+                              setImportCollapsedFolders((prev) => ({
+                                ...prev,
+                                [group.folderKey]: !prev[group.folderKey],
+                              }))
+                            }
+                          >
+                            <Icon name={folderClosed ? "chevron-right" : "chevron-down"} size={12} />
+                            <Icon name="folder" size={14} />
+                            <span className={styles.rowName}>{group.label}</span>
+                            {group.path && <span className={styles.rowSub}>{group.path}</span>}
+                            <span className={styles.miniCount}>{group.items.length}</span>
+                          </button>
                         </div>
-                        <Button
-                          size="small"
-                          disabled={busy || batchImporting}
-                          onClick={() => void handleImportExternal(item.ext, item.worktreeRoot)}
-                        >
-                          {busy && <Spinner size={12} />}
-                          <T>Import</T>
-                        </Button>
+                        {!folderClosed &&
+                          group.items.map((item) => {
+                            const checked = selectedImportKeys.includes(item.key);
+                            const busy = importingId === item.key;
+                            return (
+                              <div
+                                key={item.key}
+                                className={clsx(styles.importRow, item.alreadyImported && styles.importRowImported)}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={item.alreadyImported}
+                                  aria-label={item.ext.title}
+                                  onChange={() => toggleImportSelect(item.key)}
+                                />
+                                <Icon name={agentBrandIcon(item.ext.provider)} size={15} />
+                                <div className={styles.importRowMain}>
+                                  <div className={styles.importRowTop}>
+                                    <span className={styles.rowName}>{item.ext.title}</span>
+                                  </div>
+                                  <div className={styles.importRowMeta}>
+                                    <span>{item.ext.provider}</span>
+                                    <span>{shortAge(item.ext.updatedMs)}</span>
+                                  </div>
+                                </div>
+                                {item.alreadyImported ? (
+                                  <span className={styles.badge}>
+                                    <T>Imported</T>
+                                  </span>
+                                ) : (
+                                  <Button
+                                    size="small"
+                                    disabled={busy || batchImporting}
+                                    onClick={() => void handleImportExternal(item.ext, item.worktreeRoot)}
+                                  >
+                                    {busy && <Spinner size={12} />}
+                                    <T>Import</T>
+                                  </Button>
+                                )}
+                              </div>
+                            );
+                          })}
                       </div>
                     );
                   })

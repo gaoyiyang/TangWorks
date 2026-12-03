@@ -3275,6 +3275,8 @@
   "Reformat on paste": "粘贴时重新格式化",
   "Free Chat": "自由聊天",
   "No project": "不绑定项目",
+  "Only Importable": "仅可导入",
+  "Imported": "已导入",
   "Refresh": "刷新",
   "Refresh Docker": "刷新 Docker",
   "Refresh TODO Items": "刷新 TODO 项",
