@@ -13,6 +13,7 @@
  * `general.closeTabsWithWindow` is on, that close drops the saved editor tabs.
  */
 import { createElement } from "react";
+import { useTangWorksMode } from "@/workbench/tangworksMode";
 import {
   call,
   IpcError,
@@ -374,7 +375,9 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
     }
     if (ctx.hasDocumentWindows !== false && !(await closeDocumentWindows())) return await cancel();
     const s = useProject.getState();
-    const welcome = returnsToWelcome(quitting, ctx.windows, hasSession(s), s.settings);
+    // 锐唐阁工作台模式下点击关闭按钮直接关闭窗口，不再截获回退到 Welcome 页（否则工作台会重新挂载导致窗口永远关不掉）
+    const inTangWorksWorkbench = useTangWorksMode.getState().mode === "workbench";
+    const welcome = !inTangWorksWorkbench && returnsToWelcome(quitting, ctx.windows, hasSession(s), s.settings);
     const remote = useRemote.getState();
     let stop = false;
     if (remote.session && !remote.lost) {
@@ -395,7 +398,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       {
         quitting,
         windows: ctx.windows,
-        confirmExit: !welcome && hasSession(s) && confirmExitEnabled(s.settings),
+        confirmExit: !inTangWorksWorkbench && !welcome && hasSession(s) && confirmExitEnabled(s.settings),
         confirmTerminate,
         processes: confirmTerminate ? await processNames(deps) : [],
         confirmTerminateAgents,
