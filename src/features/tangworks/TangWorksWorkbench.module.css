@@ -791,7 +791,8 @@
 
 .chatCliBtnActive {
   background: var(--accent);
-  color: var(--fg-on-accent, var(--fg-strong));
+  color: var(--fg-button-primary, var(--fg-on-accent, var(--fg-strong)));
+  --icon-color: currentColor;
 }
 
 /* 面包屑与内联分支 / 工作树切换浮层 */
@@ -1525,12 +1526,14 @@
 
 .modeBtnActive {
   background: var(--accent);
-  color: var(--fg-on-accent, var(--fg-strong));
+  color: var(--fg-button-primary, var(--fg-on-accent, var(--fg-strong)));
+  --icon-color: currentColor;
 }
 
 .modeBtnActive:hover {
   background: var(--accent);
-  color: var(--fg-on-accent, var(--fg-strong));
+  color: var(--fg-button-primary, var(--fg-on-accent, var(--fg-strong)));
+  --icon-color: currentColor;
 }
 
 .rowNameWithIcon {
