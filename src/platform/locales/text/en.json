@@ -5444,9 +5444,7 @@
   "Switch Branch or Worktree": "Switch Branch or Worktree",
   "Select Worktree": "Select Worktree",
   "Existing Worktrees": "Existing Worktrees",
-  "Search existing worktrees…": "Search existing worktrees…",
   "Pin to sidebar": "Pin to sidebar",
-  "Create New Worktree": "Create New Worktree",
   "New branch name (e.g. feature/my-task)": "New branch name (e.g. feature/my-task)",
   "Create & Introduce Worktree": "Create & Introduce Worktree",
   "Interactive Shell": "Interactive Shell",
@@ -5484,5 +5482,13 @@
   "Set Color Tag": "Set Color Tag",
   "Clear Color": "Clear Color",
   "Amber": "Amber",
-  "Purple": "Purple"
+  "Purple": "Purple",
+  "Switch Branch": "Switch Branch",
+  "Branches": "Branches",
+  "New Branch & Switch": "New Branch & Switch",
+  "New Worktree": "New Worktree",
+  "Create Branch from Here": "Create Branch from Here",
+  "Create Worktree from Here": "Create Worktree from Here",
+  "Search worktrees or branches…": "Search worktrees or branches…",
+  "Create & Switch Branch": "Create & Switch Branch"
 }

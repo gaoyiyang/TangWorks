@@ -55,7 +55,9 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const wbTargetRoot = useTangWorksMode((s) => s.targetProjectRoot);
   const wbChatRoot = useTangWorksMode((s) => s.standaloneChatRoot);
   const wbProjects = useTangWorksMode((s) => s.workbenchProjects);
+  const wbRevision = useTangWorksMode((s) => s.workbenchRevision);
   const setWbTargetWorkspace = useTangWorksMode((s) => s.setTargetWorkspace);
+  const bumpWorkbenchRevision = useTangWorksMode((s) => s.bumpWorkbenchRevision);
   const customTarget = wbMode === "workbench" && wbTargetRoot ? wbTargetRoot : null;
   const [selected, setSelected] = useState(() =>
     defaultTaskProject(project, maybeEditorService()?.activePath() ?? null, draft.projectRoot),
@@ -94,22 +96,37 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
     return () => window.removeEventListener("focus", refresh);
   }, []);
 
+  const [switchingBranch, setSwitchingBranch] = useState(false);
+
   useEffect(() => {
-    if (!shown || isFreeChat) return;
+    if (!shown || isFreeChat || !root) return;
     let live = true;
-    const repo = customTarget || project?.workspace ? root : null;
-    void Promise.all([call(commands.vcsBranchInfo(repo)), call(commands.vcsBranches(repo))])
-      .then(([info, list]) => {
+    const load = async () => {
+      if (wbMode === "workbench") {
+        // 工作台模式使用跨项目命令查询任意目录的 Git 状态与全部分支，彻底消除切到非主窗口项目时丢失分支/工作树的问题
+        try {
+          const info = await call(commands.workbenchGitBranches(root));
+          if (!live) return;
+          setRepoState({ root, branches: info.branches, current: info.current, isGit: info.isGit });
+          return;
+        } catch {
+          // 旧版二进制降级回退到主窗口 VCS 查询
+        }
+      }
+      const repo = customTarget || project?.workspace ? root : null;
+      try {
+        const [info, list] = await Promise.all([call(commands.vcsBranchInfo(repo)), call(commands.vcsBranches(repo))]);
         if (!live) return;
-        setRepoState({ root, branches: list.filter((b) => !b.remote), current: info.head, isGit: true });
-      })
-      .catch(() => {
+        setRepoState({ root, branches: list, current: info.head, isGit: true });
+      } catch {
         if (live) setRepoState({ root, branches: [], current: null, isGit: false });
-      });
+      }
+    };
+    void load();
     return () => {
       live = false;
     };
-  }, [root, customTarget, isFreeChat, project?.workspace, shown]);
+  }, [root, customTarget, isFreeChat, project?.workspace, shown, wbMode, wbRevision]);
 
   const provider = providers.find((p) => p.id === draft.provider) ?? providers[0];
   const probe = useProbe(provider?.installed ? provider.id : null, provider?.command, shown);
@@ -381,19 +398,58 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
             />
           )}
           {/* A folder that isn't a repository has no branch: the one Git found below it isn't where the agent runs. */}
-          {isolation === "local" && isGit && current && (
+          {isolation === "local" && isGit && current && wbMode === "workbench" && branches.length > 0 ? (
+            <Select
+              variant="ghost"
+              aria-label={tx("Switch Branch")}
+              searchable
+              disabled={switchingBranch}
+              value={current}
+              options={branches.map((b) => ({
+                value: b.name,
+                label: b.name,
+                verbatim: true,
+                icon: "branch",
+                detail: b.remote ? tx("Remote") : undefined,
+              }))}
+              onChange={(nextBranch) => {
+                if (!nextBranch || nextBranch === current || !root) return;
+                setSwitchingBranch(true);
+                setError(null);
+                void call(commands.workbenchGitCheckout(root, nextBranch, false, null))
+                  .then(() => {
+                    const localName =
+                      nextBranch.includes("/") && branches.find((b) => b.name === nextBranch)?.remote
+                        ? nextBranch.slice(nextBranch.indexOf("/") + 1)
+                        : nextBranch;
+                    setWbTargetWorkspace(root, localName);
+                    bumpWorkbenchRevision();
+                  })
+                  .catch((e: unknown) => {
+                    setError(e instanceof Error ? e.message : String(e));
+                  })
+                  .finally(() => setSwitchingBranch(false));
+              }}
+            />
+          ) : isolation === "local" && isGit && current ? (
             <span className={styles.project} title={current}>
               <Icon name="branch" size={14} />
               <span className={styles.label}>{current}</span>
             </span>
-          )}
+          ) : null}
           {isolation === "worktree" && branches.length > 0 && (
             <Select
               variant="ghost"
               aria-label="Base branch"
               searchable
               value={base}
-              options={branches.map((b) => ({ value: b.name, label: b.name, verbatim: true, icon: "branch" }))}
+              options={branches.map((b) => ({
+                value: b.name,
+                label: b.name,
+                verbatim: true,
+                icon: "branch",
+                detail: b.remote ? tx("Remote") : undefined,
+              }))}
               onChange={(b) => updateDraft({ base: b === current ? null : b })}
             />
           )}

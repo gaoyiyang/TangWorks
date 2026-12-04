@@ -238,11 +238,14 @@ interface TangWorksModeState {
   standaloneChatRoot: string | null;
   /** 工作台当前纳管的项目列表，供新任务页下拉直接切换项目或自由聊天 */
   workbenchProjects: WorkbenchProjectOption[];
+  /** 分支或工作树变更版本号：HomeEditor 切换分支后递增，通知工作台侧边栏与顶栏即时刷新 */
+  workbenchRevision: number;
   setMode: (mode: TangWorksMode) => void;
   toggleMode: () => void;
   setTargetWorkspace: (root: string | null, branch?: string | null) => void;
   setStandaloneChatRoot: (root: string | null) => void;
   setWorkbenchProjects: (projects: WorkbenchProjectOption[]) => void;
+  bumpWorkbenchRevision: () => void;
 }
 
 const initialMode = readInitialMode();
@@ -274,6 +277,7 @@ export const useTangWorksMode = create<TangWorksModeState>((set) => ({
   targetBranch: null,
   standaloneChatRoot: null,
   workbenchProjects: [],
+  workbenchRevision: 0,
   setMode: (mode) => {
     explicitWindowMode = mode;
     try {
@@ -295,6 +299,7 @@ export const useTangWorksMode = create<TangWorksModeState>((set) => ({
   setTargetWorkspace: (root, branch = null) => set({ targetProjectRoot: root, targetBranch: branch }),
   setStandaloneChatRoot: (root) => set({ standaloneChatRoot: root }),
   setWorkbenchProjects: (workbenchProjects) => set({ workbenchProjects }),
+  bumpWorkbenchRevision: () => set((s) => ({ workbenchRevision: s.workbenchRevision + 1 })),
 }));
 
 /**

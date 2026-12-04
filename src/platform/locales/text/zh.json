@@ -12331,9 +12331,7 @@
   "Switch Branch or Worktree": "切换分支或工作树",
   "Select Worktree": "选择工作树",
   "Existing Worktrees": "已有工作树",
-  "Search existing worktrees…": "搜索已有工作树…",
   "Pin to sidebar": "引入左侧",
-  "Create New Worktree": "新建工作树",
   "New branch name (e.g. feature/my-task)": "新分支名称（例如：feature/my-task）",
   "Create & Introduce Worktree": "创建并引入工作树",
   "Interactive Shell": "交互式终端 Shell",
@@ -12369,5 +12367,11 @@
   "New Group and Move…": "新建分组并移入…",
   "Set Color Tag": "设置颜色标记",
   "Clear Color": "清除颜色",
-  "Amber": "琥珀色"
+  "Amber": "琥珀色",
+  "Switch Branch": "切换分支",
+  "New Branch & Switch": "新建分支并切换",
+  "Create Branch from Here": "从此分支新建分支",
+  "Create Worktree from Here": "从此分支新建工作树",
+  "Search worktrees or branches…": "搜索工作树或分支…",
+  "Create & Switch Branch": "创建并切换分支"
 }

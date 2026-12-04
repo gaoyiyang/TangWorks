@@ -533,6 +533,15 @@ pub async fn workbench_scan_all_sessions(host: &Host, window: &str) -> IdeResult
     .await
 }
 
+/// 任意纳管目录的 Git 分支状态（不限于当前窗口主项目，解决多项目工作台切项目丢失分支/工作树选择的问题）
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchGitBranches {
+    pub is_git: bool,
+    pub current: Option<String>,
+    pub branches: Vec<ide_vcs::Branch>,
+}
+
 /// 批量导入所选会话（对齐 Codeg `import_selected_sessions`：若目标目录尚未加入工作台则自动添加，同时同步写入本地 SQLite）
 #[command(trust = trusted)]
 pub async fn workbench_import_selected_sessions(
@@ -589,6 +598,75 @@ pub async fn workbench_import_selected_sessions(
     Ok(res)
 }
 
+/// 查询工作台任意目录的 Git 仓库状态与全部分支（本地 + 远程），供跨项目新任务栏与顶部切换器使用
+#[command(trust = always)]
+pub async fn workbench_git_branches(host: &Host, path: PathBuf) -> IdeResult<WorkbenchGitBranches> {
+    host.blocking(move || {
+        let Some(repo) = ide_vcs::Repo::discover(&path)? else {
+            return Ok(WorkbenchGitBranches { is_git: false, current: None, branches: Vec::new() });
+        };
+        let current = repo.branch_info().ok().and_then(|info| info.head);
+        let branches = repo.branches().unwrap_or_default();
+        Ok(WorkbenchGitBranches { is_git: true, current, branches })
+    })
+    .await
+}
+
+/// 在工作台任意目录切换已有分支，或基于指定 `base` 分支新建并切换分支
+#[command(trust = trusted)]
+pub async fn workbench_git_checkout(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    branch: String,
+    create: bool,
+    base: Option<String>,
+) -> IdeResult<WorkbenchSnapshot> {
+    host.require_trust(window)?;
+    let target = path.clone();
+    host.blocking(move || {
+        let repo = ide_vcs::Repo::discover(&target)?
+            .ok_or_else(|| ide_core::IdeError::unavailable("selected folder is not a git repository"))?;
+        let trimmed = branch.trim();
+        if trimmed.is_empty() {
+            return Err(ide_core::IdeError::invalid("branch name cannot be empty"));
+        }
+        if create {
+            let start = base.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            repo.create_branch(trimmed, start, true)?;
+        } else {
+            repo.checkout(trimmed, false)?;
+        }
+        Ok(())
+    })
+    .await?;
+    workbench_snapshot(host, window).await
+}
+
+/// 在工作台任意 Git 仓库上基于指定 `base` 分支新建工作树（可选创建新分支），并返回刷新后的工作台快照
+#[command(trust = trusted)]
+pub async fn workbench_git_create_worktree(
+    host: &Host,
+    window: &str,
+    repo_path: PathBuf,
+    target_dir: PathBuf,
+    base: String,
+    new_branch: Option<String>,
+) -> IdeResult<WorkbenchSnapshot> {
+    host.require_trust(window)?;
+    host.blocking(move || {
+        let repo = ide_vcs::Repo::discover(&repo_path)?
+            .ok_or_else(|| ide_core::IdeError::unavailable("selected folder is not a git repository"))?;
+        let commitish = base.trim();
+        let commitish = if commitish.is_empty() { "HEAD" } else { commitish };
+        let new_b = new_branch.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        repo.add_worktree(&target_dir, commitish, new_b)?;
+        Ok(())
+    })
+    .await?;
+    workbench_snapshot(host, window).await
+}
+
 ide_command::domain!(
     workbench:
     workbench_snapshot,
@@ -598,4 +676,7 @@ ide_command::domain!(
     workbench_remove_project,
     workbench_import_session,
     workbench_import_selected_sessions,
+    workbench_git_branches,
+    workbench_git_checkout,
+    workbench_git_create_worktree,
 );

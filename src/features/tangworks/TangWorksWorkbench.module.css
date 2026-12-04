@@ -1710,3 +1710,86 @@
 .colorRow_cyan {
   box-shadow: inset 2px 0 0 hsl(188 85% 42%);
 }
+
+/* 顶栏分支/工作树切换弹层：分支行与「新建分支 / 新建工作树」模式切换 */
+.wtSubheading {
+  margin-top: var(--space-1-5);
+  padding: var(--space-0-5) var(--space-1);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fg-subtle);
+}
+
+.wtBranchRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  border-radius: var(--radius-sm, 5px);
+  padding-right: var(--space-0-5);
+}
+
+.wtBranchRow:hover {
+  background: var(--bg-hover);
+}
+
+.wtBranchMainBtn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: 26px;
+  padding: 0 var(--space-1-5);
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: var(--fs-small);
+  text-align: left;
+  cursor: pointer;
+}
+
+.wtBranchQuickActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.wtBranchRow:hover .wtBranchQuickActions,
+.wtBranchRow:focus-within .wtBranchQuickActions {
+  opacity: 1;
+}
+
+.wtModeTabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-hover);
+}
+
+.wtModeTab {
+  height: 24px;
+  padding: 0 var(--space-1-5);
+  border: none;
+  border-radius: calc(var(--radius-sm, 6px) - 2px);
+  background: transparent;
+  color: var(--fg-muted);
+  font-family: var(--font-ui);
+  font-size: var(--fs-small);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.wtModeTab:hover {
+  color: var(--fg);
+}
+
+.wtModeTabActive {
+  background: var(--bg-editor);
+  color: var(--fg-strong);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--fg-strong) 12%, transparent);
+}

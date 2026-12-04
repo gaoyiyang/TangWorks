@@ -3013,6 +3013,12 @@ export const commands = {
 	 *  不自动拆分子仓库或强制生成分组，完全对齐 Codeg 文件夹交互）
 	 */
 	workbenchAddFolder: (path: string) => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_add_folder", { path })),
+	/**  查询工作台任意目录的 Git 仓库状态与全部分支（本地 + 远程），供跨项目新任务栏与顶部切换器使用 */
+	workbenchGitBranches: (path: string) => typedError<WorkbenchGitBranches, IdeError>(__TAURI_INVOKE("workbench_git_branches", { path })),
+	/**  在工作台任意目录切换已有分支，或基于指定 `base` 分支新建并切换分支 */
+	workbenchGitCheckout: (path: string, branch: string, create: boolean, base: string | null) => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_git_checkout", { path, branch, create, base })),
+	/**  在工作台任意 Git 仓库上基于指定 `base` 分支新建工作树（可选创建新分支），并返回刷新后的工作台快照 */
+	workbenchGitCreateWorktree: (repoPath: string, targetDir: string, base: string, newBranch: string | null) => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_git_create_worktree", { repoPath, targetDir, base, newBranch })),
 	/**  批量导入所选会话（对齐 Codeg `import_selected_sessions`：若目标目录尚未加入工作台则自动添加，同时同步写入本地 SQLite） */
 	workbenchImportSelectedSessions: (selections: ImportSessionSelection[]) => typedError<ImportSelectedResult, IdeError>(__TAURI_INVOKE("workbench_import_selected_sessions", { selections })),
 	/**  从任意工作台项目或 Git Worktree 导入一条磁盘上的外部 CLI 会话，并在当前工作台窗口直接打开继续对话 */
@@ -18535,6 +18541,13 @@ export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged }
  *  `project` is the project the watch belongs to, `generation` is unset.
  */
 { kind: "watchedFilesChanged"; value: FilesChanged } | { kind: "scheduled" };
+
+/**  任意纳管目录的 Git 分支状态（不限于当前窗口主项目，解决多项目工作台切项目丢失分支/工作树选择的问题） */
+export type WorkbenchGitBranches = {
+	isGit: boolean,
+	current: string | null,
+	branches: Branch[],
+};
 
 /**  工作台纳管的单个项目（按父目录 `group` 分组展示，含全量 Worktrees） */
 export type WorkbenchProject = {

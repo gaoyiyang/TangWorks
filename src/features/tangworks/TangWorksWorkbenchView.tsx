@@ -218,7 +218,9 @@ export function TangWorksWorkbenchView() {
   const targetBranch = useTangWorksMode((s) => s.targetBranch);
   const standaloneChatRoot = useTangWorksMode((s) => s.standaloneChatRoot);
   const rememberedStartupMode = useTangWorksMode((s) => s.rememberedStartupMode);
+  const workbenchRevision = useTangWorksMode((s) => s.workbenchRevision);
   const setTargetWorkspace = useTangWorksMode((s) => s.setTargetWorkspace);
+  const bumpWorkbenchRevision = useTangWorksMode((s) => s.bumpWorkbenchRevision);
 
   const editorKinds = useContributions((s) => s.editorKinds);
   const toolWindows = useContributions((s) => s.toolWindows);
@@ -281,14 +283,17 @@ export function TangWorksWorkbenchView() {
   );
   const suppressNextClickRef = useRef(false);
 
-  // 会话内「切换分支 / 引入已有工作树 / 新建工作树」浮层状态
+  // 会话内「切换分支 / 引入已有工作树 / 新建分支或工作树」浮层状态（对齐 Codeg BranchDropdown）
   const [wtMenuOpen, setWtMenuOpen] = useState(false);
   const [wtMenuQuery, setWtMenuQuery] = useState("");
+  const [wtCreateMode, setWtCreateMode] = useState<"branch" | "worktree">("branch");
   const [newWtBranch, setNewWtBranch] = useState("");
   const [newWtBase, setNewWtBase] = useState("");
   const [projectBranches, setProjectBranches] = useState<Branch[]>([]);
   const [creatingWt, setCreatingWt] = useState(false);
+  const [switchingBranchName, setSwitchingBranchName] = useState<string | null>(null);
   const [wtError, setWtError] = useState<string | null>(null);
+  const newWtInputRef = useRef<HTMLInputElement>(null);
 
   // CLI 模式快捷启动条状态（优先复用共享缓存，切换 CLI 模式零延迟）
   const [cliProviders, setCliProviders] = useState<AgentProvider_Serialize[]>(() =>
@@ -907,25 +912,45 @@ export function TangWorksWorkbenchView() {
     return list.filter((t) => t.name.toLowerCase().includes(q) || (t.description ?? "").toLowerCase().includes(q));
   }, [mcpFilter, mcpTools]);
 
-  // 打开分支/工作树切换弹层时拉取该项目的所有本地分支
+  // 监听 HomeEditor 底部栏切换分支等跨组件变更，静默刷新工作台快照保持三处同步
+  useEffect(() => {
+    if (workbenchRevision > 0) {
+      queueMicrotask(() => {
+        void refreshWorkbench({ silent: true });
+      });
+    }
+  }, [workbenchRevision, refreshWorkbench]);
+
+  // 打开分支/工作树切换弹层时使用跨项目命令拉取当前工作区的全部分支（本地 + 远程）
   useEffect(() => {
     if (!wtMenuOpen || !activeOwnerProject) return;
     let alive = true;
-    const repoArg = normPath(activeOwnerProject.path) === normPath(project?.root) ? null : activeOwnerProject.path;
-    void call(commands.vcsBranches(repoArg))
-      .then((list) => {
+    const targetPath = activeWorkspacePath || activeOwnerProject.path;
+    const loadBranches = async () => {
+      try {
+        const info = await call(commands.workbenchGitBranches(targetPath));
         if (!alive) return;
-        const locals = list.filter((b) => !b.remote);
-        setProjectBranches(locals);
-        setNewWtBase((prev) => prev || activeWorkspaceBranch || locals[0]?.name || "main");
-      })
-      .catch(() => {
+        setProjectBranches(info.branches);
+        setNewWtBase((prev) => prev || info.current || activeWorkspaceBranch || info.branches[0]?.name || "main");
+        return;
+      } catch {
+        // 旧版二进制降级回退到主窗口 VCS 查询
+      }
+      const repoArg = normPath(activeOwnerProject.path) === normPath(project?.root) ? null : activeOwnerProject.path;
+      try {
+        const list = await call(commands.vcsBranches(repoArg));
+        if (!alive) return;
+        setProjectBranches(list);
+        setNewWtBase((prev) => prev || activeWorkspaceBranch || list[0]?.name || "main");
+      } catch {
         if (alive) setProjectBranches([]);
-      });
+      }
+    };
+    void loadBranches();
     return () => {
       alive = false;
     };
-  }, [activeOwnerProject, activeWorkspaceBranch, project?.root, wtMenuOpen]);
+  }, [activeOwnerProject, activeWorkspacePath, activeWorkspaceBranch, project?.root, wtMenuOpen]);
 
   const isCliMode = activeCanvas.kind === CLI_KIND || cliPickerOpen;
 
@@ -1000,26 +1025,69 @@ export function TangWorksWorkbenchView() {
     }
   };
 
-  /** 在会话面包屑里新建 Git Worktree 并自动引入到左侧 */
-  const handleCreateWorktree = async () => {
+  /** 在当前工作区直接切换到已有本地/远程分支（参照 Codeg BranchDropdown） */
+  const handleCheckoutExistingBranch = async (branch: Branch) => {
+    if (!activeOwnerProject) return;
+    const targetPath = activeWorkspacePath || activeOwnerProject.path;
+    setSwitchingBranchName(branch.name);
+    setWtError(null);
+    try {
+      const next = await call(commands.workbenchGitCheckout(targetPath, branch.name, false, null));
+      const localName =
+        branch.remote && branch.name.includes("/") ? branch.name.slice(branch.name.indexOf("/") + 1) : branch.name;
+      writeWorkbenchCache(next);
+      setSnapshot(next);
+      setTargetWorkspace(targetPath, localName);
+      bumpWorkbenchRevision();
+      setWtMenuOpen(false);
+      setWtMenuQuery("");
+    } catch (e) {
+      setWtError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSwitchingBranchName(null);
+    }
+  };
+
+  /** 从某个分支快速预填「基于此分支新建分支 / 新建工作树」 */
+  const prefillCreateFromBranch = (branchName: string, mode: "branch" | "worktree") => {
+    setWtCreateMode(mode);
+    setNewWtBase(branchName);
+    setWtError(null);
+    queueMicrotask(() => newWtInputRef.current?.focus());
+  };
+
+  /** 在会话面包屑里「基于指定分支新建并切换分支」或「基于指定分支新建 Git Worktree 并引入左侧」 */
+  const handleCreateBranchOrWorktree = async () => {
     if (!activeOwnerProject) return;
     const branch = newWtBranch.trim();
     if (!branch) return;
     setCreatingWt(true);
     setWtError(null);
+    const base = newWtBase.trim() || activeWorkspaceBranch || "HEAD";
     try {
-      const parent = dirname(activeOwnerProject.path);
-      const slug = slugBranch(branch) || `wt-${Date.now().toString(36)}`;
-      const sep = activeOwnerProject.path.includes("\\") ? "\\" : "/";
-      const targetDir = `${parent}${sep}${activeOwnerProject.name}-${slug}`;
-      const repoArg = normPath(activeOwnerProject.path) === normPath(project?.root) ? null : activeOwnerProject.path;
-      const base = newWtBase.trim() || activeWorkspaceBranch || "HEAD";
-      await call(commands.vcsAddWorktree(repoArg, targetDir, base, branch, true, null));
-      pinWorktree(activeOwnerProject.path, targetDir);
-      setTargetWorkspace(targetDir, branch);
-      setNewWtBranch("");
-      setWtMenuOpen(false);
-      await refreshWorkbench();
+      if (wtCreateMode === "branch") {
+        const targetPath = activeWorkspacePath || activeOwnerProject.path;
+        const next = await call(commands.workbenchGitCheckout(targetPath, branch, true, base));
+        writeWorkbenchCache(next);
+        setSnapshot(next);
+        setTargetWorkspace(targetPath, branch);
+        bumpWorkbenchRevision();
+        setNewWtBranch("");
+        setWtMenuOpen(false);
+      } else {
+        const parent = dirname(activeOwnerProject.path);
+        const slug = slugBranch(branch) || `wt-${Date.now().toString(36)}`;
+        const sep = activeOwnerProject.path.includes("\\") ? "\\" : "/";
+        const targetDir = `${parent}${sep}${activeOwnerProject.name}-${slug}`;
+        const next = await call(commands.workbenchGitCreateWorktree(activeOwnerProject.path, targetDir, base, branch));
+        writeWorkbenchCache(next);
+        setSnapshot(next);
+        pinWorktree(activeOwnerProject.path, targetDir);
+        setTargetWorkspace(targetDir, branch);
+        bumpWorkbenchRevision();
+        setNewWtBranch("");
+        setWtMenuOpen(false);
+      }
     } catch (e) {
       setWtError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -2585,7 +2653,7 @@ export function TangWorksWorkbenchView() {
             </div>
           </div>
 
-          {/* 展开的「切换已有工作树（引入左侧） / 新建工作树」浮层 */}
+          {/* 展开的 Codeg 风格「工作树 & 分支切换 / 基于任意分支新建分支或工作树」浮层 */}
           {wtMenuOpen && activeOwnerProject && (
             <div className={styles.wtPopover}>
               <div className={styles.wtPopoverCol}>
@@ -2595,16 +2663,14 @@ export function TangWorksWorkbenchView() {
                   </span>
                   <IconButton icon="close" title={tx("Close")} onClick={() => setWtMenuOpen(false)} />
                 </div>
-                {activeOwnerProject.worktrees.length > 4 && (
-                  <input
-                    type="search"
-                    className={styles.searchInput}
-                    value={wtMenuQuery}
-                    onChange={(e) => setWtMenuQuery(e.target.value)}
-                    placeholder={tx("Search existing worktrees…")}
-                    autoFocus
-                  />
-                )}
+                <input
+                  type="search"
+                  className={styles.searchInput}
+                  value={wtMenuQuery}
+                  onChange={(e) => setWtMenuQuery(e.target.value)}
+                  placeholder={tx("Search worktrees or branches…")}
+                  autoFocus
+                />
                 <div className={styles.wtPopoverList}>
                   {popoverWorktrees.map((wt) => {
                     const current = normPath(wt.path) === normPath(activeWorkspacePath);
@@ -2624,20 +2690,88 @@ export function TangWorksWorkbenchView() {
                       </button>
                     );
                   })}
+
+                  {/* 全部分支列表（本地 + 远程）：点击直接切分支，右侧按钮可从该分支新建分支或工作树 */}
+                  {projectBranches.length > 0 && (
+                    <>
+                      <div className={styles.wtSubheading}>
+                        <T>Branches</T> ({projectBranches.length})
+                      </div>
+                      {projectBranches
+                        .filter((b) => {
+                          const q = wtMenuQuery.trim().toLowerCase();
+                          return !q || b.name.toLowerCase().includes(q);
+                        })
+                        .map((b) => {
+                          const isCurrent = !b.remote && b.name === activeWorkspaceBranch;
+                          const busy = switchingBranchName === b.name;
+                          return (
+                            <div
+                              key={`${b.remote ? "r" : "l"}:${b.name}`}
+                              className={clsx(styles.wtBranchRow, isCurrent && styles.wtOptionRowActive)}
+                            >
+                              <button
+                                type="button"
+                                className={styles.wtBranchMainBtn}
+                                disabled={busy}
+                                title={b.name}
+                                onClick={() => void handleCheckoutExistingBranch(b)}
+                              >
+                                {busy ? <Spinner size={11} /> : <Icon name="branch" size={12} />}
+                                <span className={styles.sessionTitle}>{b.name}</span>
+                                {b.remote && <span className={styles.pill}>{tx("Remote")}</span>}
+                              </button>
+                              <div className={styles.wtBranchQuickActions}>
+                                <IconButton
+                                  icon="plus"
+                                  title={tx("Create Branch from Here")}
+                                  onClick={() => prefillCreateFromBranch(b.name, "branch")}
+                                />
+                                <IconButton
+                                  icon="branch"
+                                  title={tx("Create Worktree from Here")}
+                                  onClick={() => prefillCreateFromBranch(b.name, "worktree")}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </>
+                  )}
                 </div>
               </div>
 
               <div className={styles.wtPopoverDivider} />
 
               <div className={styles.wtPopoverCol}>
-                <span className={styles.sectionLabel}>
-                  <T>Create New Worktree</T>
-                </span>
+                <div className={styles.wtModeTabs}>
+                  <button
+                    type="button"
+                    className={clsx(styles.wtModeTab, wtCreateMode === "branch" && styles.wtModeTabActive)}
+                    onClick={() => setWtCreateMode("branch")}
+                  >
+                    <T>New Branch & Switch</T>
+                  </button>
+                  <button
+                    type="button"
+                    className={clsx(styles.wtModeTab, wtCreateMode === "worktree" && styles.wtModeTabActive)}
+                    onClick={() => setWtCreateMode("worktree")}
+                  >
+                    <T>New Worktree</T>
+                  </button>
+                </div>
                 <input
+                  ref={newWtInputRef}
                   type="text"
                   className={styles.searchInput}
                   value={newWtBranch}
                   onChange={(e) => setNewWtBranch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && newWtBranch.trim() && !creatingWt) {
+                      e.preventDefault();
+                      void handleCreateBranchOrWorktree();
+                    }
+                  }}
                   placeholder={tx("New branch name (e.g. feature/my-task)")}
                 />
                 <select
@@ -2650,20 +2784,24 @@ export function TangWorksWorkbenchView() {
                     {tx("Base")}: {activeWorkspaceBranch || "HEAD"}
                   </option>
                   {projectBranches.map((b) => (
-                    <option key={b.name} value={b.name}>
-                      {b.name}
+                    <option key={`${b.remote ? "r" : "l"}:${b.name}`} value={b.name}>
+                      {b.remote ? `${b.name} (${tx("Remote")})` : b.name}
                     </option>
                   ))}
                 </select>
-                {wtError && <div className={styles.errorBanner}>{wtError}</div>}
+                {wtError && (
+                  <div className={styles.errorBanner}>
+                    <span className={styles.errorBannerText}>{wtError}</span>
+                  </div>
+                )}
                 <Button
                   size="small"
                   variant="primary"
                   disabled={creatingWt || !newWtBranch.trim()}
-                  onClick={() => void handleCreateWorktree()}
+                  onClick={() => void handleCreateBranchOrWorktree()}
                 >
                   {creatingWt && <Spinner size={12} />}
-                  <T>Create & Introduce Worktree</T>
+                  {wtCreateMode === "branch" ? <T>Create & Switch Branch</T> : <T>Create & Introduce Worktree</T>}
                 </Button>
               </div>
             </div>
