@@ -532,12 +532,30 @@ export function TangWorksWorkbenchView() {
     });
   }, [hiddenProjects, snapshot]);
 
-  // 同步当前工作台纳管的项目列表到共享状态，供「新任务」页底部下拉直接切换项目或自由聊天
+  // 同步当前工作台纳管的项目列表（含自定义分组与工作树层级）到共享状态，供「新任务」页树形搜索选择器使用
   useEffect(() => {
-    useTangWorksMode
-      .getState()
-      .setWorkbenchProjects(visibleProjects.map((p) => ({ path: p.path, name: p.name, branch: p.branch })));
-  }, [visibleProjects]);
+    const groupById = new Map(customGroups.map((g, idx) => [g.id, { name: g.name, order: idx }]));
+    const mapped = visibleProjects.map((p) => {
+      const assignedId = groupAssignments[normPath(p.path)] ?? null;
+      const grp = assignedId ? groupById.get(assignedId) : undefined;
+      return {
+        path: p.path,
+        name: p.name,
+        branch: p.branch,
+        groupId: grp ? assignedId : null,
+        groupName: grp?.name ?? null,
+        worktrees: p.worktrees.map((w) => ({
+          path: w.path,
+          name: w.name,
+          branch: w.branch,
+          main: w.main,
+        })),
+        _order: grp ? grp.order : Number.MAX_SAFE_INTEGER,
+      };
+    });
+    mapped.sort((a, b) => a._order - b._order);
+    useTangWorksMode.getState().setWorkbenchProjects(mapped.map(({ _order: _, ...rest }) => rest));
+  }, [visibleProjects, customGroups, groupAssignments]);
 
   const archivedExtSet = useMemo(() => new Set(archivedExternalIds), [archivedExternalIds]);
 

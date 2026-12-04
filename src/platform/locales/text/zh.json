@@ -12361,5 +12361,8 @@
   "Search history sessions by title or project…": "按标题或项目搜索历史会话…",
   "No external history sessions found for current workbench folders.": "当前工作台文件夹下未发现可导入的外部历史会话。",
   "Browser preview has no local backend. Use the TangWorks desktop app or start openidea-server --web.": "当前为纯前端浏览器预览（无本地后端），无法访问本地文件夹或扫描会话。请使用 TangWorks 桌面端，或通过 openidea-server --web 启动网页服务。",
-  "Browser preview mode: no local backend connected. Open TangWorks desktop app or run openidea-server --web to add folders and import sessions.": "当前为纯前端浏览器预览模式（未连接本地后端）。请打开 TangWorks 桌面端或运行 openidea-server --web 以添加项目与导入会话。"
+  "Browser preview mode: no local backend connected. Open TangWorks desktop app or run openidea-server --web to add folders and import sessions.": "当前为纯前端浏览器预览模式（未连接本地后端）。请打开 TangWorks 桌面端或运行 openidea-server --web 以添加项目与导入会话。",
+  "Search projects, groups, or worktrees…": "搜索项目、分组或工作树…",
+  "No matching projects or worktrees": "无匹配的项目或工作树",
+  "Ungrouped": "未分组"
 }

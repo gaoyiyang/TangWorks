@@ -18,6 +18,7 @@ import { HermesProfilePicker } from "./HermesProfilePicker";
 import { McpPicker } from "./McpPicker";
 import { MemoryPicker } from "./MemoryPicker";
 import { SkillsPicker } from "./SkillsPicker";
+import { WorkbenchProjectPicker } from "./WorkbenchProjectPicker";
 import { useEffortFocus } from "./effortFocus";
 import { useAgentFontZoomSurface } from "./fontZoom";
 import { HOME_KEY, providerIcon } from "./model";
@@ -62,41 +63,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const members = project?.workspace?.projects ?? [];
   const root = customTarget ?? (members.includes(selected ?? "") ? selected! : (members[0] ?? project?.root ?? ""));
   const isFreeChat = wbMode === "workbench" && isStandaloneChatPath(root, wbChatRoot);
-  // 工作台模式下构建「自由聊天 + 全部纳管项目（含当前 worktree）」下拉选项，随时在新任务内切换
-  const workbenchOptions: SelectOption<string>[] = [];
-  if (wbMode === "workbench") {
-    if (wbChatRoot) {
-      workbenchOptions.push({
-        value: wbChatRoot,
-        label: tx("Free Chat"),
-        detail: tx("No project"),
-        icon: "toolwindow-agents",
-      });
-    }
-    const seenWb = new Set<string>();
-    const normWb = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-    for (const p of wbProjects) {
-      const k = normWb(p.path);
-      if (seenWb.has(k)) continue;
-      seenWb.add(k);
-      workbenchOptions.push({
-        value: p.path,
-        label: p.name,
-        verbatim: true,
-        detail: p.path,
-        icon: "folder",
-      });
-    }
-    if (root && !isFreeChat && !seenWb.has(normWb(root))) {
-      workbenchOptions.push({
-        value: root,
-        label: basename(root),
-        verbatim: true,
-        detail: root,
-        icon: "folder",
-      });
-    }
-  }
+  const hasWorkbenchPicker = wbMode === "workbench" && (Boolean(wbChatRoot) || wbProjects.length > 0 || Boolean(root));
   // Send to Agent resolves references against the project picked here.
   useEffect(() => {
     if ((customTarget || members.length) && draft.projectRoot !== root) updateDraft({ projectRoot: root });
@@ -353,16 +320,14 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         />
         {/* Under the box: where the agent works. Project and checkout on the left, the branch on the right. */}
         <div className={styles.where}>
-          {wbMode === "workbench" && workbenchOptions.length > 0 ? (
-            <Select
-              variant="ghost"
-              aria-label={tx("Project")}
+          {hasWorkbenchPicker ? (
+            <WorkbenchProjectPicker
               className={styles.projectPicker}
               value={root}
-              options={workbenchOptions}
-              onChange={(path) => {
-                const matched = wbProjects.find((p) => p.path === path);
-                setWbTargetWorkspace(path, matched?.branch ?? null);
+              projects={wbProjects}
+              chatRoot={wbChatRoot}
+              onChange={(path, branch) => {
+                setWbTargetWorkspace(path, branch);
                 setSelected(path);
                 updateDraft({ projectRoot: path, base: null });
               }}

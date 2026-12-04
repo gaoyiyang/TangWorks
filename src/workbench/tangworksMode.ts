@@ -206,10 +206,23 @@ export function claimWorkbenchWindow(): void {
   recordWorkbenchWindowLabel("workbench");
 }
 
+export interface WorkbenchWorktreeOption {
+  path: string;
+  name: string;
+  branch: string | null;
+  main: boolean;
+}
+
 export interface WorkbenchProjectOption {
   path: string;
   name: string;
   branch: string | null;
+  /** 所属自定义分组 ID（未归组为 null） */
+  groupId?: string | null;
+  /** 所属自定义分组名称（未归组为 null） */
+  groupName?: string | null;
+  /** 该项目下的工作树列表（主工作树 + 关联工作树） */
+  worktrees?: WorkbenchWorktreeOption[];
 }
 
 interface TangWorksModeState {
