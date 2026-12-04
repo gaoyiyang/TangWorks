@@ -12403,8 +12403,6 @@
   "Auto-archive inactive (days)": "自动归档未活跃 (天)",
   "Auto-delete archived (days)": "自动删除已归档 (天)",
   "Delete Archived Conversation": "删除已归档会话",
-  "Agent SDK Management": "Agent SDK 管理",
-  "Manage Agent SDK connections, status, environment variables, configuration, and version preflight.": "管理各 Agent 的 SDK 连接、启用状态、环境变量、配置与版本预检。",
   "Agent List": "Agent 列表",
   "Preflight checks": "预检项",
   "Diagnose": "诊断",
@@ -12422,5 +12420,6 @@
   "Characters": "人物",
   "Creatures": "生物",
   "Objects": "物品",
-  "Loading pet marketplace…": "正在加载宠物市场…"
+  "Loading pet marketplace…": "正在加载宠物市场…",
+  "Copy Install Command": "复制安装命令"
 }

@@ -5521,8 +5521,6 @@
   "Auto-archive inactive (days)": "Auto-archive inactive (days)",
   "Auto-delete archived (days)": "Auto-delete archived (days)",
   "Delete Archived Conversation": "Delete Archived Conversation",
-  "Agent SDK Management": "Agent SDK Management",
-  "Manage Agent SDK connections, status, environment variables, configuration, and version preflight.": "Manage Agent SDK connections, status, environment variables, configuration, and version preflight.",
   "Agent List": "Agent List",
   "Preflight checks": "Preflight checks",
   "Diagnose": "Diagnose",
@@ -5541,5 +5539,9 @@
   "Characters": "Characters",
   "Creatures": "Creatures",
   "Objects": "Objects",
-  "Loading pet marketplace…": "Loading pet marketplace…"
+  "Loading pet marketplace…": "Loading pet marketplace…",
+  "Move Up": "Move Up",
+  "Move Down": "Move Down",
+  "Website": "Website",
+  "Copy Install Command": "Copy Install Command"
 }
