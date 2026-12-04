@@ -2,6 +2,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { create } from "zustand";
+import { writeCachedProviders } from "./providersCache";
 import type {
   AgentAcceptOutcome,
   AgentChange,
@@ -1114,6 +1115,7 @@ export async function refreshProviders() {
   const root = useProject.getState().project?.root;
   const providers = await call(commands.agentProviders()).catch(() => null);
   if (!providers || gen !== generation || root !== useProject.getState().project?.root) return;
+  writeCachedProviders(providers);
   useAgents.setState((s) => {
     const modelCatalogs = new Map(s.modelCatalogs);
     const modelRequestTargets = new Map(s.modelRequestTargets);

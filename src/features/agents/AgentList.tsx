@@ -40,6 +40,7 @@ import { confirm } from "@/workbench/messages";
 import { CliSignInDialog, type SignInTarget } from "@/workbench/CliSignInDialog";
 import { AgentCliInstall, AgentCliUpdate } from "./AgentCli";
 import { codegAgentRank, getCodegInstallGuide } from "./codegCatalog";
+import { readCachedProviders, writeCachedProviders } from "./providersCache";
 import { approvalDefaults, cursorModelDefaults, isPerModelOption } from "./composerModel";
 import { providerIcon, slugifyId } from "./model";
 import { useAgents } from "./store";
@@ -177,11 +178,12 @@ export function AgentList({
   registry: RegistryBackend;
   onChanged?: () => void;
 }) {
-  // 若 store 中已有已探测的 providers 缓存，打开设置页立刻秒出，不再白屏转圈等待
+  // 若 store 或跨窗口 localStorage 缓存中已有探测结果，打开设置页 0ms 秒出，不再白屏转圈等待
   const [providers, setProviders] = useState<AgentProvider[] | null>(() => {
     if (backend !== tauriCommands) return null;
-    const cached = useAgents.getState().providers;
-    return cached.length > 0 ? cached : null;
+    const inStore = useAgents.getState().providers;
+    if (inStore.length > 0) return inStore;
+    return readCachedProviders();
   });
   const [error, setError] = useState<string | null>(null);
   const [registry, setRegistry] = useState<AgentRegistry | null>(null);
@@ -198,7 +200,11 @@ export function AgentList({
   useEffect(() => {
     let live = true;
     backend.providers().then(
-      (list) => live && setProviders(list),
+      (list) => {
+        if (!live) return;
+        if (backend === tauriCommands) writeCachedProviders(list);
+        setProviders(list);
+      },
       (e: unknown) => live && setError(errorText(e)),
     );
     return () => {
@@ -218,7 +224,9 @@ export function AgentList({
     };
   }, [registryBackend]);
   const refresh = useCallback(async () => {
-    setProviders(await backend.providers());
+    const list = await backend.providers();
+    if (backend === tauriCommands) writeCachedProviders(list);
+    setProviders(list);
   }, [backend]);
   const changed = useCallback(() => {
     void refresh().catch((e: unknown) => setError(errorText(e)));

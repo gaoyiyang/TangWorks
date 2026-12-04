@@ -15,6 +15,7 @@ import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { Button, Icon, ProgressBar, Spinner, T } from "@/ui";
 import { isIconName } from "@/ui/icons";
 import { codegAgentRank, getCodegInstallGuide } from "@/features/agents/codegCatalog";
+import { readCachedProviders, writeCachedProviders } from "@/features/agents/providersCache";
 import styles from "./TangWorksWorkbench.module.css";
 
 /** 模块级智能体探测缓存：避免在 Windows 上每次切页都重复扫描 PATH（耗时 ~3-4s） */
@@ -22,7 +23,7 @@ let cachedProviders: AgentProvider_Serialize[] | null = null;
 let inflightProviders: Promise<AgentProvider_Serialize[]> | null = null;
 
 export function getCachedAgentProviders(): AgentProvider_Serialize[] | null {
-  return cachedProviders;
+  return cachedProviders ?? readCachedProviders();
 }
 
 export function loadCachedAgentProviders(force = false): Promise<AgentProvider_Serialize[]> {
@@ -31,6 +32,7 @@ export function loadCachedAgentProviders(force = false): Promise<AgentProvider_S
   const req = call(commands.agentProviders())
     .then((list) => {
       cachedProviders = list;
+      writeCachedProviders(list);
       return list;
     })
     .finally(() => {
