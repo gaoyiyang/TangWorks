@@ -7,7 +7,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -24,15 +23,7 @@ const PET_MANIFEST_FILENAME: &str = "pet.json";
 const SPRITESHEET_FILENAME: &str = "spritesheet.webp";
 const MAX_SPRITE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES: usize = 32 * 1024 * 1024;
-
-static PET_HTTP_CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(30))
-        .user_agent("tangworks-pet-plugin/1.0")
-        .build()
-        .map_err(|e| format!("failed to initialize pet HTTP client: {e}"))
-});
+const PET_USER_AGENT: &str = "tangworks-pet-plugin/1.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -317,7 +308,9 @@ pub async fn pet_marketplace_list(
     page: Option<u32>,
     kind: Option<String>,
 ) -> IdeResult<PetMarketplaceResponse> {
-    let client = PET_HTTP_CLIENT.as_ref().map_err(|e| IdeError::unavailable(e.clone()))?;
+    // 统一使用 `ide_http::client::shared()`：自带 ring TLS provider、系统根证书与 IDE 代理配置，
+    // 避免 `reqwest` 在 `rustls-no-provider` 下裸构建触发 panic 导致前端永远处于加载中。
+    let client = ide_http::client::shared()?;
     let mut url = url::Url::parse(&format!("{MARKETPLACE_BASE_URL}/api/pets"))
         .map_err(|e| IdeError::internal(format!("invalid marketplace url: {e}")))?;
     {
@@ -334,6 +327,8 @@ pub async fn pet_marketplace_list(
 
     let resp = client
         .get(url)
+        .header(reqwest::header::USER_AGENT, PET_USER_AGENT)
+        .timeout(Duration::from_secs(20))
         .send()
         .await
         .map_err(|e| IdeError::unavailable(format!("failed to query codex-pets.net: {e}")))?;
@@ -396,9 +391,11 @@ pub async fn pet_marketplace_install(host: &Host, id: String, download_url: Stri
     if !download_url.starts_with(MARKETPLACE_URL_PREFIX) {
         return Err(IdeError::invalid("downloadUrl must point to https://codex-pets.net/"));
     }
-    let client = PET_HTTP_CLIENT.as_ref().map_err(|e| IdeError::unavailable(e.clone()))?;
+    let client = ide_http::client::shared()?;
     let resp = client
         .get(&download_url)
+        .header(reqwest::header::USER_AGENT, PET_USER_AGENT)
+        .timeout(Duration::from_secs(60))
         .send()
         .await
         .map_err(|e| IdeError::unavailable(format!("failed to download pet package: {e}")))?;

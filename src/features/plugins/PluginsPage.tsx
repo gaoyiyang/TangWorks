@@ -311,7 +311,9 @@ function BuiltinDetails({ plugin }: { plugin: BuiltinPluginContribution }) {
           </div>
           <div className={styles.detailsMeta}>
             <span>{vendorOf(plugin.authors)}</span>
+            <span>·</span>
             <span>v{plugin.version}</span>
+            <span>·</span>
             <span>{plugin.id}</span>
           </div>
           <div className={styles.detailsActions}>
