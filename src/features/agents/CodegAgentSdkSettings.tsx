@@ -1,19 +1,31 @@
 /**
- * IntelliJ IDEA 风格的「智能体配置」设置页（融合 Codeg Agent SDK 管理能力）：
- *  - IDEA 原生左列表右详情 Split 布局：紧凑平铺行、顶部工具条（添加 / 上移 / 下移 / 刷新）、清晰分组横线
- *  - 支持每个 Agent 的启用/禁用开关与顺序调整（上移/下移）
- *  - 支持全部未安装 Agent 的安装：内置 npm 流式安装 / ACP Registry 流式安装 / 官方脚本一键复制与打开文档
- *  - 实时流式安装终端日志框，完整输出每行 stdout/stderr
+ * IntelliJ IDEA 风格的「智能体配置」设置页（完整对齐 Codeg Agent SDK 管理能力）：
+ *  - 左侧列表：支持拖拽（⋮⋮）+ 键盘调整顺序、每行独立状态胶囊（PASS / WARN / FAIL ↻ 点击即诊断）、已启用绿点
+ *  - 右侧详情：
+ *    1. 头部：图标 + 名称 + 类型/ACP 标签 + 启用开关（Toggle Switch）+ 描述
+ *    2. 预检项（自动/手动触发 `agentProbe` + `agentCliUpdateCheck`）：
+ *       - 版本状态：真实检测本地版本与最新版本，发现更新标 WARN，内嵌「升级」「卸载」「自定义安装 / 安装 CLI」按钮
+ *       - ACP 适配器 / 启动命令（含官网链接）
+ *       - Platform 运行环境
+ *    3. 实时流式安装/升级日志框（主题自适应 IDEA 样式）
+ *    4. 环境变量、启动可执行文件与参数配置，一键保存
  *  - 0ms 秒开：直接读取跨窗口 `providersCache` 缓存并后台静默刷新
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { Channel } from "@tauri-apps/api/core";
-import type { AgentProbe, AgentProvider_Serialize, InstallEvent, RegistryAgent, RequestId } from "@/bindings";
+import type {
+  AgentCliUpdateResult,
+  AgentProbe,
+  AgentProvider_Serialize,
+  InstallEvent,
+  RegistryAgent,
+  RequestId,
+} from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
-import { Badge, Button, Checkbox, Icon, IconButton, SearchField, Spinner, T, copyText } from "@/ui";
+import { Badge, Button, Icon, IconButton, SearchField, Spinner, T, copyText } from "@/ui";
 import { sortProvidersByPreferences, useAgentPreferences } from "./agentPreferences";
 import { getCodegInstallGuide } from "./codegCatalog";
 import { providerIcon, slugifyId } from "./model";
@@ -48,13 +60,28 @@ function kindBadgeLabel(p: AgentProvider_Serialize): string {
   return p.cliInstallCommand ? "npm" : "binary";
 }
 
-/** 格式化启动命令：若 `p.command` 已包含 `p.args` 则不重复拼接，避免出现 `cline --acp --acp` */
+/** 格式化启动命令：若 `p.command` 已包含 `p.args` 则不重复拼接 */
 function formatLaunchCommand(p: AgentProvider_Serialize): string {
   const cmd = p.command.trim();
   const argStr = p.args.join(" ").trim();
   if (!argStr) return cmd;
   if (cmd.endsWith(` ${argStr}`) || cmd === argStr) return cmd;
   return `${cmd} ${argStr}`.trim();
+}
+
+type AgentHealth = "pass" | "warn" | "fail";
+
+function resolveAgentHealth(
+  p: AgentProvider_Serialize,
+  probe: AgentProbe | undefined,
+  updateCheck: AgentCliUpdateResult | undefined,
+): AgentHealth {
+  const installed = probe ? !probe.error : p.installed;
+  if (!installed) return "fail";
+  if (updateCheck && (updateCheck.status === "available" || updateCheck.status === "permission")) {
+    return "warn";
+  }
+  return "pass";
 }
 
 export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void }) {
@@ -75,15 +102,22 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
   const setAgentEnabled = useAgentPreferences((s) => s.setAgentEnabled);
   const hideAgent = useAgentPreferences((s) => s.hideAgent);
   const restoreHiddenAgents = useAgentPreferences((s) => s.restoreHiddenAgents);
-  const moveAgent = useAgentPreferences((s) => s.moveAgent);
+  const reorderAgent = useAgentPreferences((s) => s.reorderAgent);
 
-  // 预检结果缓存（按 agent id）
+  // 拖拽排序状态
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+
+  // 预检与版本检测缓存（按 agent id）
   const [probes, setProbes] = useState<Record<string, AgentProbe>>({});
-  const [probingId, setProbingId] = useState<string | null>(null);
-  const [expandedChecks, setExpandedChecks] = useState<Record<string, boolean>>({});
+  const [updateChecks, setUpdateChecks] = useState<Record<string, AgentCliUpdateResult>>({});
+  const [probingIds, setProbingIds] = useState<Set<string>>(() => new Set());
+  const [expandedChecks, setExpandedChecks] = useState<Record<string, boolean>>({ version: true });
+  const probedOnceRef = useRef<Set<string>>(new Set());
 
-  // 实时安装日志流状态
+  // 实时安装 / 升级日志流状态
   const [installingId, setInstallingId] = useState<string | null>(null);
+  const [upgradingId, setUpgradingId] = useState<string | null>(null);
   const [installLogs, setInstallLogs] = useState<Record<string, string[]>>({});
   const [installStatus, setInstallStatus] = useState<Record<string, "running" | "ok" | "error">>({});
   const installReqRef = useRef<RequestId | null>(null);
@@ -93,6 +127,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
   const [envDraft, setEnvDraft] = useState("");
   const [cmdDraft, setCmdDraft] = useState("");
   const [argsDraft, setArgsDraft] = useState("");
+  const [showCustomInstall, setShowCustomInstall] = useState(false);
   const [savingEnv, setSavingEnv] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [copiedNotice, setCopiedNotice] = useState(false);
@@ -125,7 +160,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     });
   }, [refreshAll]);
 
-  // 后台拉取 ACP Registry 元数据，用于给无内置 npm 安装器的 Agent（如部分 registry Agent）提供一键安装
+  // 后台拉取 ACP Registry 元数据
   useEffect(() => {
     let alive = true;
     const req = nextRequestId();
@@ -163,22 +198,48 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     [visibleProviders, selectedId],
   );
 
-  const selectedIdx = selected ? allOrderedIds.indexOf(selected.id) : -1;
-  const canMoveUp = selectedIdx > 0 && !query.trim();
-  const canMoveDown = selectedIdx >= 0 && selectedIdx < allOrderedIds.length - 1 && !query.trim();
+  // 真实诊断：并行运行 `agentProbe` 与 `agentCliUpdateCheck`，检测本地版本与可升级版本
+  const runDiagnose = useCallback(async (id: string) => {
+    setProbingIds((prev) => new Set(prev).add(id));
+    const req = nextRequestId();
+    try {
+      const [probeRes, updateRes] = await Promise.all([
+        call(commands.agentProbe(id, true)).catch(() => null),
+        call(commands.agentCliUpdateCheck(id, req)).catch(() => null),
+      ]);
+      if (probeRes) {
+        setProbes((prev) => ({ ...prev, [id]: probeRes }));
+      }
+      if (updateRes) {
+        setUpdateChecks((prev) => ({ ...prev, [id]: updateRes }));
+      }
+    } finally {
+      setProbingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
+  }, []);
 
-  // 切换选中智能体时同步编辑表单
+  // 选中新智能体时自动同步表单，并在首次选中时后台静默触发一次真实版本预检
   useEffect(() => {
     if (!selected) return;
+    const id = selected.id;
     queueMicrotask(() => {
       setEnvDraft(envToText(selected.env));
       setCmdDraft(selected.commandOverridden ? selected.command : "");
       setArgsDraft(selected.args.join(" "));
+      setShowCustomInstall(false);
       setSaveNotice(null);
       setCopiedNotice(false);
       setErrorBanner(null);
+      if (!probedOnceRef.current.has(id)) {
+        probedOnceRef.current.add(id);
+        void runDiagnose(id);
+      }
     });
-  }, [selected]);
+  }, [selected, runDiagnose]);
 
   const activeLogs = selected ? (installLogs[selected.id] ?? []) : [];
   useEffect(() => {
@@ -187,19 +248,14 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     }
   }, [activeLogs.length]);
 
-  const runDiagnose = useCallback(async (id: string) => {
-    setProbingId(id);
-    try {
-      const res = await call(commands.agentProbe(id, true));
-      setProbes((prev) => ({ ...prev, [id]: res }));
-    } catch (e) {
-      setErrorBanner(e instanceof Error ? e.message : String(e));
-    } finally {
-      setProbingId((cur) => (cur === id ? null : cur));
-    }
-  }, []);
+  const appendLog = (id: string, line: string) => {
+    setInstallLogs((prev) => ({
+      ...prev,
+      [id]: [...(prev[id] ?? []), line],
+    }));
+  };
 
-  /** 统一一键安装入口：优先走内置 npm 流式安装，其次走 ACP Registry 流式安装 */
+  /** 统一一键安装入口：内置 npm 流式安装 / ACP Registry 流式安装 */
   const handleStreamedInstall = async (p: AgentProvider_Serialize) => {
     const reg = registryById.get(p.id);
     const req = nextRequestId();
@@ -212,69 +268,83 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
       [p.id]: [`[${new Date().toLocaleTimeString()}] Starting installation for ${p.name}…`],
     }));
 
-    const appendLine = (line: string) => {
-      setInstallLogs((prev) => ({
-        ...prev,
-        [p.id]: [...(prev[p.id] ?? []), line],
-      }));
-    };
-
     try {
       if (p.cliInstallCommand) {
         const onLog = new Channel<string>();
-        onLog.onmessage = (line) => appendLine(line);
+        onLog.onmessage = (line) => appendLog(p.id, line);
         const res = await call(commands.agentCliInstallStreamed(p.id, req, onLog));
         if (res.status === "installed") {
           setInstallStatus((prev) => ({ ...prev, [p.id]: "ok" }));
-          appendLine("✓ Installed successfully.");
+          appendLog(p.id, "✓ Installed successfully.");
           await refreshAll();
           onChanged?.();
           void runDiagnose(p.id);
         } else if (res.status === "nodeRequired") {
           setInstallStatus((prev) => ({ ...prev, [p.id]: "error" }));
-          appendLine("✗ Node.js / npm is required on PATH to install this CLI.");
+          appendLog(p.id, "✗ Node.js / npm is required on PATH to install this CLI.");
         } else {
           setInstallStatus((prev) => ({ ...prev, [p.id]: "error" }));
-          appendLine(`✗ Install failed: ${res.code}`);
+          appendLog(p.id, `✗ Install failed: ${res.code}`);
         }
-        return;
-      }
-
-      if (reg?.distribution) {
-        const ch = new Channel<InstallEvent>();
-        ch.onmessage = (ev) => {
-          const text = ev.type === "progress" ? ev.message : ev.text;
-          if (text) appendLine(text);
+      } else if (reg) {
+        const onEvent = new Channel<InstallEvent>();
+        onEvent.onmessage = (ev) => {
+          if (ev.type === "line") appendLog(p.id, ev.text);
+          else if (ev.type === "progress") appendLog(p.id, `[progress] ${ev.message}`);
         };
-        await call(commands.agentRegistryInstall(p.id, req, ch));
+        await call(commands.agentRegistryInstall(p.id, req, onEvent));
         setInstallStatus((prev) => ({ ...prev, [p.id]: "ok" }));
-        appendLine("✓ Installed from ACP Registry.");
+        appendLog(p.id, "✓ Installed from ACP registry.");
         await refreshAll();
         onChanged?.();
         void runDiagnose(p.id);
-        return;
       }
-
-      // 无内置自动安装器时，将官方安装命令清晰输出到日志框并方便一键复制
-      const guide = getCodegInstallGuide(p.id);
-      if (guide?.command) {
-        appendLine(`Run in your terminal:\n  ${guide.command}`);
-      } else {
-        appendLine(`No automatic installer available for ${p.name}. Install ${p.command} manually.`);
-      }
-      setInstallStatus((prev) => ({ ...prev, [p.id]: "error" }));
     } catch (e) {
       if (isCancelled(e)) {
-        appendLine("Installation cancelled.");
         setInstallStatus((prev) => ({ ...prev, [p.id]: "error" }));
+        appendLog(p.id, "⚠ Installation cancelled.");
       } else {
         const msg = e instanceof Error ? e.message : String(e);
-        appendLine(`✗ ${msg}`);
         setInstallStatus((prev) => ({ ...prev, [p.id]: "error" }));
+        appendLog(p.id, `✗ ${msg}`);
+        setErrorBanner(msg);
       }
     } finally {
-      if (installReqRef.current === req) installReqRef.current = null;
+      installReqRef.current = null;
       setInstallingId((cur) => (cur === p.id ? null : cur));
+    }
+  };
+
+  /** 一键升级（调用后端 `agentCliUpdate`） */
+  const handleUpgrade = async (p: AgentProvider_Serialize, check: AgentCliUpdateResult) => {
+    if (check.status !== "available" && check.status !== "permission") return;
+    const req = nextRequestId();
+    setUpgradingId(p.id);
+    setErrorBanner(null);
+    setInstallStatus((prev) => ({ ...prev, [p.id]: "running" }));
+    appendLog(p.id, `[${new Date().toLocaleTimeString()}] Upgrading ${p.name} (${check.current} → ${check.latest})…`);
+    try {
+      const res = await call(
+        commands.agentCliUpdate(p.id, { current: check.current, latest: check.latest, prefix: check.prefix }, req),
+      );
+      setUpdateChecks((prev) => ({ ...prev, [p.id]: res }));
+      if (res.status === "updated" || res.status === "current") {
+        setInstallStatus((prev) => ({ ...prev, [p.id]: "ok" }));
+        appendLog(p.id, `✓ Upgraded to v${res.current}.`);
+        await refreshAll();
+        onChanged?.();
+      } else if (res.status === "error") {
+        setInstallStatus((prev) => ({ ...prev, [p.id]: "error" }));
+        appendLog(p.id, `✗ Upgrade failed: ${res.code}`);
+        setErrorBanner(res.code);
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setInstallStatus((prev) => ({ ...prev, [p.id]: "error" }));
+      appendLog(p.id, `✗ ${msg}`);
+      setErrorBanner(msg);
+    } finally {
+      setUpgradingId((cur) => (cur === p.id ? null : cur));
     }
   };
 
@@ -290,14 +360,27 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     setSaveNotice(null);
     setErrorBanner(null);
     try {
-      const env = parseEnvText(envDraft);
-      if (selected.commandEditable) {
-        await call(commands.agentSetCommand(selected.id, cmdDraft.trim() || null));
+      const parsedEnv = parseEnvText(envDraft);
+      const trimmedCmd = cmdDraft.trim();
+      if (selected.source.kind === "custom") {
+        await call(
+          commands.agentCustomSave({
+            id: selected.id,
+            name: selected.name,
+            command: trimmedCmd || selected.command,
+            args: argsDraft.trim() ? argsDraft.trim().split(/\s+/) : [],
+            env: parsedEnv,
+          }),
+        );
+      } else {
+        await call(commands.agentSetEnv(selected.id, parsedEnv));
+        if (!selected.commandReadOnlyReason) {
+          await call(commands.agentSetCommand(selected.id, trimmedCmd || null));
+        }
       }
-      await call(commands.agentSetEnv(selected.id, env));
+      setSaveNotice(tx("Saved"));
       await refreshAll();
       onChanged?.();
-      setSaveNotice(tx("Saved"));
     } catch (e) {
       setErrorBanner(e instanceof Error ? e.message : String(e));
     } finally {
@@ -313,9 +396,15 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     setErrorBanner(null);
     try {
       const id = slugifyId(name) || `custom-${Date.now().toString(36)}`;
-      const args = customArgs.trim() ? customArgs.trim().split(/\s+/) : [];
-      const env = parseEnvText(customEnv);
-      await call(commands.agentCustomSave({ id, name, command, args, env }));
+      await call(
+        commands.agentCustomSave({
+          id,
+          name,
+          command,
+          args: customArgs.trim() ? customArgs.trim().split(/\s+/) : [],
+          env: parseEnvText(customEnv),
+        }),
+      );
       setAddingCustom(false);
       setCustomName("");
       setCustomCmd("");
@@ -331,7 +420,8 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     }
   };
 
-  const handleDeleteAgent = async (p: AgentProvider_Serialize) => {
+  /** 卸载 / 删除：自定义 Agent 永久删除，Registry Agent 卸载，内置 Agent 移出列表（可恢复） */
+  const handleUninstallOrRemove = async (p: AgentProvider_Serialize) => {
     setErrorBanner(null);
     try {
       if (p.source.kind === "custom") {
@@ -343,7 +433,6 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
         await refreshAll();
         onChanged?.();
       } else {
-        // 内置 Agent 隐藏出列表，可随时点击底部“恢复隐藏”找回
         hideAgent(p.id);
       }
     } catch (e) {
@@ -351,26 +440,48 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     }
   };
 
-  const toggleCheck = (key: string) => {
-    setExpandedChecks((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
+  const toggleCheck = (key: string) => setExpandedChecks((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const selectedProbe = selected ? probes[selected.id] : undefined;
+  const selectedUpdate = selected ? updateChecks[selected.id] : undefined;
+  const selectedHealth = selected ? resolveAgentHealth(selected, selectedProbe, selectedUpdate) : "fail";
   const selectedGuide = selected ? getCodegInstallGuide(selected.id) : null;
   const selectedReg = selected ? registryById.get(selected.id) : undefined;
-  const selectedInstallStatus = selected ? installStatus[selected.id] : undefined;
   const selectedEnabled = selected ? !disabledIds.includes(selected.id) : true;
-  const hasAutoInstall = Boolean(selected && (selected.cliInstallCommand || selectedReg?.distribution));
+  const selectedInstallStatus = selected ? installStatus[selected.id] : undefined;
+  const hasAutoInstall = Boolean(selected?.cliInstallCommand || selectedReg);
+  const canUpgrade = selectedUpdate?.status === "available" || selectedUpdate?.status === "permission";
+
+  const versionSummaryText = () => {
+    if (!selected) return "";
+    if (!selected.installed && selectedProbe?.error) {
+      return selectedProbe.error;
+    }
+    if (!selected.installed) {
+      return tx("CLI not found on PATH. Click Install CLI to install.");
+    }
+    if (selectedUpdate?.status === "available" || selectedUpdate?.status === "permission") {
+      return `${tx("Recommended")}: ${selectedUpdate.latest} · ${tx("Local")}: ${selectedUpdate.current}`;
+    }
+    if (selectedUpdate?.status === "current" || selectedUpdate?.status === "updated") {
+      return `${tx("Local")}: v${selectedUpdate.current}`;
+    }
+    if (selectedProbe?.version) {
+      return `${tx("Local")}: v${selectedProbe.version}`;
+    }
+    return tx("Installed and ready on PATH.");
+  };
 
   return (
     <div className={styles.page}>
+      {/* 添加自定义智能体表单 */}
       {addingCustom && (
         <div className={styles.customForm}>
           <div className={styles.customFormRow}>
             <input
               type="text"
               className={styles.input}
-              placeholder={tx("Name (e.g. My Agent)")}
+              placeholder={tx("Display Name")}
               value={customName}
               onChange={(e) => setCustomName(e.target.value)}
             />
@@ -414,10 +525,9 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
 
       {errorBanner && <div className={styles.errorBanner}>{errorBanner}</div>}
 
-      {/* IDEA 原生左列表右详情 Split 布局 */}
+      {/* IDEA Islands 左列表右详情 Split 布局 */}
       <div className={styles.split}>
         <aside className={styles.listPane}>
-          {/* IDEA 经典列表顶栏：搜索 + 添加/上移/下移/刷新 */}
           <div className={styles.listToolbar}>
             <SearchField
               className={styles.searchField}
@@ -427,57 +537,90 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
               aria-label={tx("Search agents")}
             />
             <IconButton icon="plus" title={tx("Add Custom Agent")} onClick={() => setAddingCustom((v) => !v)} />
-            <IconButton
-              icon="trash"
-              title={tx("Delete")}
-              disabled={!selected}
-              onClick={() => selected && void handleDeleteAgent(selected)}
-            />
-            <IconButton
-              icon="chevron-up"
-              title={tx("Move Up")}
-              disabled={!canMoveUp}
-              onClick={() => selected && moveAgent(allOrderedIds, selected.id, -1)}
-            />
-            <IconButton
-              icon="chevron-down"
-              title={tx("Move Down")}
-              disabled={!canMoveDown}
-              onClick={() => selected && moveAgent(allOrderedIds, selected.id, 1)}
-            />
             <IconButton icon="refresh" title={tx("Refresh")} disabled={loading} onClick={() => void refreshAll()} />
           </div>
 
           <div className={styles.listScroll} role="listbox" aria-label={tx("Agent List")}>
             {visibleProviders.map((p) => {
               const isSelected = selected?.id === p.id;
-              const isChecking = probingId === p.id || installingId === p.id;
+              const isChecking = probingIds.has(p.id) || installingId === p.id || upgradingId === p.id;
               const isDisabled = disabledIds.includes(p.id);
+              const health = resolveAgentHealth(p, probes[p.id], updateChecks[p.id]);
               return (
                 <div
                   key={p.id}
                   role="option"
                   aria-selected={isSelected}
+                  draggable={!query.trim()}
+                  onDragStart={(e) => {
+                    setDraggedId(p.id);
+                    e.dataTransfer.effectAllowed = "move";
+                  }}
+                  onDragOver={(e) => {
+                    if (!draggedId || draggedId === p.id) return;
+                    e.preventDefault();
+                    setDragOverId(p.id);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverId === p.id) setDragOverId(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (draggedId && draggedId !== p.id) {
+                      reorderAgent(allOrderedIds, draggedId, p.id);
+                    }
+                    setDraggedId(null);
+                    setDragOverId(null);
+                  }}
+                  onDragEnd={() => {
+                    setDraggedId(null);
+                    setDragOverId(null);
+                  }}
                   className={clsx(
                     styles.listRow,
                     isSelected && styles.listRowSelected,
                     isDisabled && styles.listRowDisabled,
+                    dragOverId === p.id && styles.listRowDragOver,
                   )}
                 >
+                  <span className={styles.dragGrip} aria-hidden="true" title={tx("Drag to reorder")}>
+                    ⋮⋮
+                  </span>
                   <button type="button" className={styles.listRowBtn} onClick={() => setSelectedId(p.id)}>
                     <Icon name={providerIcon(p.id)} size={15} className={styles.agentIcon} />
                     <span className={styles.agentItemName}>{p.name}</span>
-                    {!isDisabled && p.installed && <span className={styles.activeDot} />}
+                    {!isDisabled && health !== "fail" && <span className={styles.activeDot} />}
+                  </button>
+                  <button
+                    type="button"
+                    className={clsx(
+                      styles.statusPill,
+                      isChecking
+                        ? styles.pillChecking
+                        : isDisabled
+                          ? styles.pillMuted
+                          : health === "pass"
+                            ? styles.pillPass
+                            : health === "warn"
+                              ? styles.pillWarn
+                              : styles.pillFail,
+                    )}
+                    title={tx("Diagnose")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedId(p.id);
+                      void runDiagnose(p.id);
+                    }}
+                  >
                     {isChecking ? (
-                      <Spinner size={11} />
-                    ) : isDisabled ? (
-                      <span className={clsx(styles.statusTag, styles.tagMuted)}>
-                        <T>Disabled</T>
-                      </span>
-                    ) : p.installed ? (
-                      <span className={clsx(styles.statusTag, styles.tagPass)}>PASS</span>
+                      <Spinner size={10} />
                     ) : (
-                      <span className={clsx(styles.statusTag, styles.tagFail)}>FAIL</span>
+                      <>
+                        <span>
+                          {isDisabled ? tx("Off") : health === "pass" ? "PASS" : health === "warn" ? "WARN" : "FAIL"}
+                        </span>
+                        <Icon name="refresh" size={10} />
+                      </>
                     )}
                   </button>
                 </div>
@@ -500,41 +643,46 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
             <div className={styles.emptyDetail}>{loading ? <Spinner size={16} /> : <T>No matching agents.</T>}</div>
           ) : (
             <>
-              {/* IDEA 详情头部：图标 + 名称 + 类型徽标 + 启用复选框 + 操作按钮 */}
+              {/* 详情头部：图标 + 名称 + 类型/ACP 标签 + Toggle Switch */}
               <div className={styles.detailHeader}>
-                <div className={styles.detailTitleRow}>
-                  <Icon name={providerIcon(selected.id)} size={20} />
-                  <h3 className={styles.detailName}>{selected.name}</h3>
-                  <Badge tone="neutral">{kindBadgeLabel(selected)}</Badge>
-                  <Badge tone={selected.installed ? "success" : "danger"}>{selected.installed ? "PASS" : "FAIL"}</Badge>
+                <div className={styles.detailHeaderLeft}>
+                  <div className={styles.detailTitleRow}>
+                    <Icon name={providerIcon(selected.id)} size={20} />
+                    <h3 className={styles.detailName}>{selected.name}</h3>
+                    <Badge tone="neutral">{kindBadgeLabel(selected)}</Badge>
+                    <Badge tone="neutral">ACP</Badge>
+                  </div>
+                  <p className={styles.detailDesc}>
+                    {selectedReg?.description || formatLaunchCommand(selected)}
+                    {selectedGuide?.url && (
+                      <>
+                        {" · "}
+                        <button
+                          type="button"
+                          className={styles.linkBtn}
+                          onClick={() => void openExternalUrl(selectedGuide.url)}
+                        >
+                          <T>Website</T>
+                        </button>
+                      </>
+                    )}
+                  </p>
                 </div>
-                <div className={styles.detailHeaderActions}>
-                  <Checkbox
-                    checked={selectedEnabled}
-                    label={tx("Enabled")}
-                    onChange={(next) => setAgentEnabled(selected.id, next)}
-                  />
-                  <Button size="small" onClick={() => void handleDeleteAgent(selected)}>
-                    <Icon name="trash" size={12} />
-                    <T>Delete</T>
-                  </Button>
-                </div>
+
+                {/* Codeg 同款启用开关（IDEA 精致 Switch） */}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={selectedEnabled}
+                  aria-label={tx("Enabled")}
+                  className={clsx(styles.switchTrack, selectedEnabled && styles.switchOn)}
+                  onClick={() => setAgentEnabled(selected.id, !selectedEnabled)}
+                >
+                  <span className={styles.switchThumb} />
+                </button>
               </div>
 
-              <div className={styles.commandLine}>
-                <code>{formatLaunchCommand(selected)}</code>
-                {selectedGuide?.url && (
-                  <button
-                    type="button"
-                    className={styles.linkBtn}
-                    onClick={() => void openExternalUrl(selectedGuide.url)}
-                  >
-                    <T>Website</T>
-                  </button>
-                )}
-              </div>
-
-              {/* IDEA 分组 1：预检与安装 */}
+              {/* 预检项分组（完全对齐 Codeg：版本状态内嵌 升级 / 卸载 / 自定义安装） */}
               <div className={styles.sectionHeadingRow}>
                 <span className={styles.sectionHeading}>
                   <T>Preflight checks</T> (3)
@@ -543,90 +691,106 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                 <div className={styles.preflightBtns}>
                   <Button
                     size="small"
-                    disabled={probingId === selected.id}
+                    disabled={probingIds.has(selected.id)}
                     onClick={() => void runDiagnose(selected.id)}
                   >
-                    {probingId === selected.id ? <Spinner size={11} /> : <Icon name="refresh" size={12} />}
+                    {probingIds.has(selected.id) ? <Spinner size={11} /> : <Icon name="refresh" size={12} />}
                     <T>Diagnose</T>
                   </Button>
-                  {!selected.installed &&
-                    (hasAutoInstall ? (
-                      installingId === selected.id ? (
-                        <Button size="small" onClick={handleCancelInstall}>
-                          <T>Cancel</T>
-                        </Button>
-                      ) : (
-                        <Button
-                          size="small"
-                          variant="primary"
-                          disabled={installingId !== null}
-                          onClick={() => void handleStreamedInstall(selected)}
-                        >
-                          <Icon name="download" size={12} />
-                          <T>Install CLI</T>
-                        </Button>
-                      )
-                    ) : selectedGuide?.command ? (
-                      <Button
-                        size="small"
-                        variant="primary"
-                        onClick={() => {
-                          void copyText(selectedGuide.command).then(() => setCopiedNotice(true));
-                        }}
-                      >
-                        <Icon name="copy" size={12} />
-                        {copiedNotice ? <T>Copied</T> : <T>Copy Install Command</T>}
-                      </Button>
-                    ) : null)}
                 </div>
               </div>
 
               <div className={styles.checkList}>
+                {/* 1. 版本状态（含升级 / 卸载 / 自定义安装） */}
                 <div className={styles.checkRowWrap}>
                   <button type="button" className={styles.checkRow} onClick={() => toggleCheck("version")}>
                     <Icon name={expandedChecks.version ? "chevron-down" : "chevron-right"} size={12} />
                     <span className={styles.checkLabel}>
                       <T>Version Status</T>
                     </span>
-                    <span className={clsx(styles.statusTag, selected.installed ? styles.tagPass : styles.tagFail)}>
-                      {selected.installed ? "PASS" : "FAIL"}
+                    <span
+                      className={clsx(
+                        styles.statusText,
+                        selectedHealth === "pass"
+                          ? styles.tagPass
+                          : selectedHealth === "warn"
+                            ? styles.tagWarn
+                            : styles.tagFail,
+                      )}
+                    >
+                      {selectedHealth === "pass" ? "PASS" : selectedHealth === "warn" ? "WARN" : "FAIL"}
                     </span>
                   </button>
                   {expandedChecks.version && (
-                    <div className={styles.checkDetail}>
-                      {selectedProbe?.version
-                        ? `v${selectedProbe.version}`
-                        : selected.installed
-                          ? tx("Installed and ready on PATH.")
-                          : selectedProbe?.error || tx("CLI not found on PATH. Click Install CLI above.")}
+                    <div className={styles.versionDetail}>
+                      <div className={styles.versionText}>{versionSummaryText()}</div>
+                      <div className={styles.versionActions}>
+                        {canUpgrade && selectedUpdate && (
+                          <Button
+                            size="small"
+                            variant="primary"
+                            disabled={upgradingId !== null || installingId !== null}
+                            onClick={() => void handleUpgrade(selected, selectedUpdate)}
+                          >
+                            {upgradingId === selected.id ? <Spinner size={11} /> : <Icon name="download" size={12} />}
+                            <T>Upgrade</T>
+                          </Button>
+                        )}
+                        {!selected.installed &&
+                          (hasAutoInstall ? (
+                            installingId === selected.id ? (
+                              <Button size="small" onClick={handleCancelInstall}>
+                                <T>Cancel</T>
+                              </Button>
+                            ) : (
+                              <Button
+                                size="small"
+                                variant="primary"
+                                disabled={installingId !== null}
+                                onClick={() => void handleStreamedInstall(selected)}
+                              >
+                                <Icon name="download" size={12} />
+                                <T>Install CLI</T>
+                              </Button>
+                            )
+                          ) : selectedGuide?.command ? (
+                            <Button
+                              size="small"
+                              variant="primary"
+                              onClick={() => {
+                                void copyText(selectedGuide.command).then(() => setCopiedNotice(true));
+                              }}
+                            >
+                              <Icon name="copy" size={12} />
+                              {copiedNotice ? <T>Copied</T> : <T>Copy Install Command</T>}
+                            </Button>
+                          ) : null)}
+                        <Button size="small" onClick={() => void handleUninstallOrRemove(selected)}>
+                          <Icon name="trash" size={12} />
+                          <T>Uninstall</T>
+                        </Button>
+                        <Button size="small" onClick={() => setShowCustomInstall((v) => !v)}>
+                          <T>Custom Install</T>
+                        </Button>
+                      </div>
                     </div>
                   )}
                 </div>
 
-                <div className={styles.checkRowWrap}>
-                  <button type="button" className={styles.checkRow} onClick={() => toggleCheck("platform")}>
-                    <Icon name={expandedChecks.platform ? "chevron-down" : "chevron-right"} size={12} />
-                    <span className={styles.checkLabel}>Platform</span>
-                    <span className={clsx(styles.statusTag, styles.tagPass)}>PASS</span>
-                  </button>
-                  {expandedChecks.platform && (
-                    <div className={styles.checkDetail}>
-                      {navigator.platform} · {formatLaunchCommand(selected)}
-                    </div>
-                  )}
-                </div>
-
+                {/* 2. ACP 适配器 / 启动命令 */}
                 <div className={styles.checkRowWrap}>
                   <button type="button" className={styles.checkRow} onClick={() => toggleCheck("binary")}>
                     <Icon name={expandedChecks.binary ? "chevron-down" : "chevron-right"} size={12} />
-                    <span className={styles.checkLabel}>Binary / CLI</span>
-                    <span className={clsx(styles.statusTag, selected.installed ? styles.tagPass : styles.tagFail)}>
+                    <span className={styles.checkLabel}>
+                      <T>ACP Adapter</T>
+                    </span>
+                    <span className={clsx(styles.statusText, selected.installed ? styles.tagPass : styles.tagFail)}>
                       {selected.installed ? "PASS" : "FAIL"}
                     </span>
                   </button>
                   {expandedChecks.binary && (
                     <div className={styles.checkDetail}>
-                      <code>{selected.command}</code>
+                      <code>{formatLaunchCommand(selected)}</code>
                       {(selected.cliInstallCommand || selectedGuide?.command) && (
                         <div className={styles.installCmdHint}>
                           <span>{selected.cliInstallCommand || selectedGuide?.command}</span>
@@ -640,9 +804,23 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                     </div>
                   )}
                 </div>
+
+                {/* 3. Platform */}
+                <div className={styles.checkRowWrap}>
+                  <button type="button" className={styles.checkRow} onClick={() => toggleCheck("platform")}>
+                    <Icon name={expandedChecks.platform ? "chevron-down" : "chevron-right"} size={12} />
+                    <span className={styles.checkLabel}>Platform</span>
+                    <span className={clsx(styles.statusText, styles.tagPass)}>PASS</span>
+                  </button>
+                  {expandedChecks.platform && (
+                    <div className={styles.checkDetail}>
+                      {navigator.platform} · {formatLaunchCommand(selected)}
+                    </div>
+                  )}
+                </div>
               </div>
 
-              {/* 实时安装终端日志面板 */}
+              {/* 实时安装/升级日志面板（主题自适应） */}
               {activeLogs.length > 0 && (
                 <div className={styles.logPanel}>
                   <div className={styles.logHeader}>
@@ -666,7 +844,40 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                 </div>
               )}
 
-              {/* IDEA 分组 2：环境变量 */}
+              {/* 自定义安装 / 启动可执行文件覆写 */}
+              {showCustomInstall && (
+                <div className={styles.customInstallBox}>
+                  <div className={styles.launchGrid}>
+                    <label className={styles.fieldGroup}>
+                      <span className={styles.fieldLabel}>
+                        <T>Executable</T>
+                      </span>
+                      <input
+                        type="text"
+                        className={styles.input}
+                        value={cmdDraft}
+                        placeholder={selected.defaultProgram || selected.command}
+                        onChange={(e) => setCmdDraft(e.target.value)}
+                      />
+                    </label>
+                    <label className={styles.fieldGroup}>
+                      <span className={styles.fieldLabel}>
+                        <T>Arguments</T>
+                      </span>
+                      <input
+                        type="text"
+                        className={styles.input}
+                        value={argsDraft}
+                        readOnly={selected.source.kind !== "custom"}
+                        placeholder={selected.args.join(" ")}
+                        onChange={(e) => setArgsDraft(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {/* 环境变量 */}
               <div className={styles.sectionHeadingRow}>
                 <span className={styles.sectionHeading}>
                   <T>Environment variables</T>
@@ -675,45 +886,11 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
               </div>
               <textarea
                 className={styles.envTextarea}
-                rows={4}
+                rows={5}
                 value={envDraft}
                 placeholder={"ANTHROPIC_BASE_URL=https://...\nANTHROPIC_AUTH_TOKEN=sk-..."}
                 onChange={(e) => setEnvDraft(e.target.value)}
               />
-
-              {/* IDEA 分组 3：启动配置 */}
-              <div className={styles.sectionHeadingRow}>
-                <span className={styles.sectionHeading}>
-                  <T>Launch</T>
-                </span>
-                <span className={styles.sectionRule} />
-              </div>
-              <div className={styles.launchGrid}>
-                <label className={styles.fieldGroup}>
-                  <span className={styles.fieldLabel}>
-                    <T>Executable</T>
-                  </span>
-                  <input
-                    type="text"
-                    className={styles.input}
-                    value={cmdDraft}
-                    placeholder={selected.defaultProgram || selected.command}
-                    onChange={(e) => setCmdDraft(e.target.value)}
-                  />
-                </label>
-                <label className={styles.fieldGroup}>
-                  <span className={styles.fieldLabel}>
-                    <T>Arguments</T>
-                  </span>
-                  <input
-                    type="text"
-                    className={styles.input}
-                    value={argsDraft}
-                    readOnly
-                    placeholder={selected.args.join(" ")}
-                  />
-                </label>
-              </div>
 
               {/* 底部保存栏 */}
               <div className={styles.saveBar}>

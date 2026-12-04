@@ -1,4 +1,4 @@
-/* IntelliJ IDEA 原生风格「智能体配置」设置页（紧凑左列表 + 右详情 + 分组横线，纯 CSS token） */
+/* IntelliJ IDEA Islands 风格 × Codeg Agent SDK 管理能力（纯语义 CSS token） */
 
 .page {
   display: flex;
@@ -39,18 +39,18 @@
   font-size: var(--fs-small);
 }
 
-/* IDEA 经典左列表右详情 Split（无多余套娃大圆角） */
 .split {
   display: grid;
-  grid-template-columns: 244px minmax(0, 1fr);
+  grid-template-columns: 260px minmax(0, 1fr);
   flex: 1;
-  min-height: 440px;
+  min-height: 460px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm, 6px);
   background: var(--bg-editor);
   overflow: hidden;
 }
 
+/* 左侧列表 */
 .listPane {
   display: flex;
   flex-direction: column;
@@ -75,6 +75,7 @@
 .listScroll {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   overflow-y: auto;
   flex: 1;
   min-height: 0;
@@ -84,7 +85,11 @@
 .listRow {
   display: flex;
   align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 var(--space-1-5) 0 var(--space-1);
   border-radius: var(--radius-sm, 4px);
+  border: 1px solid transparent;
 }
 
 .listRow:hover {
@@ -93,6 +98,7 @@
 
 .listRowSelected {
   background: var(--bg-selected);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
 .listRowSelected:hover {
@@ -100,16 +106,32 @@
 }
 
 .listRowDisabled {
-  opacity: 0.55;
+  opacity: 0.52;
+}
+
+.listRowDragOver {
+  border-top: 2px solid var(--accent);
+}
+
+.dragGrip {
+  flex: none;
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: -2px;
+  color: var(--fg-subtle);
+  cursor: grab;
+  padding: 0 3px;
+  user-select: none;
 }
 
 .listRowBtn {
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
-  width: 100%;
-  height: 28px;
-  padding: 0 var(--space-2);
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
   border: none;
   background: transparent;
   color: var(--fg);
@@ -131,28 +153,69 @@
   white-space: nowrap;
 }
 
-.statusTag {
+.activeDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success, hsl(145 60% 38%));
   flex: none;
+}
+
+/* Codeg 同款行尾可点击诊断胶囊（PASS ↻ / WARN ↻ / FAIL ↻） */
+.statusPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-editor);
+  font-family: var(--font-ui);
   font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.02em;
-  padding: 0 4px;
+  cursor: pointer;
 }
 
-.tagPass {
-  color: var(--success, hsl(145 60% 36%));
+.statusPill:hover {
+  filter: brightness(0.96);
 }
 
-.tagFail {
+.pillPass {
+  color: var(--success, hsl(145 60% 34%));
+  border-color: color-mix(in srgb, var(--success, hsl(145 60% 38%)) 35%, transparent);
+  background: color-mix(in srgb, var(--success, hsl(145 60% 38%)) 10%, transparent);
+}
+
+.pillWarn {
+  color: var(--warning, hsl(38 85% 42%));
+  border-color: color-mix(in srgb, var(--warning, hsl(38 85% 42%)) 40%, transparent);
+  background: color-mix(in srgb, var(--warning, hsl(38 85% 42%)) 12%, transparent);
+}
+
+.pillFail {
   color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
 
-.tagMuted {
-  color: var(--fg-subtle);
-  font-weight: 500;
+.pillChecking,
+.pillMuted {
+  color: var(--fg-muted);
 }
 
-/* 右侧 IDEA 详情区：所有直接子块禁止 flex-shrink 挤压重叠，超出时自然垂直滚动 */
+.restoreRow {
+  padding: var(--space-1) var(--space-2);
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}
+
+/* 右侧详情区：所有直接子块禁止 flex-shrink 挤压重叠 */
 .detailPane {
   display: flex;
   flex-direction: column;
@@ -178,17 +241,23 @@
 
 .detailHeader {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: var(--space-2);
-  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.detailHeaderLeft {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
 }
 
 .detailTitleRow {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-width: 0;
+  flex-wrap: wrap;
 }
 
 .detailName {
@@ -198,24 +267,44 @@
   color: var(--fg-strong);
 }
 
-.detailHeaderActions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
+.detailDesc {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+  line-height: 1.4;
 }
 
-.commandLine {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-sm, 4px);
-  background: var(--bg-hover);
-  font-family: var(--font-code);
-  font-size: 11.5px;
-  color: var(--fg-muted);
-  word-break: break-all;
+/* 精致启用开关 Switch */
+.switchTrack {
+  position: relative;
+  width: 34px;
+  height: 19px;
+  border-radius: 999px;
+  border: none;
+  padding: 2px;
+  background: var(--border-strong);
+  cursor: pointer;
+  flex: none;
+  transition: background 0.15s ease;
+}
+
+.switchOn {
+  background: var(--accent);
+}
+
+.switchThumb {
+  display: block;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--bg-editor);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 20%);
+  transform: translateX(0);
+  transition: transform 0.15s ease;
+}
+
+.switchOn .switchThumb {
+  transform: translateX(15px);
 }
 
 .linkBtn {
@@ -225,7 +314,6 @@
   font-family: var(--font-ui);
   font-size: var(--fs-small);
   cursor: pointer;
-  flex: none;
   padding: 0;
 }
 
@@ -233,7 +321,7 @@
   text-decoration: underline;
 }
 
-/* IDEA 经典带水平线的分组标题 */
+/* IDEA 分组横线 */
 .sectionHeadingRow {
   display: flex;
   align-items: center;
@@ -278,7 +366,7 @@
   align-items: center;
   gap: var(--space-1-5);
   width: 100%;
-  height: 28px;
+  height: 30px;
   padding: 0 var(--space-2-5);
   border: none;
   background: transparent;
@@ -296,6 +384,50 @@
 .checkLabel {
   flex: 1;
   min-width: 0;
+}
+
+.statusText {
+  font-size: 11px;
+  font-weight: 600;
+  flex: none;
+}
+
+.tagPass {
+  color: var(--success, hsl(145 60% 34%));
+}
+
+.tagWarn {
+  color: var(--warning, hsl(38 85% 42%));
+}
+
+.tagFail {
+  color: var(--danger);
+}
+
+/* 版本状态展开区：左侧版本文本 + 右侧 升级 / 卸载 / 自定义安装 按钮 */
+.versionDetail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface, var(--bg-editor));
+}
+
+.versionText {
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+  flex: 1;
+  min-width: 160px;
+}
+
+.versionActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-wrap: wrap;
 }
 
 .checkDetail {
@@ -320,7 +452,14 @@
   font-size: 11px;
 }
 
-/* 实时安装终端日志框 */
+.customInstallBox {
+  padding: var(--space-2);
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--border);
+  background: var(--bg-surface, var(--bg-editor));
+}
+
+/* 实时安装/升级日志框（主题自适应） */
 .logPanel {
   display: flex;
   flex-direction: column;
@@ -420,24 +559,6 @@
   justify-content: flex-end;
   gap: var(--space-2);
   padding-top: var(--space-1);
-}
-
-.restoreRow {
-  padding: var(--space-1) var(--space-2);
-  border-top: 1px solid var(--border);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: var(--fs-small);
-  color: var(--fg-muted);
-}
-
-.activeDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--success, hsl(145 60% 38%));
-  flex: none;
 }
 
 .saveNotice {
