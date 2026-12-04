@@ -213,22 +213,12 @@ function makeMockBackend(initial?: Partial<AutomationSnapshot_Serialize>): {
 afterEach(() => {
   closeAutomationDialog();
   setAutomationsTab("schedules");
-<<<<<<< HEAD
-  useAutomations.setState({ loaded: false, snapshot: structuredClone(EMPTY_AUTOMATION_SNAPSHOT) });
-=======
   useAutomations.setState({
     loaded: false,
     focusAutomationId: null,
     focusSeq: 0,
     snapshot: structuredClone(EMPTY_AUTOMATION_SNAPSHOT),
   });
-  useAgents.setState({
-    providers: [],
-    modelCatalogs: new Map(),
-    modelRequests: new Set(),
-    modelRequestTargets: new Map(),
-  });
->>>>>>> 9ad7f91c0 (fix(automations): allow scrolling overflowing schedule and run lists (#7901))
 });
 
 describe("Agent Automations model & UI", () => {

@@ -12279,7 +12279,6 @@
   "Tomcat did not confirm the deployment change for {name}.": "Tomcat 未确认 {name} 的部署变更。",
   "Next line / next suggestion": "下一行 / 下一个建议",
   "Previous line / previous suggestion": "上一行 / 上一个建议",
-<<<<<<< HEAD
   "TangWorks Mode": "锐唐阁模式",
   "Toggle TangWorks Workbench / Editor Mode": "切换锐唐阁工作台 / 编辑器模式",
   "TangWorks Workbench / Editor Switcher": "锐唐阁工作台 / 编辑器切换器",
