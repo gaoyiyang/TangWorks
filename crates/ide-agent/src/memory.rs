@@ -23,8 +23,19 @@ const CLAUDE_MEMORY_INDEX_WARN_BYTES: u64 = 22 * 1024;
 const INSTRUCTION_WARN_LINES: u32 = 200;
 const MAX_STAGED_SYSTEM_BYTES: usize = 32 * 1024;
 
-const SKIP_MONOREPO_DIRS: &[&str] =
-    &["node_modules", "target", "dist", "build", "out", "vendor", "coverage", ".git", ".openidea", ".idea"];
+const SKIP_MONOREPO_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "out",
+    "vendor",
+    "coverage",
+    ".git",
+    ".tangworks",
+    ".openidea",
+    ".idea",
+];
 
 /// Both global and workspace `[agents.memory]` settings plus workspace roots and trust.
 #[derive(Clone, Debug)]

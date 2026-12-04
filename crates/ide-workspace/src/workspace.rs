@@ -6,7 +6,7 @@ use specta::Type;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const FILE: &str = ".openidea/workspace.json";
+pub const FILE: &str = ".tangworks/workspace.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

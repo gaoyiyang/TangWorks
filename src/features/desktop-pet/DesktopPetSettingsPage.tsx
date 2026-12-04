@@ -11,8 +11,8 @@ import type { PetMarketplaceItem, PetSummary } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { Button, Checkbox, Icon, Select, Spinner, T } from "@/ui";
-import { BuiltinTangCat, PetSprite } from "./PetSprite";
-import { BUILTIN_PET_ID, useDesktopPet } from "./store";
+import { PetSprite } from "./PetSprite";
+import { useDesktopPet } from "./store";
 import styles from "./DesktopPet.module.css";
 
 type PetSettingsTab = "mine" | "marketplace";
@@ -148,7 +148,10 @@ export function DesktopPetSettingsPage() {
   const handleDeleteLocalPet = async (id: string) => {
     try {
       await call(commands.petDelete(id));
-      if (activePetId === id) setActivePetId(BUILTIN_PET_ID);
+      if (activePetId === id) {
+        setActivePetId("");
+        setEnabled(false);
+      }
       await loadLocalPets();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -208,7 +211,7 @@ export function DesktopPetSettingsPage() {
             className={clsx(styles.petTabBtn, tab === "mine" && styles.petTabBtnActive)}
             onClick={() => setTab("mine")}
           >
-            <T>Installed Pets</T> ({localPets.length + 1})
+            <T>Installed Pets</T> ({localPets.length})
           </button>
           <button
             type="button"
@@ -285,78 +288,69 @@ export function DesktopPetSettingsPage() {
               </div>
             </div>
 
-            <div className={styles.petGrid}>
-              {/* 内置零依赖锐唐小蓝猫 */}
-              <div className={clsx(styles.petCard, activePetId === BUILTIN_PET_ID && styles.petCardActive)}>
-                <div className={styles.petCardTop}>
-                  <span className={styles.petCardName}>
-                    <T>TangCat</T>
-                  </span>
-                  <span className={styles.petCardSource}>
-                    <T>Built-in</T>
-                  </span>
-                </div>
-                <div className={styles.petPreviewBox}>
-                  <BuiltinTangCat state="idle" scale={0.72} label={tx("TangCat")} />
-                </div>
-                <div className={styles.petCardDesc}>
-                  <T>Default animated companion for TangWorks with full 9-state reactions.</T>
-                </div>
-                <div className={styles.petCardActions}>
-                  <Button
-                    size="small"
-                    variant={activePetId === BUILTIN_PET_ID ? "primary" : "secondary"}
-                    onClick={() => {
-                      setActivePetId(BUILTIN_PET_ID);
-                      setEnabled(true);
-                    }}
-                  >
-                    {activePetId === BUILTIN_PET_ID ? <T>Active</T> : <T>Use Pet</T>}
+            {localPets.length === 0 ? (
+              <div className={styles.emptyCard}>
+                <p className={styles.sectionSub}>
+                  <T>
+                    No pets installed yet. Browse Pet Marketplace (codex-pets.net) or import a spritesheet to get
+                    started.
+                  </T>
+                </p>
+                <div className={styles.controlGroup}>
+                  <Button size="small" variant="primary" onClick={() => setTab("marketplace")}>
+                    <Icon name="search" size={12} />
+                    <T>Pet Marketplace</T>
+                  </Button>
+                  <Button size="small" onClick={() => fileInputRef.current?.click()} disabled={!isTauri()}>
+                    <Icon name="plus" size={12} />
+                    <T>Import Spritesheet…</T>
                   </Button>
                 </div>
               </div>
-
-              {/* 本机兼容宠物包（带真实动态精灵预览） */}
-              {localPets.map((pet) => {
-                const active = activePetId === pet.id;
-                const previewUrl = spriteUrls[pet.id];
-                return (
-                  <div key={pet.id} className={clsx(styles.petCard, active && styles.petCardActive)}>
-                    <div className={styles.petCardTop}>
-                      <span className={styles.petCardName} title={pet.displayName}>
-                        {pet.displayName}
-                      </span>
-                      <span className={styles.petCardSource}>{pet.source}</span>
-                    </div>
-                    <div className={styles.petPreviewBox}>
-                      {previewUrl ? (
-                        <PetSprite spritesheetUrl={previewUrl} state="idle" scale={0.48} label={pet.displayName} />
-                      ) : (
-                        <Spinner size={14} />
-                      )}
-                    </div>
-                    <div className={styles.petCardDesc}>{pet.description || pet.id}</div>
-                    <div className={styles.petCardActions}>
-                      <Button
-                        size="small"
-                        variant={active ? "primary" : "secondary"}
-                        onClick={() => {
-                          setActivePetId(pet.id);
-                          setEnabled(true);
-                        }}
-                      >
-                        {active ? <T>Active</T> : <T>Use Pet</T>}
-                      </Button>
-                      {pet.source === "tangworks" && (
-                        <Button size="small" onClick={() => void handleDeleteLocalPet(pet.id)}>
-                          <T>Delete</T>
+            ) : (
+              <div className={styles.petGrid}>
+                {/* 本机兼容宠物包（带真实动态精灵预览） */}
+                {localPets.map((pet) => {
+                  const active = activePetId === pet.id;
+                  const previewUrl = spriteUrls[pet.id];
+                  return (
+                    <div key={pet.id} className={clsx(styles.petCard, active && styles.petCardActive)}>
+                      <div className={styles.petCardTop}>
+                        <span className={styles.petCardName} title={pet.displayName}>
+                          {pet.displayName}
+                        </span>
+                        <span className={styles.petCardSource}>{pet.source}</span>
+                      </div>
+                      <div className={styles.petPreviewBox}>
+                        {previewUrl ? (
+                          <PetSprite spritesheetUrl={previewUrl} state="idle" scale={0.48} label={pet.displayName} />
+                        ) : (
+                          <Spinner size={14} />
+                        )}
+                      </div>
+                      <div className={styles.petCardDesc}>{pet.description || pet.id}</div>
+                      <div className={styles.petCardActions}>
+                        <Button
+                          size="small"
+                          variant={active ? "primary" : "secondary"}
+                          onClick={() => {
+                            setActivePetId(pet.id);
+                            setEnabled(true);
+                          }}
+                        >
+                          {active ? <T>Active</T> : <T>Use Pet</T>}
                         </Button>
-                      )}
+                        {pet.source === "tangworks" && (
+                          <Button size="small" onClick={() => void handleDeleteLocalPet(pet.id)}>
+                            <T>Delete</T>
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </section>
         </>
       ) : (

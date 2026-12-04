@@ -21,8 +21,8 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { Icon, T, showContextMenu } from "@/ui";
 import { useAgents } from "@/features/agents/store";
 import { sumStateDurations, type PetState } from "./animation";
-import { BuiltinTangCat, PetSprite } from "./PetSprite";
-import { BUILTIN_PET_ID, useDesktopPet } from "./store";
+import { PetSprite } from "./PetSprite";
+import { useDesktopPet } from "./store";
 import styles from "./DesktopPet.module.css";
 
 const INTERACTION_LOOPS = 3;
@@ -42,6 +42,7 @@ export function DesktopPetOverlay() {
   const setPosition = useDesktopPet((s) => s.setPosition);
   const setScale = useDesktopPet((s) => s.setScale);
   const setEnabled = useDesktopPet((s) => s.setEnabled);
+  const setActivePetId = useDesktopPet((s) => s.setActivePetId);
   const resetPosition = useDesktopPet((s) => s.resetPosition);
 
   const tasksMap = useAgents((s) => s.tasks);
@@ -56,16 +57,28 @@ export function DesktopPetOverlay() {
   const draggingRef = useRef(false);
   const prevBusyIdsRef = useRef<Set<string>>(new Set());
 
-  // 加载自定义精灵图宠物（内置小蓝猫无需读取文件）
+  // 加载真实精灵图宠物（~/.tangworks/pets / ~/.codeg/pets / ~/.codex/pets），若未指定则自动选用已安装的第一个
   useEffect(() => {
-    if (!enabled || activePetId === BUILTIN_PET_ID || !isTauri()) {
+    if (!enabled || !isTauri()) {
       queueMicrotask(() => setSpriteUrl(null));
       return;
     }
     let alive = true;
     let objectUrl: string | null = null;
-    void call(commands.petReadSprite(activePetId))
-      .then((asset) => {
+    void (async () => {
+      let targetId = activePetId;
+      if (!targetId) {
+        const list = await call(commands.petList()).catch(() => []);
+        if (!alive) return;
+        if (list.length === 0) {
+          setSpriteUrl(null);
+          return;
+        }
+        targetId = list[0]!.id;
+        setActivePetId(targetId);
+      }
+      try {
+        const asset = await call(commands.petReadSprite(targetId));
         if (!alive) return;
         const bin = atob(asset.dataBase64);
         const bytes = new Uint8Array(bin.length);
@@ -73,15 +86,15 @@ export function DesktopPetOverlay() {
         const blob = new Blob([bytes], { type: asset.mime });
         objectUrl = URL.createObjectURL(blob);
         setSpriteUrl(objectUrl);
-      })
-      .catch(() => {
+      } catch {
         if (alive) setSpriteUrl(null);
-      });
+      }
+    })();
     return () => {
       alive = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [enabled, activePetId]);
+  }, [enabled, activePetId, setActivePetId]);
 
   // 计算所有活跃 Agent 任务状态，实时驱动桌宠状态机
   const activeTasks = useMemo(() => {
@@ -269,7 +282,7 @@ export function DesktopPetOverlay() {
     ]);
   };
 
-  if (!enabled) return null;
+  if (!enabled || !spriteUrl) return null;
 
   const badgeCount = waitingTasks.length + runningTasks.length;
   const bubbleText =
@@ -350,13 +363,9 @@ export function DesktopPetOverlay() {
         </button>
       )}
 
-      {/* 桌宠本体 + 右上角任务状态徽标 */}
+      {/* 桌宠本体（仅渲染真实精灵图宠物，不再渲染占位矢量图） + 右上角任务状态徽标 */}
       <div className={styles.petBody}>
-        {spriteUrl ? (
-          <PetSprite spritesheetUrl={spriteUrl} state={effectiveState} scale={scale} label={tx("Desktop Pet")} />
-        ) : (
-          <BuiltinTangCat state={effectiveState} scale={scale} label={tx("Desktop Pet")} />
-        )}
+        <PetSprite spritesheetUrl={spriteUrl} state={effectiveState} scale={scale} label={tx("Desktop Pet")} />
 
         {badgeCount > 0 && (
           <button

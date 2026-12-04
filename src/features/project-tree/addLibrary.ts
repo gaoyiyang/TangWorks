@@ -21,7 +21,18 @@ const JAR_EXT = /\.jar$/i;
 const CLASS_EXT = /\.class$/i;
 /** Conventional Java web library folder (`WEB-INF/lib` / `WEB-INF/libs`), offered even while empty. */
 const WEB_INF_LIB = /(^|\/)WEB-INF\/libs?$/i;
-const SKIP_SUBDIRS = new Set([".git", ".hg", ".svn", ".idea", ".openidea", "node_modules", "target", "build", "out"]);
+const SKIP_SUBDIRS = new Set([
+  ".git",
+  ".hg",
+  ".svn",
+  ".idea",
+  ".tangworks",
+  ".openidea",
+  "node_modules",
+  "target",
+  "build",
+  "out",
+]);
 const MAX_SUBDIRS_TO_PROBE = 16;
 const PREPARE_TIMEOUT_MS = 200;
 

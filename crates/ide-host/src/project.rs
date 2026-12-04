@@ -1024,7 +1024,7 @@ impl Host {
                     // Outside the app data dir: its path has spaces on macOS, which trips up build scripts.
                     dirs::home_dir()
                         .unwrap_or_else(|| self.data_dir.clone())
-                        .join(".openidea")
+                        .join(".tangworks")
                         .join("worktrees")
                         .join(project_key)
                 }),

@@ -2,36 +2,20 @@
  * 锐唐阁 (TangWorks) 内置「桌面宠物」插件入口：
  *  - 注册全局桌宠浮层（工作台与编辑器模式均可用）
  *  - 注册状态栏快捷开关
- *  - 注册设置页（工具 › 桌面宠物）与全局命令
+ *  - 复用 `activateSettingsPages` 注册「设置 › 插件 › 已安装」与「设置 › 工具 › 桌面宠物」
  */
 import { executeAction, registerActions } from "@/platform/actions";
-import {
-  registerBuiltinPlugin,
-  registerOverlay,
-  registerSettingsPage,
-  registerStatusItem,
-} from "@/workbench/contributions";
+import { registerOverlay, registerStatusItem } from "@/workbench/contributions";
 import { DesktopPetOverlay } from "./DesktopPetOverlay";
-import { DesktopPetSettingsPage } from "./DesktopPetSettingsPage";
 import { DesktopPetStatusItem } from "./DesktopPetStatusItem";
+import { activateSettingsPages, DESKTOP_PET_SETTINGS_PAGE } from "./settingsPages";
 import { useDesktopPet } from "./store";
 
-export const DESKTOP_PET_SETTINGS_PAGE = "tools.desktopPet";
+export { DESKTOP_PET_SETTINGS_PAGE };
 
 export function activate(): () => void {
   const disposers = [
-    registerBuiltinPlugin({
-      id: "tangworks.desktop-pet",
-      name: "Desktop Pet",
-      version: "0.1.0",
-      description:
-        "Built-in Codeg-compatible desktop companion. Reacts to coding agent activity and supports ~/.codeg/pets and codex-pets.net spritesheets.",
-      authors: ["TangWorks"],
-      icon: "toolwindow-agents",
-      useEnabled: () => useDesktopPet((s) => s.enabled),
-      setEnabled: (enabled) => useDesktopPet.getState().setEnabled(enabled),
-      component: DesktopPetSettingsPage,
-    }),
+    activateSettingsPages(),
     registerOverlay({
       id: "tangworks.desktop-pet",
       component: DesktopPetOverlay,
@@ -42,14 +26,6 @@ export function activate(): () => void {
       priority: 15,
       title: "Desktop Pet",
       component: DesktopPetStatusItem,
-    }),
-    registerSettingsPage({
-      id: DESKTOP_PET_SETTINGS_PAGE,
-      title: "Desktop Pet",
-      group: "Tools",
-      order: 95,
-      keywords: ["pet", "mascot", "codeg", "companion", "桌宠", "宠物", "猫"],
-      component: DesktopPetSettingsPage,
     }),
     registerActions([
       {

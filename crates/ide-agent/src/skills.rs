@@ -243,7 +243,7 @@ const MAX_SKILL_DESCRIPTION: usize = 1024;
 /// The workspace folders skills are discovered in, by the source they report.
 const WORKSPACE_ROOTS: &[(&str, AgentSkillSource)] = &[
     (".agents/skills", AgentSkillSource::Workspace),
-    (".openidea/skills", AgentSkillSource::Workspace),
+    (".tangworks/skills", AgentSkillSource::Workspace),
     (".claude/skills", AgentSkillSource::ClaudeWorkspace),
     (".github/skills", AgentSkillSource::GithubWorkspace),
     (".codex/skills", AgentSkillSource::CodexWorkspace),
@@ -386,8 +386,19 @@ pub fn validate_plugin_skill(dir: &Path, folder: &str, text: &str) -> Result<Age
     Ok(skill)
 }
 
-const SKIP_MONOREPO_DIRS: &[&str] =
-    &["node_modules", "target", "dist", "build", "out", "vendor", "coverage", ".git", ".openidea", ".idea"];
+const SKIP_MONOREPO_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "out",
+    "vendor",
+    "coverage",
+    ".git",
+    ".tangworks",
+    ".openidea",
+    ".idea",
+];
 
 fn monorepo_subdirs(root: &Path, max_depth: usize) -> Vec<PathBuf> {
     if max_depth == 0 {

@@ -83,7 +83,12 @@ fn trusted_here(decisions: &TrustDecisions, root: &Path) -> bool {
 /// `.openidea` folder, or a `.git` or `.jj` entry (a linked worktree's `.git` is a file).
 /// The search stops short of `within`.
 fn marker_root(path: &Path, within: Option<&Path>) -> Option<PathBuf> {
-    let marked = |dir: &&Path| dir.join(".openidea").is_dir() || dir.join(".git").exists() || dir.join(".jj").exists();
+    let marked = |dir: &&Path| {
+        dir.join(".tangworks").is_dir()
+            || dir.join(".openidea").is_dir()
+            || dir.join(".git").exists()
+            || dir.join(".jj").exists()
+    };
     path.ancestors().take_while(|dir| Some(*dir) != within).find(marked).map(Path::to_path_buf)
 }
 

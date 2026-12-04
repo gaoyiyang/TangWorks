@@ -121,7 +121,7 @@ export function pluginFormatLabel(fmt: AgentPluginFormat): string {
     case "agentPluginsV1":
       return "Agent Plugins 1.0";
     case "openIdea":
-      return ".openidea/plugin.json";
+      return ".tangworks/plugin.json";
     case "claude":
       return ".claude-plugin";
     case "copilot":

@@ -6,7 +6,7 @@ import { useProject } from "@/platform/project";
 import { editorService, notifications, registerEditorBanner } from "@/workbench/contributions";
 import { errorMessage } from "./ops";
 
-const SETTINGS = [".openidea/settings.toml", ".openidea/run.toml", ".openidea/run.local.toml"];
+const SETTINGS = [".tangworks/settings.toml", ".tangworks/run.toml", ".tangworks/run.local.toml"];
 
 function missingSettings(text: string) {
   const patterns = new Set(text.split(/\r?\n/).map((line) => line.replace(/^\//, "")));

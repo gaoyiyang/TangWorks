@@ -569,7 +569,7 @@ impl RemoteService {
 }
 
 /// Where the debug bootstrap and the IDE's debugpy go on an SSH host, under its home folder.
-const DEBUG_FOLDER: &str = ".openidea/debug";
+const DEBUG_FOLDER: &str = ".tangworks/debug";
 /// How long the check for debugpy on an SSH host may take.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 

@@ -70,7 +70,7 @@ interface SectionSpec {
 
 const SECTIONS: readonly SectionSpec[] = [
   { scope: "user", title: "User", hint: "Shared across projects · secrets stored in Keychain" },
-  { scope: "workspace", title: "Workspace", hint: ".openidea/settings.toml · overrides Global by name" },
+  { scope: "workspace", title: "Workspace", hint: ".tangworks/settings.toml · overrides Global by name" },
 ];
 
 const KNOWN_AGENTS: ReadonlyArray<{ id: string; name: string }> = [
@@ -1300,7 +1300,7 @@ function DiscoveredSourcesView({
             options={[
               { value: "user", label: tx("Import into Global (settings.toml)") },
               ...(hasProject
-                ? [{ value: "workspace", label: tx("Import into Project (.openidea/settings.toml)") }]
+                ? [{ value: "workspace", label: tx("Import into Project (.tangworks/settings.toml)") }]
                 : []),
             ]}
             onChange={(v) => onImportScopeChange(v as McpScope)}
@@ -1593,7 +1593,7 @@ function McpServerModal({
             value={scope}
             options={[
               { value: "user", label: tx("User (Global settings)") },
-              { value: "workspace", label: tx("Workspace (.openidea/settings.toml)") },
+              { value: "workspace", label: tx("Workspace (.tangworks/settings.toml)") },
             ]}
             onChange={(v) => setScope(v as McpScope)}
           />

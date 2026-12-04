@@ -9,7 +9,7 @@ import { call, commands } from "@/platform/ipc";
 import { parseRemoteLocation } from "@/platform/remote";
 import { subscribeTheme } from "@/platform/themeWatch";
 
-const FOLDERS = [".openidea", ".idea"];
+const FOLDERS = [".tangworks", ".openidea", ".idea"];
 export const PROJECT_ICON_EXTENSIONS = ["svg", "png"] as const;
 
 /** `root/parts…`, with the separator `root` uses (a Windows path keeps its backslashes). */
@@ -77,7 +77,7 @@ export function useProjectIcon(root: string | null | undefined): string | null {
 
 /** Whether `root` shows an icon set by Change Project Icon… (which Reset Project Icon removes). */
 export function hasCustomProjectIcon(root: string): boolean {
-  const own = childPath(root, ".openidea", "");
+  const own = childPath(root, ".tangworks", "");
   return [...icons].some(([key, icon]) => key.startsWith(`${root}|`) && !!icon?.path.startsWith(own));
 }
 
@@ -91,10 +91,10 @@ export async function setProjectIcon(root: string, file: string | null): Promise
     throw new Error("A project icon is an SVG or PNG image");
   await Promise.all(
     PROJECT_ICON_EXTENSIONS.flatMap((e) => [`icon.${e}`, `icon_dark.${e}`]).map((name) =>
-      call(commands.fsDelete(childPath(root, ".openidea", name))).catch(() => undefined),
+      call(commands.fsDelete(childPath(root, ".tangworks", name))).catch(() => undefined),
     ),
   );
-  if (file) await call(commands.fsCopy(file, childPath(root, ".openidea", `icon.${ext}`)));
+  if (file) await call(commands.fsCopy(file, childPath(root, ".tangworks", `icon.${ext}`)));
   for (const key of [...icons.keys()]) if (key.startsWith(`${root}|`)) icons.delete(key);
   emit();
 }

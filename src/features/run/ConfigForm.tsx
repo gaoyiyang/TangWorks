@@ -471,7 +471,7 @@ export function ConfigForm({
                   checked={!config.local}
                   onChange={(shared) => update({ local: !shared })}
                   label="Store as project file"
-                  aria-label="Store as project file (.openidea/run.toml); otherwise in the workspace (.openidea/run.local.toml)"
+                  aria-label="Store as project file (.tangworks/run.toml); otherwise in the workspace (.tangworks/run.local.toml)"
                 />
               </div>
             </div>

@@ -31,7 +31,7 @@ const SKIP_DIRS: &[&str] = &["node_modules", "target", "dist", "build", "out", "
 
 const MANIFEST_CANDIDATES: &[(&str, AgentPluginFormat)] = &[
     ("plugin.json", AgentPluginFormat::AgentPluginsV1),
-    (".openidea/plugin.json", AgentPluginFormat::OpenIdea),
+    (".tangworks/plugin.json", AgentPluginFormat::OpenIdea),
     (".claude-plugin/plugin.json", AgentPluginFormat::Claude),
     (".plugin/plugin.json", AgentPluginFormat::Copilot),
     (".github/plugin/plugin.json", AgentPluginFormat::Copilot),
@@ -4545,7 +4545,7 @@ fn monorepo_plugin_subdirs(root: &Path, max_depth: usize) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for dir in sorted_dirs(root) {
         let Some(name) = dir.file_name().and_then(|s| s.to_str()) else { continue };
-        if SKIP_DIRS.contains(&name) || name == ".openidea" {
+        if SKIP_DIRS.contains(&name) || name == ".tangworks" || name == ".openidea" {
             continue;
         }
         if [".claude/plugins", ".github/plugins", ".codex/plugins", ".cursor/plugins", ".gemini/extensions"]
