@@ -48,6 +48,15 @@ function kindBadgeLabel(p: AgentProvider_Serialize): string {
   return p.cliInstallCommand ? "npm" : "binary";
 }
 
+/** 格式化启动命令：若 `p.command` 已包含 `p.args` 则不重复拼接，避免出现 `cline --acp --acp` */
+function formatLaunchCommand(p: AgentProvider_Serialize): string {
+  const cmd = p.command.trim();
+  const argStr = p.args.join(" ").trim();
+  if (!argStr) return cmd;
+  if (cmd.endsWith(` ${argStr}`) || cmd === argStr) return cmd;
+  return `${cmd} ${argStr}`.trim();
+}
+
 export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void }) {
   const tx = useTx();
   const [providers, setProviders] = useState<AgentProvider_Serialize[]>(() => {
@@ -61,8 +70,11 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
   const [selectedId, setSelectedId] = useState<string | null>(() => providers[0]?.id ?? null);
 
   const disabledIds = useAgentPreferences((s) => s.disabledIds);
+  const hiddenIds = useAgentPreferences((s) => s.hiddenIds);
   const customOrder = useAgentPreferences((s) => s.order);
   const setAgentEnabled = useAgentPreferences((s) => s.setAgentEnabled);
+  const hideAgent = useAgentPreferences((s) => s.hideAgent);
+  const restoreHiddenAgents = useAgentPreferences((s) => s.restoreHiddenAgents);
   const moveAgent = useAgentPreferences((s) => s.moveAgent);
 
   // 预检结果缓存（按 agent id）
@@ -128,7 +140,14 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     };
   }, []);
 
-  const allOrdered = useMemo(() => sortProvidersByPreferences(providers, customOrder), [providers, customOrder]);
+  const allOrdered = useMemo(
+    () =>
+      sortProvidersByPreferences(
+        providers.filter((p) => !hiddenIds.includes(p.id)),
+        customOrder,
+      ),
+    [providers, hiddenIds, customOrder],
+  );
   const allOrderedIds = useMemo(() => allOrdered.map((p) => p.id), [allOrdered]);
 
   const visibleProviders = useMemo(() => {
@@ -312,11 +331,21 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     }
   };
 
-  const handleRemoveCustom = async (id: string) => {
+  const handleDeleteAgent = async (p: AgentProvider_Serialize) => {
+    setErrorBanner(null);
     try {
-      await call(commands.agentCustomRemove(id));
-      await refreshAll();
-      onChanged?.();
+      if (p.source.kind === "custom") {
+        await call(commands.agentCustomRemove(p.id));
+        await refreshAll();
+        onChanged?.();
+      } else if (p.source.kind === "registry") {
+        await call(commands.agentRegistryRemove(p.id));
+        await refreshAll();
+        onChanged?.();
+      } else {
+        // 内置 Agent 隐藏出列表，可随时点击底部“恢复隐藏”找回
+        hideAgent(p.id);
+      }
     } catch (e) {
       setErrorBanner(e instanceof Error ? e.message : String(e));
     }
@@ -399,6 +428,12 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
             />
             <IconButton icon="plus" title={tx("Add Custom Agent")} onClick={() => setAddingCustom((v) => !v)} />
             <IconButton
+              icon="trash"
+              title={tx("Delete")}
+              disabled={!selected}
+              onClick={() => selected && void handleDeleteAgent(selected)}
+            />
+            <IconButton
               icon="chevron-up"
               title={tx("Move Up")}
               disabled={!canMoveUp}
@@ -432,6 +467,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                   <button type="button" className={styles.listRowBtn} onClick={() => setSelectedId(p.id)}>
                     <Icon name={providerIcon(p.id)} size={15} className={styles.agentIcon} />
                     <span className={styles.agentItemName}>{p.name}</span>
+                    {!isDisabled && p.installed && <span className={styles.activeDot} />}
                     {isChecking ? (
                       <Spinner size={11} />
                     ) : isDisabled ? (
@@ -448,6 +484,15 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
               );
             })}
           </div>
+
+          {hiddenIds.length > 0 && (
+            <div className={styles.restoreRow}>
+              <span>{hiddenIds.length} hidden</span>
+              <button type="button" className={styles.linkBtn} onClick={restoreHiddenAgents}>
+                <T>Restore</T>
+              </button>
+            </div>
+          )}
         </aside>
 
         <main className={styles.detailPane}>
@@ -469,16 +514,15 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                     label={tx("Enabled")}
                     onChange={(next) => setAgentEnabled(selected.id, next)}
                   />
-                  {selected.source.kind === "custom" && (
-                    <Button size="small" onClick={() => void handleRemoveCustom(selected.id)}>
-                      <T>Remove</T>
-                    </Button>
-                  )}
+                  <Button size="small" onClick={() => void handleDeleteAgent(selected)}>
+                    <Icon name="trash" size={12} />
+                    <T>Delete</T>
+                  </Button>
                 </div>
               </div>
 
               <div className={styles.commandLine}>
-                <code>{selectedGuide?.command || `${selected.command} ${selected.args.join(" ")}`.trim()}</code>
+                <code>{formatLaunchCommand(selected)}</code>
                 {selectedGuide?.url && (
                   <button
                     type="button"
@@ -567,7 +611,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                   </button>
                   {expandedChecks.platform && (
                     <div className={styles.checkDetail}>
-                      {navigator.platform} · {selected.command} {selected.args.join(" ")}
+                      {navigator.platform} · {formatLaunchCommand(selected)}
                     </div>
                   )}
                 </div>

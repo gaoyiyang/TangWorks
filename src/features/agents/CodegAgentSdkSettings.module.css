@@ -152,7 +152,7 @@
   font-weight: 500;
 }
 
-/* 右侧 IDEA 详情区 */
+/* 右侧 IDEA 详情区：所有直接子块禁止 flex-shrink 挤压重叠，超出时自然垂直滚动 */
 .detailPane {
   display: flex;
   flex-direction: column;
@@ -161,6 +161,10 @@
   overflow-y: auto;
   min-height: 0;
   min-width: 0;
+}
+
+.detailPane > * {
+  flex-shrink: 0;
 }
 
 .emptyDetail {
@@ -352,10 +356,10 @@
 .logPre {
   margin: 0;
   padding: var(--space-2);
-  max-height: 180px;
+  max-height: 168px;
   overflow: auto;
-  background: hsl(222 18% 12%);
-  color: hsl(210 20% 88%);
+  background: var(--bg-panel, var(--bg-surface));
+  color: var(--fg);
   font-family: var(--font-code);
   font-size: 11.5px;
   line-height: 1.45;
@@ -415,8 +419,25 @@
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
-  margin-top: auto;
   padding-top: var(--space-1);
+}
+
+.restoreRow {
+  padding: var(--space-1) var(--space-2);
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}
+
+.activeDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success, hsl(145 60% 38%));
+  flex: none;
 }
 
 .saveNotice {
