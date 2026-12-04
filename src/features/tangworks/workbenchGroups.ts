@@ -13,6 +13,24 @@ export interface WorkbenchCustomGroup {
   name: string;
 }
 
+/** 左侧项目与分组可选颜色标记（在浅色/深色主题下均有高对比度语义色） */
+export type WorkbenchColorTag = "blue" | "green" | "amber" | "purple" | "rose" | "cyan";
+
+export const WORKBENCH_COLOR_TAGS: readonly WorkbenchColorTag[] = ["blue", "green", "amber", "purple", "rose", "cyan"];
+
+function isValidColorTag(v: unknown): v is WorkbenchColorTag {
+  return typeof v === "string" && (WORKBENCH_COLOR_TAGS as readonly string[]).includes(v);
+}
+
+function sanitizeColorMap(raw: unknown): Record<string, WorkbenchColorTag> {
+  if (!raw || typeof raw !== "object") return {};
+  const out: Record<string, WorkbenchColorTag> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (k && isValidColorTag(v)) out[k] = v;
+  }
+  return out;
+}
+
 interface StoredWorkbenchState {
   groups: WorkbenchCustomGroup[];
   /** key: 规范化项目路径 -> value: custom group id */
@@ -29,6 +47,10 @@ interface StoredWorkbenchState {
   recentGroupedByTime: boolean;
   /** 已归档的外部磁盘会话键（`${provider}:${sessionId}`） */
   archivedExternalIds: string[];
+  /** key: 规范化项目路径 -> value: 颜色标记 */
+  projectColors: Record<string, WorkbenchColorTag>;
+  /** key: 自定义分组 ID -> value: 颜色标记 */
+  groupColors: Record<string, WorkbenchColorTag>;
 }
 
 const STORAGE_KEY = "tangworks.workbench.groups.v2";
@@ -50,6 +72,8 @@ function defaultState(): StoredWorkbenchState {
     recentSessionLimit: DEFAULT_RECENT_SESSION_LIMIT,
     recentGroupedByTime: true,
     archivedExternalIds: [],
+    projectColors: {},
+    groupColors: {},
   };
 }
 
@@ -74,6 +98,8 @@ function loadStored(): StoredWorkbenchState {
       archivedExternalIds: Array.isArray(parsed.archivedExternalIds)
         ? parsed.archivedExternalIds.filter((x): x is string => typeof x === "string" && x.length > 0)
         : [],
+      projectColors: sanitizeColorMap(parsed.projectColors),
+      groupColors: sanitizeColorMap(parsed.groupColors),
     };
   } catch {
     return defaultState();
@@ -110,6 +136,10 @@ interface WorkbenchGroupsStore extends StoredWorkbenchState {
   archiveExternal: (extKey: string) => void;
   /** 取消归档外部 CLI 会话 */
   unarchiveExternal: (extKey: string) => void;
+  /** 为项目设置或清除颜色标记 */
+  setProjectColor: (projectPath: string, color: WorkbenchColorTag | null) => void;
+  /** 为自定义分组设置或清除颜色标记 */
+  setGroupColor: (groupId: string, color: WorkbenchColorTag | null) => void;
 }
 
 const initial = loadStored();
@@ -124,6 +154,8 @@ function extractStored(s: WorkbenchGroupsStore): StoredWorkbenchState {
     recentSessionLimit: s.recentSessionLimit,
     recentGroupedByTime: s.recentGroupedByTime,
     archivedExternalIds: s.archivedExternalIds,
+    projectColors: s.projectColors,
+    groupColors: s.groupColors,
   };
 }
 
@@ -163,10 +195,13 @@ export const useWorkbenchGroups = create<WorkbenchGroupsStore>((set) => ({
       for (const [k, v] of Object.entries(s.assignments)) {
         if (v !== id) assignments[k] = v;
       }
+      const groupColors = { ...s.groupColors };
+      delete groupColors[id];
       return persist({
         ...extractStored(s),
         groups: s.groups.filter((g) => g.id !== id),
         assignments,
+        groupColors,
       });
     });
   },
@@ -270,5 +305,24 @@ export const useWorkbenchGroups = create<WorkbenchGroupsStore>((set) => ({
         archivedExternalIds: s.archivedExternalIds.filter((k) => k !== extKey),
       }),
     );
+  },
+
+  setProjectColor: (projectPath, color) => {
+    const key = normWorkbenchPath(projectPath);
+    set((s) => {
+      const projectColors = { ...s.projectColors };
+      if (color) projectColors[key] = color;
+      else delete projectColors[key];
+      return persist({ ...extractStored(s), projectColors });
+    });
+  },
+
+  setGroupColor: (groupId, color) => {
+    set((s) => {
+      const groupColors = { ...s.groupColors };
+      if (color) groupColors[groupId] = color;
+      else delete groupColors[groupId];
+      return persist({ ...extractStored(s), groupColors });
+    });
   },
 }));

@@ -31,6 +31,7 @@ function normPath(p: string): string {
 interface TreeGroupSection {
   id: string;
   name: string | null;
+  color: string | null;
   projects: WorkbenchProjectOption[];
 }
 
@@ -142,7 +143,12 @@ export function WorkbenchProjectPicker({
         if (existing) {
           existing.projects.push(filteredProj);
         } else {
-          groupMap.set(p.groupId, { id: p.groupId, name: p.groupName, projects: [filteredProj] });
+          groupMap.set(p.groupId, {
+            id: p.groupId,
+            name: p.groupName,
+            color: p.groupColor ?? null,
+            projects: [filteredProj],
+          });
         }
       } else {
         ungrouped.push(filteredProj);
@@ -151,7 +157,12 @@ export function WorkbenchProjectPicker({
 
     const result: TreeGroupSection[] = Array.from(groupMap.values());
     if (ungrouped.length > 0) {
-      result.push({ id: "__ungrouped__", name: result.length > 0 ? tx("Ungrouped") : null, projects: ungrouped });
+      result.push({
+        id: "__ungrouped__",
+        name: result.length > 0 ? tx("Ungrouped") : null,
+        color: null,
+        projects: ungrouped,
+      });
     }
     return result;
   }, [allProjects, q, tx]);
@@ -275,6 +286,11 @@ export function WorkbenchProjectPicker({
                 {showGroupHeader && (
                   <button type="button" className={styles.groupHeader} onClick={() => toggleGroup(section.id)}>
                     <Icon name={groupClosed ? "chevron-right" : "chevron-down"} size={11} />
+                    {section.color && (
+                      <span
+                        className={clsx(styles.colorDot, styles[`colorDot_${section.color}` as keyof typeof styles])}
+                      />
+                    )}
                     <Icon name="layers" size={12} className={styles.groupIcon} />
                     <span className={styles.groupName}>{section.name}</span>
                     <span className={styles.groupCount}>{section.projects.length}</span>
@@ -326,6 +342,14 @@ export function WorkbenchProjectPicker({
                             onClick={() => handleSelect(proj.path, proj.branch)}
                           >
                             <Icon name="folder" size={13} className={styles.itemIcon} />
+                            {proj.color && (
+                              <span
+                                className={clsx(
+                                  styles.colorDot,
+                                  styles[`colorDot_${proj.color}` as keyof typeof styles],
+                                )}
+                              />
+                            )}
                             <span className={styles.itemLabel}>{proj.name}</span>
                             {hasWorktreeTree && projSelected && (
                               <Icon name="checkmark" size={12} className={styles.inlineCheck} />

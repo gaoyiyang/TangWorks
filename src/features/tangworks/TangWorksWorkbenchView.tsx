@@ -8,7 +8,15 @@
  *  - Codeg 风格智能体中心（替代原 IDEA ACP 注册表），支持 Chat/CLI 双模式与环境变量/自定义 Agent 管理
  *  - 右侧会话详情 + 垂直图标导轨（详情与变更 / 一键启停内置 IDE MCP 59 项工具 / 原生终端）
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import clsx from "clsx";
 import { choosePath } from "@/platform/choosePath";
 import type {
@@ -28,7 +36,7 @@ import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { basename, dirname, openProject, useProject } from "@/platform/project";
-import { Button, Icon, IconButton, Spinner, T, copyText } from "@/ui";
+import { Button, Icon, IconButton, Spinner, T, copyText, showContextMenu, type MenuItem } from "@/ui";
 import { fileIconName, isIconName, themedFolderIconName, useFileIconRevision } from "@/ui/icons";
 import {
   EditorShownProvider,
@@ -39,6 +47,7 @@ import {
   type OpenEditorTab,
 } from "@/workbench/contributions";
 import { ErrorBoundary } from "@/workbench/ErrorBoundary";
+import { promptInput } from "@/workbench/inputDialogs";
 import {
   claimWorkbenchWindow,
   isStandaloneChatPath,
@@ -49,7 +58,7 @@ import {
 import { useAgents } from "@/features/agents/store";
 import { CodegAgentsPanel, getCachedAgentProviders, loadCachedAgentProviders } from "./CodegAgentsPanel";
 import { CodegImportSessionsPanel } from "./CodegImportSessionsPanel";
-import { normWorkbenchPath, useWorkbenchGroups } from "./workbenchGroups";
+import { WORKBENCH_COLOR_TAGS, normWorkbenchPath, useWorkbenchGroups, type WorkbenchColorTag } from "./workbenchGroups";
 import styles from "./TangWorksWorkbench.module.css";
 
 const AGENT_HOME_KIND = "agent-home";
@@ -90,6 +99,12 @@ let cliSeq = 0;
 // 模块级工作台快照缓存：切换模式/重开工作台视图时 0ms 立即渲染，后台按需静默刷新
 let cachedWorkbenchSnapshot: WorkbenchSnapshot | null = null;
 let lastWorkbenchRefreshAt = 0;
+
+function writeWorkbenchCache(snap: WorkbenchSnapshot): number {
+  cachedWorkbenchSnapshot = snap;
+  lastWorkbenchRefreshAt = Date.now();
+  return lastWorkbenchRefreshAt;
+}
 const FOCUS_REFRESH_COOLDOWN_MS = 60_000;
 const LIMIT_PRESETS = [5, 10, 20, 50, 0] as const;
 
@@ -240,7 +255,10 @@ export function TangWorksWorkbenchView() {
   const recentSessionLimit = useWorkbenchGroups((s) => s.recentSessionLimit);
   const recentGroupedByTime = useWorkbenchGroups((s) => s.recentGroupedByTime);
   const archivedExternalIds = useWorkbenchGroups((s) => s.archivedExternalIds);
+  const projectColors = useWorkbenchGroups((s) => s.projectColors);
+  const groupColors = useWorkbenchGroups((s) => s.groupColors);
   const createGroup = useWorkbenchGroups((s) => s.createGroup);
+  const renameGroup = useWorkbenchGroups((s) => s.renameGroup);
   const deleteGroup = useWorkbenchGroups((s) => s.deleteGroup);
   const reorderGroups = useWorkbenchGroups((s) => s.reorderGroups);
   const assignProject = useWorkbenchGroups((s) => s.assignProject);
@@ -252,6 +270,8 @@ export function TangWorksWorkbenchView() {
   const setRecentGroupedByTime = useWorkbenchGroups((s) => s.setRecentGroupedByTime);
   const archiveExternal = useWorkbenchGroups((s) => s.archiveExternal);
   const unarchiveExternal = useWorkbenchGroups((s) => s.unarchiveExternal);
+  const setProjectColor = useWorkbenchGroups((s) => s.setProjectColor);
+  const setGroupColor = useWorkbenchGroups((s) => s.setGroupColor);
 
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
@@ -532,11 +552,12 @@ export function TangWorksWorkbenchView() {
     });
   }, [hiddenProjects, snapshot]);
 
-  // 同步当前工作台纳管的项目列表（含自定义分组与工作树层级）到共享状态，供「新任务」页树形搜索选择器使用
+  // 同步当前工作台纳管的项目列表（含自定义分组、颜色标记与工作树层级）到共享状态，供「新任务」页树形搜索选择器使用
   useEffect(() => {
     const groupById = new Map(customGroups.map((g, idx) => [g.id, { name: g.name, order: idx }]));
     const mapped = visibleProjects.map((p) => {
-      const assignedId = groupAssignments[normPath(p.path)] ?? null;
+      const pKey = normPath(p.path);
+      const assignedId = groupAssignments[pKey] ?? null;
       const grp = assignedId ? groupById.get(assignedId) : undefined;
       return {
         path: p.path,
@@ -544,6 +565,8 @@ export function TangWorksWorkbenchView() {
         branch: p.branch,
         groupId: grp ? assignedId : null,
         groupName: grp?.name ?? null,
+        color: projectColors[pKey] ?? null,
+        groupColor: assignedId ? (groupColors[assignedId] ?? null) : null,
         worktrees: p.worktrees.map((w) => ({
           path: w.path,
           name: w.name,
@@ -555,7 +578,7 @@ export function TangWorksWorkbenchView() {
     });
     mapped.sort((a, b) => a._order - b._order);
     useTangWorksMode.getState().setWorkbenchProjects(mapped.map(({ _order: _, ...rest }) => rest));
-  }, [visibleProjects, customGroups, groupAssignments]);
+  }, [visibleProjects, customGroups, groupAssignments, projectColors, groupColors]);
 
   const archivedExtSet = useMemo(() => new Set(archivedExternalIds), [archivedExternalIds]);
 
@@ -1182,8 +1205,7 @@ export function TangWorksWorkbenchView() {
     hideProject(path);
     try {
       const next = await call(commands.workbenchRemoveProject(path));
-      cachedWorkbenchSnapshot = next;
-      lastWorkbenchRefreshAt = Date.now();
+      writeWorkbenchCache(next);
       setSnapshot(next);
     } catch {
       // 即使处于旧版降级模式，hideProject 也已立即从左侧隐藏
@@ -1193,6 +1215,225 @@ export function TangWorksWorkbenchView() {
   const openInNewEditorWindow = async (path: string) => {
     if (!path) return;
     await openEditorWindow(path);
+  };
+
+  /** 构建 6 种语义颜色标记子菜单项 */
+  const buildColorSubmenu = (
+    currentColor: WorkbenchColorTag | null,
+    onPick: (color: WorkbenchColorTag | null) => void,
+  ): MenuItem[] => {
+    const colorLabel = (c: WorkbenchColorTag): string => {
+      switch (c) {
+        case "blue":
+          return tx("Blue");
+        case "green":
+          return tx("Green");
+        case "amber":
+          return tx("Amber");
+        case "purple":
+          return tx("Purple");
+        case "rose":
+          return tx("Rose");
+        case "cyan":
+          return tx("Cyan");
+      }
+    };
+    const items: MenuItem[] = WORKBENCH_COLOR_TAGS.map((c) => ({
+      id: `color-${c}`,
+      label: colorLabel(c),
+      verbatim: true,
+      checked: currentColor === c,
+      run: () => onPick(c),
+    }));
+    if (currentColor) {
+      items.push({ kind: "separator" });
+      items.push({
+        id: "color-clear",
+        label: tx("Clear Color"),
+        verbatim: true,
+        run: () => onPick(null),
+      });
+    }
+    return items;
+  };
+
+  /** 左侧项目节点右键菜单：新建会话 / 独立窗口 / 复制路径 / 移入分组 / 颜色标记 / 移除 */
+  const openProjectContextMenu = (e: ReactMouseEvent, proj: WorkbenchProject) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const pKey = normPath(proj.path);
+    const currentGroupId = groupAssignments[pKey] ?? null;
+    const currentColor = projectColors[pKey] ?? null;
+
+    const groupSubmenu: MenuItem[] = customGroups.map((g) => ({
+      id: `move-grp-${g.id}`,
+      label: g.name,
+      verbatim: true,
+      icon: "layers",
+      checked: currentGroupId === g.id,
+      run: () => {
+        assignProject(proj.path, g.id);
+        setCollapsed((prev) => ({ ...prev, [`g:${g.id}`]: false }));
+      },
+    }));
+    if (currentGroupId) {
+      if (groupSubmenu.length > 0) groupSubmenu.push({ kind: "separator" });
+      groupSubmenu.push({
+        id: "move-ungrouped",
+        label: tx("Remove from Group"),
+        verbatim: true,
+        run: () => assignProject(proj.path, null),
+      });
+    }
+    if (groupSubmenu.length > 0) groupSubmenu.push({ kind: "separator" });
+    groupSubmenu.push({
+      id: "move-new-group",
+      label: tx("New Group and Move…"),
+      verbatim: true,
+      icon: "plus",
+      run: () => {
+        void promptInput({
+          title: tx("Create Folder Group"),
+          placeholder: tx("New group name…"),
+          okLabel: tx("Create"),
+        }).then((name) => {
+          if (!name) return;
+          const created = createGroup(name);
+          if (created) {
+            assignProject(proj.path, created.id);
+            setCollapsed((prev) => ({ ...prev, [`g:${created.id}`]: false }));
+          }
+        });
+      },
+    });
+
+    showContextMenu(e, [
+      {
+        id: "proj-new-chat",
+        label: tx("New Conversation Here"),
+        verbatim: true,
+        icon: "plus",
+        run: () => startNewSessionAt(proj.path, proj.branch, proj.path),
+      },
+      {
+        id: "proj-open-editor",
+        label: tx("Open in Editor Window"),
+        verbatim: true,
+        icon: "external-link",
+        run: () => void openInNewEditorWindow(proj.path),
+      },
+      {
+        id: "proj-copy-path",
+        label: tx("Copy Path"),
+        verbatim: true,
+        icon: "copy",
+        run: () => void copyText(proj.path),
+      },
+      { kind: "separator" },
+      {
+        id: "proj-move-group",
+        label: tx("Move to Group"),
+        verbatim: true,
+        icon: "layers",
+        submenu: groupSubmenu,
+      },
+      {
+        id: "proj-color",
+        label: tx("Set Color Tag"),
+        verbatim: true,
+        icon: "toolwindow-bookmarks",
+        submenu: buildColorSubmenu(currentColor, (c) => setProjectColor(proj.path, c)),
+      },
+      { kind: "separator" },
+      {
+        id: "proj-remove",
+        label: tx("Remove from Workbench"),
+        verbatim: true,
+        icon: "close",
+        danger: true,
+        run: () => void handleRemoveProject(proj.path),
+      },
+    ]);
+  };
+
+  /** 左侧工作树节点右键菜单 */
+  const openWorktreeContextMenu = (e: ReactMouseEvent, proj: WorkbenchProject, wt: WorkbenchWorktree) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const items: MenuItem[] = [
+      {
+        id: "wt-new-chat",
+        label: tx("New Conversation in Worktree"),
+        verbatim: true,
+        icon: "plus",
+        run: () => startNewSessionAt(wt.path, wt.branch, proj.path),
+      },
+      {
+        id: "wt-open-editor",
+        label: tx("Open in Editor Window"),
+        verbatim: true,
+        icon: "external-link",
+        run: () => void openInNewEditorWindow(wt.path),
+      },
+      {
+        id: "wt-copy-path",
+        label: tx("Copy Path"),
+        verbatim: true,
+        icon: "copy",
+        run: () => void copyText(wt.path),
+      },
+    ];
+    if (!wt.main) {
+      items.push({ kind: "separator" });
+      items.push({
+        id: "wt-remove",
+        label: tx("Remove Worktree from Sidebar"),
+        verbatim: true,
+        icon: "close",
+        danger: true,
+        run: () => removeWorktree(proj.path, wt.path),
+      });
+    }
+    showContextMenu(e, items);
+  };
+
+  /** 左侧自定义分组节点右键菜单：重命名 / 颜色标记 / 删除分组 */
+  const openGroupContextMenu = (e: ReactMouseEvent, groupId: string, groupName: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const currentColor = groupColors[groupId] ?? null;
+    showContextMenu(e, [
+      {
+        id: "grp-rename",
+        label: tx("Rename Group"),
+        verbatim: true,
+        run: () => {
+          void promptInput({
+            title: tx("Rename Group"),
+            initial: groupName,
+            placeholder: tx("New group name…"),
+          }).then((next) => {
+            if (next) renameGroup(groupId, next);
+          });
+        },
+      },
+      {
+        id: "grp-color",
+        label: tx("Set Color Tag"),
+        verbatim: true,
+        icon: "toolwindow-bookmarks",
+        submenu: buildColorSubmenu(currentColor, (c) => setGroupColor(groupId, c)),
+      },
+      { kind: "separator" },
+      {
+        id: "grp-delete",
+        label: tx("Delete Group"),
+        verbatim: true,
+        icon: "close",
+        danger: true,
+        run: () => deleteGroup(groupId),
+      },
+    ]);
   };
 
   const openAutomationsCanvas = () => {
@@ -1579,11 +1820,17 @@ export function TangWorksWorkbenchView() {
                 const projKey = `p:${proj.path}`;
                 const projClosed = !!collapsed[projKey];
                 const isJustAdded = justAddedPath === normPath(proj.path);
+                const projColor = projectColors[normPath(proj.path)] ?? null;
                 return (
                   <div key={projKey} className={indented ? styles.projectBlock : styles.topLevelProjectBlock}>
                     <div
-                      className={clsx(styles.treeRow, isJustAdded && styles.justAddedRow)}
+                      className={clsx(
+                        styles.treeRow,
+                        isJustAdded && styles.justAddedRow,
+                        projColor && styles[`colorRow_${projColor}` as keyof typeof styles],
+                      )}
                       onPointerDown={(e) => startPointerDrag(e, { kind: "project", path: proj.path }, proj.name)}
+                      onContextMenu={(e) => openProjectContextMenu(e, proj)}
                     >
                       <button
                         type="button"
@@ -1599,6 +1846,11 @@ export function TangWorksWorkbenchView() {
                           name={themedFolderIconName(proj.name, !projClosed, false, proj.path) ?? "folder"}
                           size={14}
                         />
+                        {projColor && (
+                          <span
+                            className={clsx(styles.colorDot, styles[`colorDot_${projColor}` as keyof typeof styles])}
+                          />
+                        )}
                         <span className={styles.projectName}>{proj.name}</span>
                         {worktrees.length > 1 && <span className={styles.miniCount}>{worktrees.length}</span>}
                       </button>
@@ -1643,6 +1895,7 @@ export function TangWorksWorkbenchView() {
                                 isSelectedTarget && styles.treeRowSelected,
                                 isWtJustAdded && styles.justAddedRow,
                               )}
+                              onContextMenu={(e) => openWorktreeContextMenu(e, proj, wt)}
                             >
                               <button
                                 type="button"
@@ -1849,6 +2102,7 @@ export function TangWorksWorkbenchView() {
                         const groupKey = `g:${bucket.id}`;
                         const groupClosed = !!collapsed[groupKey];
                         const isDropHere = dropTargetKey === groupKey;
+                        const grpColor = groupColors[bucket.id] ?? null;
                         return (
                           <div
                             key={groupKey}
@@ -1856,8 +2110,12 @@ export function TangWorksWorkbenchView() {
                             className={clsx(styles.groupBlock, isDropHere && styles.dropTarget)}
                           >
                             <div
-                              className={styles.treeRow}
+                              className={clsx(
+                                styles.treeRow,
+                                grpColor && styles[`colorRow_${grpColor}` as keyof typeof styles],
+                              )}
                               onPointerDown={(e) => startPointerDrag(e, { kind: "group", id: bucket.id }, bucket.name)}
+                              onContextMenu={(e) => openGroupContextMenu(e, bucket.id, bucket.name)}
                             >
                               <button
                                 type="button"
@@ -1868,6 +2126,14 @@ export function TangWorksWorkbenchView() {
                                 }}
                               >
                                 <Icon name={groupClosed ? "chevron-right" : "chevron-down"} size={12} />
+                                {grpColor && (
+                                  <span
+                                    className={clsx(
+                                      styles.colorDot,
+                                      styles[`colorDot_${grpColor}` as keyof typeof styles],
+                                    )}
+                                  />
+                                )}
                                 <Icon name="layers" size={14} />
                                 <span className={styles.treeLabel}>{bucket.name}</span>
                                 <span className={styles.miniCount}>{bucket.entries.length}</span>

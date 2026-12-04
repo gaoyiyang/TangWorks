@@ -12364,5 +12364,10 @@
   "Browser preview mode: no local backend connected. Open TangWorks desktop app or run openidea-server --web to add folders and import sessions.": "当前为纯前端浏览器预览模式（未连接本地后端）。请打开 TangWorks 桌面端或运行 openidea-server --web 以添加项目与导入会话。",
   "Search projects, groups, or worktrees…": "搜索项目、分组或工作树…",
   "No matching projects or worktrees": "无匹配的项目或工作树",
-  "Ungrouped": "未分组"
+  "Ungrouped": "未分组",
+  "Remove from Group": "移出分组",
+  "New Group and Move…": "新建分组并移入…",
+  "Set Color Tag": "设置颜色标记",
+  "Clear Color": "清除颜色",
+  "Amber": "琥珀色"
 }

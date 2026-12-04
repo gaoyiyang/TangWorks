@@ -221,6 +221,10 @@ export interface WorkbenchProjectOption {
   groupId?: string | null;
   /** 所属自定义分组名称（未归组为 null） */
   groupName?: string | null;
+  /** 项目颜色标记（blue/green/amber/purple/rose/cyan） */
+  color?: string | null;
+  /** 分组颜色标记 */
+  groupColor?: string | null;
   /** 该项目下的工作树列表（主工作树 + 关联工作树） */
   worktrees?: WorkbenchWorktreeOption[];
 }

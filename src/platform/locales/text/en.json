@@ -5477,5 +5477,12 @@
   "Browser preview mode: no local backend connected. Open TangWorks desktop app or run openidea-server --web to add folders and import sessions.": "Browser preview mode: no local backend connected. Open TangWorks desktop app or run openidea-server --web to add folders and import sessions.",
   "Search projects, groups, or worktrees…": "Search projects, groups, or worktrees…",
   "No matching projects or worktrees": "No matching projects or worktrees",
-  "Ungrouped": "Ungrouped"
+  "Ungrouped": "Ungrouped",
+  "Move to Group": "Move to Group",
+  "Remove from Group": "Remove from Group",
+  "New Group and Move…": "New Group and Move…",
+  "Set Color Tag": "Set Color Tag",
+  "Clear Color": "Clear Color",
+  "Amber": "Amber",
+  "Purple": "Purple"
 }
