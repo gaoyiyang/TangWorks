@@ -21,12 +21,14 @@ import styles from "./Welcome.module.css";
 function WelcomeFallback() {
   const opening = useProject((s) => s.opening);
   const version = usePlatform((s) => s.version);
+  const isDebug = usePlatform((s) => s.debug);
   const [busy, setBusy] = useState(false);
   return (
     <div className={styles.fallback}>
       <div className={styles.brand}>
         <span className={styles.name}>
           <T>TangWorks</T>
+          {isDebug ? "-DEBUG" : ""}
         </span>
         {version && <span className={styles.version}>{version}</span>}
       </div>
@@ -61,6 +63,7 @@ function WelcomeFallback() {
 /** 首次直接打开 TangWorks 时的启动模式选择页（支持记住选择） */
 function StartupModePicker({ onPick }: { onPick: (mode: TangWorksMode, remember: boolean) => void }) {
   const version = usePlatform((s) => s.version);
+  const isDebug = usePlatform((s) => s.debug);
   const [remember, setRemember] = useState(true);
 
   return (
@@ -70,6 +73,7 @@ function StartupModePicker({ onPick }: { onPick: (mode: TangWorksMode, remember:
         <div className={styles.modeBrandText}>
           <span className={styles.modeTitle}>
             <T>TangWorks</T>
+            {isDebug ? "-DEBUG" : ""}
           </span>
           {version && <span className={styles.version}>{version}</span>}
         </div>

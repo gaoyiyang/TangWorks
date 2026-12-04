@@ -2,7 +2,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { loadPlatformInfo, usePlatform } from "./platformInfo";
 
 const appInfo = vi.hoisted(() => vi.fn());
-vi.mock("@/platform/ipc", () => ({ isTauri: () => true, commands: { appInfo } }));
+const appBuildInfo = vi.hoisted(() => vi.fn());
+vi.mock("@/platform/ipc", () => ({ isTauri: () => true, commands: { appInfo, appBuildInfo } }));
 
 const initialPlatform = usePlatform.getState();
 afterEach(() => usePlatform.setState(initialPlatform));
@@ -40,4 +41,14 @@ it.each([
   });
   await loadPlatformInfo();
   expect(usePlatform.getState().windowButtons).toEqual(expected);
+});
+
+it.each([
+  ["debug", true],
+  ["release", false],
+] as const)("reports profile %s with debug=%j", async (profile, expected) => {
+  appInfo.mockResolvedValue({ platform: "windows", windowsBuildNumber: 22631, version: "0.0.2", wayland: false });
+  appBuildInfo.mockResolvedValue({ profile });
+  await loadPlatformInfo();
+  expect(usePlatform.getState().debug).toBe(expected);
 });

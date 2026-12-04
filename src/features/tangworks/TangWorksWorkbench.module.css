@@ -3,31 +3,85 @@
  * 严格遵循 OpenIDEA `src/styles/tokens.css` 颜色令牌与 Islands 浮岛体系，零硬编码色值。
  */
 
+/*
+ * 仅工作台顶层网格读取左右侧栏宽度变量，禁用继承以避免拖拽侧栏边沿时触发整棵子树重算。
+ */
+@property --wb-left {
+  syntax: "*";
+  inherits: false;
+}
+@property --wb-right {
+  syntax: "*";
+  inherits: false;
+}
+@property --wb-gap-left {
+  syntax: "*";
+  inherits: false;
+}
+@property --wb-gap-right {
+  syntax: "*";
+  inherits: false;
+}
+
 .workbench {
+  position: relative;
   flex: 1;
   min-height: 0;
   min-width: 0;
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr) 316px calc(var(--stripe-icon-button) + var(--island-gap));
-  gap: var(--island-gap);
+  grid-template-columns:
+    calc(var(--stripe-icon-button) + var(--stripe-outer-padding, 4px) + var(--island-gap))
+    minmax(0, var(--wb-left, 300px))
+    var(--wb-gap-left, var(--island-gap))
+    minmax(260px, 1fr)
+    var(--wb-gap-right, var(--island-gap))
+    minmax(0, var(--wb-right, 316px))
+    calc(var(--stripe-icon-button) + var(--stripe-outer-padding, 4px) + var(--island-gap));
+  grid-template-rows: minmax(0, 1fr);
   /* 保持背景透明以完整透出外层 .framed 的顶部项目渐变与 --bg-frame，与原生编辑器无缝一致 */
-  padding: 0 0 var(--island-gap) var(--island-gap);
+  padding: 0 0 var(--island-gap) 0;
   background: transparent;
   color: var(--fg);
   overflow: hidden;
 }
 
-.workbenchNoRight {
-  grid-template-columns: 300px minmax(0, 1fr) calc(var(--stripe-icon-button) + var(--island-gap));
+.island[hidden],
+.resizeGap[hidden] {
+  display: none;
 }
 
-@media (max-width: 1120px) {
-  .workbench {
-    grid-template-columns: 256px minmax(0, 1fr) calc(var(--stripe-icon-button) + var(--island-gap));
-  }
-  .workbench > aside:nth-of-type(2) {
-    display: none;
-  }
+/* 左右侧栏与中央浮岛之间的拖宽手柄（对齐 OpenIDEA 原生 GapHandle 交互体验） */
+.resizeGap {
+  position: relative;
+  cursor: col-resize;
+  outline: none;
+}
+
+.resizeGap::before {
+  content: "";
+  position: absolute;
+  inset: 0 -3px;
+  z-index: var(--z-panel, 10);
+}
+
+.resizeGap::after {
+  content: "";
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 2px;
+  background: transparent;
+  transition: background var(--dur-fast, 120ms) var(--ease, ease);
+  pointer-events: none;
+}
+
+.resizeGap:hover::after,
+.resizeGap[data-dragging]::after,
+.resizeGap:focus-visible::after {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 /* OpenIDEA 原生 Islands 无边框圆角浮岛（靠 --bg-island 与 --bg-frame 的层次过渡，避免硬边框割裂） */
@@ -652,147 +706,31 @@
   color: var(--fg-muted);
 }
 
-/* 中央浮岛跨项目多标签栏 & 面包屑 */
-.canvasTabBar {
+/* 中央浮岛顶部栏：左侧 Editor 风格标签条 + 右侧独立分隔的功能操作区 */
+.centerTopBar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  height: 36px;
-  padding: 0 var(--space-2);
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-app);
+  align-items: stretch;
+  min-height: var(--h-header);
+  border-bottom: 1px solid var(--border-editor-tabs, var(--border));
+  background: var(--bg-editor, var(--bg-app));
   flex-shrink: 0;
 }
 
-.canvasTabs {
+.centerTabZone {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  overflow-x: auto;
-  scrollbar-width: none;
+  align-items: stretch;
 }
 
-.canvasTab {
-  display: inline-flex;
+.centerRightActionZone {
+  flex: none;
+  display: flex;
   align-items: center;
   gap: var(--space-1);
-  height: 26px;
   padding: 0 var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm, 6px);
+  border-left: 1px solid var(--border-strong);
   background: var(--bg-elev);
-  color: var(--fg-secondary);
-  font-size: var(--fs-small);
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.canvasTab:hover {
-  background: var(--bg-hover);
-  color: var(--fg-strong);
-}
-
-.canvasTabGroup {
-  display: inline-flex;
-  align-items: center;
-  height: 26px;
-  max-width: 220px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm, 6px);
-  background: var(--bg-elev);
-  color: var(--fg-secondary);
-  flex-shrink: 0;
-  overflow: hidden;
-}
-
-.canvasTabGroup:hover {
-  background: var(--bg-hover);
-}
-
-.canvasTabActive {
-  border-color: var(--accent);
-  background: var(--bg-selected);
-  color: var(--fg-strong);
-}
-
-.canvasTabBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  height: 100%;
-  padding: 0 var(--space-1-5) 0 var(--space-2);
-  border: none;
-  background: transparent;
-  color: inherit;
-  font-size: var(--fs-small);
-  font-weight: 500;
-  cursor: pointer;
-  min-width: 0;
-}
-
-.canvasTabTitle {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.canvasTabClose {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 100%;
-  border: none;
-  background: transparent;
-  color: var(--fg-muted);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.canvasTabClose:hover {
-  color: var(--fg-strong);
-  background: var(--bg-hover);
-}
-
-/* 中央 Chat / CLI 切换开关 */
-.chatCliSwitch {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--radius-sm, 6px);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-elev);
-}
-
-.chatCliBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  height: 22px;
-  padding: 0 var(--space-2);
-  border: none;
-  border-radius: var(--radius-sm, 4px);
-  background: transparent;
-  color: var(--fg-secondary);
-  font-size: var(--fs-tiny);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.chatCliBtn:hover {
-  color: var(--fg-strong);
-}
-
-.chatCliBtnActive {
-  background: var(--accent);
-  color: var(--fg-button-primary, var(--fg-on-accent, var(--fg-strong)));
-  --icon-color: currentColor;
 }
 
 /* 面包屑与内联分支 / 工作树切换浮层 */
@@ -884,9 +822,8 @@
   font-weight: 600;
 }
 
-/* Codeg 风格智能体管理中心 & CLI 模式启动面板 */
-.agentsPanel,
-.cliLauncher {
+/* Codeg 风格智能体管理中心 */
+.agentsPanel {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -957,8 +894,7 @@
   border-color: var(--accent);
 }
 
-.agentCardsGrid,
-.cliGrid {
+.agentCardsGrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: var(--space-2);
@@ -1010,24 +946,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1-5);
-}
-
-.cliCard {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2-5, 10px);
-  border-radius: var(--radius-sm, 8px);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-elev);
-  color: var(--fg);
-  cursor: pointer;
-  text-align: left;
-}
-
-.cliCard:hover {
-  border-color: var(--accent);
-  background: var(--bg-selected);
 }
 
 .errorBanner {
@@ -1106,13 +1024,13 @@
   overflow: hidden;
 }
 
-/* 右浮岛检查器 & 最右侧 Codeg 垂直图标导轨 */
+/* 左右侧边栏标题头（与中央标签栏保持统一 var(--h-header) 高度） */
 .islandHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-1-5);
-  height: 36px;
+  height: var(--h-header);
   padding: 0 var(--space-2-5, 10px);
   border-bottom: 1px solid var(--border);
   background: var(--bg-app);
@@ -1216,7 +1134,8 @@
   color: var(--fg-muted);
 }
 
-/* 右侧工具条完全对齐 OpenIDEA 原生 Stripe：透明融入 --bg-frame，无硬边框与割裂接缝 */
+/* 左右两侧垂直工具导轨（对齐 OpenIDEA 原生 Stripe：透明融入 --bg-frame，无硬边框与割裂接缝） */
+.leftRail,
 .rightRail {
   display: flex;
   flex-direction: column;
@@ -1226,6 +1145,14 @@
   background: transparent;
   border: none;
   border-radius: 0;
+}
+
+.railDivider {
+  width: 16px;
+  height: 1px;
+  margin: var(--space-0-5) 0;
+  background: var(--border);
+  flex-shrink: 0;
 }
 
 .railBtn {
@@ -1786,6 +1713,129 @@
 
 .wtModeTab:hover {
   color: var(--fg);
+}
+
+/* 工作台中央文件预览宿主 & 右侧多项目文件树面板 */
+.previewHost {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.projectTreePanel {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.projectTreeToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  padding: var(--space-1-5) var(--space-2);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+  flex-shrink: 0;
+}
+
+.projectTreeRootBtn {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: 24px;
+  padding: 0 var(--space-1-5);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 5px);
+  background: transparent;
+  color: var(--fg-strong);
+  font-family: var(--font-ui);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.projectTreeRootBtn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.projectTreeRootName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.projectTreeBody {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.projectTreeLoading {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.projectTreeError {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+}
+
+.changeRowItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid transparent;
+  background: var(--bg-elev);
+  padding-right: var(--space-1);
+}
+
+.changeRowItem:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.changeRowBtn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-1-5) var(--space-2);
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+}
+
+.changeRowItem .rowHoverActions {
+  display: inline-flex;
+}
+
+.changeRowItem:hover .rowHoverActions,
+.changeRowItem:focus-within .rowHoverActions {
+  opacity: 1;
 }
 
 .wtModeTabActive {

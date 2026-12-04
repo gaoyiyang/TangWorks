@@ -252,3 +252,19 @@ describe("compact window header", () => {
     expect(document.querySelector("header[data-titlebar='compact']")!.textContent).toBe("notes.txt");
   });
 });
+
+describe("debug title suffix", () => {
+  it("appends -DEBUG to TangWorks brand name when debug build is active", () => {
+    const savedPlatform = usePlatform.getState();
+    const savedProject = useProject.getState();
+    usePlatform.setState({ debug: true, os: "windows", framelessTitleBar: false, overlayTitleBar: false });
+    useProject.setState({ project: null, openingPath: null });
+    try {
+      render(<TitleBar minimal title="TangWorks" />);
+      expect(screen.getByText(/TangWorks-DEBUG/)).toBeInTheDocument();
+    } finally {
+      usePlatform.setState(savedPlatform);
+      useProject.setState(savedProject);
+    }
+  });
+});

@@ -2,6 +2,8 @@
 
 pub fn configure(mut context: tauri::Context<tauri::Wry>) -> tauri::Context<tauri::Wry> {
     context.config_mut().identifier = identifier(env!("OPENIDEA_WORKTREE_ROOT"));
+    // Debug 构建在产品名后附加 -DEBUG，便于与正式版并行运行和任务栏区分
+    context.config_mut().product_name = Some("TangWorks-DEBUG".to_owned());
     context
 }
 

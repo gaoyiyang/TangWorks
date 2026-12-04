@@ -61,12 +61,31 @@ interface StoredWorkbenchState {
   projectColors: Record<string, WorkbenchColorTag>;
   /** key: 自定义分组 ID -> value: 颜色标记 */
   groupColors: Record<string, WorkbenchColorTag>;
+  /** 左侧工作区边栏是否展开 */
+  leftSidebarOpen: boolean;
+  /** 左侧工作区边栏宽度（px） */
+  leftSidebarWidth: number;
+  /** 右侧检查器边栏是否展开 */
+  rightInspectorOpen: boolean;
+  /** 右侧检查器边栏宽度（px） */
+  rightInspectorWidth: number;
 }
 
 const STORAGE_KEY = "tangworks.workbench.groups.v2";
 const LEGACY_KEY = "tangworks.workbench.groups.v1";
 
 export const DEFAULT_RECENT_SESSION_LIMIT = 10;
+export const DEFAULT_LEFT_SIDEBAR_WIDTH = 300;
+export const MIN_LEFT_SIDEBAR_WIDTH = 220;
+export const MAX_LEFT_SIDEBAR_WIDTH = 560;
+export const DEFAULT_RIGHT_INSPECTOR_WIDTH = 316;
+export const MIN_RIGHT_INSPECTOR_WIDTH = 240;
+export const MAX_RIGHT_INSPECTOR_WIDTH = 640;
+
+function clampSidebarWidth(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.round(Math.min(max, Math.max(min, value)));
+}
 
 export function normWorkbenchPath(path: string): string {
   return path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
@@ -89,6 +108,10 @@ function defaultState(): StoredWorkbenchState {
     autoDeleteArchivedDays: 0,
     projectColors: {},
     groupColors: {},
+    leftSidebarOpen: true,
+    leftSidebarWidth: DEFAULT_LEFT_SIDEBAR_WIDTH,
+    rightInspectorOpen: true,
+    rightInspectorWidth: DEFAULT_RIGHT_INSPECTOR_WIDTH,
   };
 }
 
@@ -135,6 +158,20 @@ function loadStored(): StoredWorkbenchState {
           : 0,
       projectColors: sanitizeColorMap(parsed.projectColors),
       groupColors: sanitizeColorMap(parsed.groupColors),
+      leftSidebarOpen: typeof parsed.leftSidebarOpen === "boolean" ? parsed.leftSidebarOpen : true,
+      leftSidebarWidth: clampSidebarWidth(
+        parsed.leftSidebarWidth,
+        DEFAULT_LEFT_SIDEBAR_WIDTH,
+        MIN_LEFT_SIDEBAR_WIDTH,
+        MAX_LEFT_SIDEBAR_WIDTH,
+      ),
+      rightInspectorOpen: typeof parsed.rightInspectorOpen === "boolean" ? parsed.rightInspectorOpen : true,
+      rightInspectorWidth: clampSidebarWidth(
+        parsed.rightInspectorWidth,
+        DEFAULT_RIGHT_INSPECTOR_WIDTH,
+        MIN_RIGHT_INSPECTOR_WIDTH,
+        MAX_RIGHT_INSPECTOR_WIDTH,
+      ),
     };
   } catch {
     return defaultState();
@@ -185,6 +222,14 @@ interface WorkbenchGroupsStore extends StoredWorkbenchState {
   setProjectColor: (projectPath: string, color: WorkbenchColorTag | null) => void;
   /** 为自定义分组设置或清除颜色标记 */
   setGroupColor: (groupId: string, color: WorkbenchColorTag | null) => void;
+  /** 设置左侧工作区边栏是否展开 */
+  setLeftSidebarOpen: (open: boolean) => void;
+  /** 设置左侧工作区边栏宽度 */
+  setLeftSidebarWidth: (width: number) => void;
+  /** 设置右侧检查器边栏是否展开 */
+  setRightInspectorOpen: (open: boolean) => void;
+  /** 设置右侧检查器边栏宽度 */
+  setRightInspectorWidth: (width: number) => void;
 }
 
 const initial = loadStored();
@@ -206,6 +251,10 @@ function extractStored(s: WorkbenchGroupsStore): StoredWorkbenchState {
     autoDeleteArchivedDays: s.autoDeleteArchivedDays,
     projectColors: s.projectColors,
     groupColors: s.groupColors,
+    leftSidebarOpen: s.leftSidebarOpen,
+    leftSidebarWidth: s.leftSidebarWidth,
+    rightInspectorOpen: s.rightInspectorOpen,
+    rightInspectorWidth: s.rightInspectorWidth,
   };
 }
 
@@ -423,5 +472,33 @@ export const useWorkbenchGroups = create<WorkbenchGroupsStore>((set) => ({
       else delete groupColors[groupId];
       return persist({ ...extractStored(s), groupColors });
     });
+  },
+
+  setLeftSidebarOpen: (leftSidebarOpen) => {
+    set((s) => persist({ ...extractStored(s), leftSidebarOpen }));
+  },
+
+  setLeftSidebarWidth: (width) => {
+    const leftSidebarWidth = clampSidebarWidth(
+      width,
+      DEFAULT_LEFT_SIDEBAR_WIDTH,
+      MIN_LEFT_SIDEBAR_WIDTH,
+      MAX_LEFT_SIDEBAR_WIDTH,
+    );
+    set((s) => persist({ ...extractStored(s), leftSidebarWidth }));
+  },
+
+  setRightInspectorOpen: (rightInspectorOpen) => {
+    set((s) => persist({ ...extractStored(s), rightInspectorOpen }));
+  },
+
+  setRightInspectorWidth: (width) => {
+    const rightInspectorWidth = clampSidebarWidth(
+      width,
+      DEFAULT_RIGHT_INSPECTOR_WIDTH,
+      MIN_RIGHT_INSPECTOR_WIDTH,
+      MAX_RIGHT_INSPECTOR_WIDTH,
+    );
+    set((s) => persist({ ...extractStored(s), rightInspectorWidth }));
   },
 }));

@@ -330,6 +330,7 @@ export class EditorController implements SlotHost {
   private pending = new Map<string, Promise<EditorSlot | null>>();
   readonly nav = new NavigationHistory();
   readonly edits = new EditHistory();
+  private admittedListeners = new Set<(input: EditorInput) => void>();
   private navSuppress = 0;
   activeSlot: EditorSlot | null = null;
   private statusScheduled = false;
@@ -1691,6 +1692,10 @@ export class EditorController implements SlotHost {
       } finally {
         this.admitting = false;
       }
+      // 通知工作台画布等外部宿主：有新标签或文件被显式打开/激活
+      if (activate) {
+        for (const fn of this.admittedListeners) fn(input);
+      }
       const replaced = preview && closedDocuments(before, s, kinds);
       if (replaced && replaced.length) await this.releaseDocuments(replaced).catch((e) => this.documentError(e));
       const canFocus = () => this.isCurrentOpening(generation) && this.activeTabOf()?.id === tabId;
@@ -2530,6 +2535,25 @@ export class EditorController implements SlotHost {
       prev = input?.key;
       fn(input);
     });
+  }
+
+  /** 订阅通过 openFile/openInput 显式打开并激活的编辑器输入 */
+  onInputAdmitted(fn: (input: EditorInput) => void): () => void {
+    this.admittedListeners.add(fn);
+    return () => this.admittedListeners.delete(fn);
+  }
+
+  /** 将指定 key 的斜体预览标签升级为常驻标签 */
+  promoteInput(key: string): void {
+    const found = findTab(useTabs.getState(), key);
+    if (found?.tab.preview) this.keepTab(found.paneId, found.tab.id);
+  }
+
+  /** 判断指定 key 对应的编辑器标签是否存在未保存变更 */
+  isInputDirty(key: string): boolean {
+    const found = findTab(useTabs.getState(), key);
+    if (!found) return false;
+    return inputDirty(found.tab.input, useContributions.getState().editorKinds) ?? false;
   }
 
   activePath(): string | null {

@@ -33,6 +33,9 @@ use tauri::{AppHandle, Emitter, Manager, Theme, WebviewWindow, WebviewWindowBuil
 
 /// Tells a window that a pending launch is waiting for it.
 pub const LAUNCH_EVENT: &str = "openidea://launch";
+
+/// 应用展示名称：Debug 模式启动时统一追加 `-DEBUG` 后缀，便于与 Release 正式版区分
+pub const APP_TITLE: &str = if cfg!(debug_assertions) { "TangWorks-DEBUG" } else { "TangWorks" };
 const MAIN: &str = "main";
 const PREFIX: &str = "project-";
 const CASCADE: f64 = 28.0;
@@ -942,7 +945,7 @@ pub fn report_cli_error(app: &AppHandle, error: IdeError) {
     tracing::warn!("external open failed: {}", error.message);
     app.dialog()
         .message(error.message)
-        .title("TangWorks")
+        .title(APP_TITLE)
         .kind(tauri_plugin_dialog::MessageDialogKind::Error)
         .show(|_| {});
 }
@@ -1062,14 +1065,18 @@ pub fn target_window(app: &AppHandle) -> Option<WebviewWindow> {
 }
 
 fn window_config(app: &AppHandle) -> IdeResult<WindowConfig> {
-    app.config()
+    let mut config = app
+        .config()
         .app
         .windows
         .iter()
         .find(|w| w.label == MAIN)
         .or_else(|| app.config().app.windows.first())
         .cloned()
-        .ok_or_else(|| IdeError::internal("no window configuration"))
+        .ok_or_else(|| IdeError::internal("no window configuration"))?;
+    // 确保主窗口与派生窗口在 Debug 模式下默认携带 -DEBUG 标题后缀
+    config.title = APP_TITLE.to_owned();
+    Ok(config)
 }
 
 /// The theme's `--bg-frame` (tokens.css), mirroring `resolveThemeId` in theme.ts.
@@ -1368,7 +1375,7 @@ pub fn open_tangworks_workbench_window(app: &AppHandle, project: Option<PathBuf>
     }
     let mut config = window_config(app)?;
     config.label = TANGWORKS_WORKBENCH_LABEL.to_owned();
-    config.title = "TangWorks".to_owned();
+    config.title = APP_TITLE.to_owned();
     config.url = tauri::WebviewUrl::App("index.html?tangworksMode=workbench".into());
     if let Some(anchor) = target_window(app)
         && let (Ok(pos), Ok(scale)) = (anchor.outer_position(), anchor.scale_factor())

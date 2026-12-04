@@ -897,6 +897,12 @@ export interface EditorService {
   activeInput?(options?: { previewOnly?: boolean }): EditorInput | null;
   /** Calls `fn` whenever the active tab changes; returns the unsubscribe. */
   onActiveInputChange?(fn: (input: EditorInput | null) => void): () => void;
+  /** Calls `fn` whenever an input is explicitly opened/activated (even if already active); returns the unsubscribe. */
+  onInputAdmitted?(fn: (input: EditorInput) => void): () => void;
+  /** Promotes any preview tab matching `key` to a regular kept tab. */
+  promoteInput?(key: string): void;
+  /** Whether the tab/document with `key` currently has unsaved modifications. */
+  isInputDirty?(key: string): boolean;
   /**
    * Closes every tab showing `path`. Tabs without a custom document close at
    * once; unsaved custom documents are asked about first. Resolves false when

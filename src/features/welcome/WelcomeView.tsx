@@ -4,6 +4,7 @@ import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { useTx, tx } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { useRemoteProgress } from "@/platform/remote";
 import { stageLabel, useConnectDialog } from "@/features/remote-dev/model";
@@ -153,6 +154,7 @@ export function WelcomeView() {
   const connectDialog = useConnectDialog((s) => s.open || s.inWindow);
   const listOpening = useRecent((s) => s.opening);
   const opening = useProject((s) => s.opening);
+  const isDebug = usePlatform((s) => s.debug);
   const Plugins = useSettingsPages((s) => s.pages.get(PLUGINS_PAGE)?.component);
   const rememberedStartupMode = useTangWorksMode((s) => s.rememberedStartupMode);
   const [page, setPage] = useState<WelcomePage>("projects");
@@ -174,6 +176,7 @@ export function WelcomeView() {
           <span className={styles.brandText}>
             <span className={styles.appName}>
               <T>TangWorks</T>
+              {isDebug ? "-DEBUG" : ""}
             </span>
             {version && <span className={styles.version}>{version}</span>}
           </span>

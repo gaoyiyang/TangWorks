@@ -598,3 +598,25 @@
 .codeCrumbsBottom {
   border-top: 1px solid var(--border-editor-tabs, var(--border));
 }
+
+/* 工作台模式复用的 Editor 风格标签条（由外层 .centerTopBar 统一绘制底边线与右侧工具分隔区） */
+.workbenchTabs {
+  flex: 1;
+  min-width: 0;
+  border-bottom: none;
+}
+.workbenchTabs > :has(> .workbenchTabTrailing) {
+  flex: 1 0 auto;
+  justify-content: flex-start;
+}
+.workbenchTabTrailing {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  padding-inline: var(--space-1);
+}
+.workbenchTabPlus {
+  flex: none;
+}

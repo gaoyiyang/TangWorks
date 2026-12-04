@@ -77,7 +77,8 @@ function ProjectButton() {
     list.push({ kind: "separator" }, { kind: "action", action: "file.closeProject" });
     return list;
   }, [actions]);
-  const label = name ?? "TangWorks";
+  const isDebug = usePlatform((s) => s.debug);
+  const label = name ?? (isDebug ? "TangWorks-DEBUG" : "TangWorks");
   return (
     <>
       <BarButton
@@ -333,6 +334,7 @@ export function TitleBar({
 }) {
   const overlay = usePlatform((s) => s.overlayTitleBar);
   const frameless = usePlatform((s) => s.framelessTitleBar);
+  const isDebug = usePlatform((s) => s.debug);
   const showMainMenu = frameless || isWebMode();
   const windowButtons = usePlatform((s) => s.windowButtons);
   const { map, shown, menu } = useToolbar();
@@ -388,7 +390,14 @@ export function TitleBar({
       {showMainMenu && !minimal && !separateMenu && <MainMenu onExpandedChange={setMenuExpanded} />}
       {title && (
         <span className={styles.windowTitle} {...windowDragRegion}>
-          {typeof title === "string" ? <T>{title}</T> : title}
+          {typeof title === "string" ? (
+            <>
+              <T>{title}</T>
+              {title === "TangWorks" && isDebug ? "-DEBUG" : ""}
+            </>
+          ) : (
+            title
+          )}
         </span>
       )}
       {isWorkbenchBar && !menuExpanded && (
@@ -396,6 +405,7 @@ export function TitleBar({
           <img className={styles.workbenchLogo} src={tangworksMark} alt="" aria-hidden="true" draggable={false} />
           <span className={styles.workbenchName}>
             <T>TangWorks</T>
+            {isDebug ? "-DEBUG" : ""}
           </span>
         </div>
       )}

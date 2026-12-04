@@ -2,8 +2,12 @@
 // Keep this independent of the module graph: a dependency can fail before main.tsx runs.
 (() => {
   const zh = navigator.language.toLowerCase().startsWith("zh");
-  const brandName = zh ? "锐唐阁" : "TangWorks";
-  if (zh) {
+  // 本地 dev server（localhost/127.0.0.1）运行在 Debug 模式，首帧即追加 -DEBUG 后缀
+  const isDebugBoot =
+    window.location.protocol === "http:" &&
+    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const brandName = `${zh ? "锐唐阁" : "TangWorks"}${isDebugBoot ? "-DEBUG" : ""}`;
+  if (zh || isDebugBoot) {
     document.title = brandName;
     const syncWordmark = () => {
       const el = document.getElementById("splash-wordmark");

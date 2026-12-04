@@ -3033,6 +3033,8 @@ export const commands = {
 	workbenchGitCheckout: (path: string, branch: string, create: boolean, base: string | null) => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_git_checkout", { path, branch, create, base })),
 	/**  在工作台任意 Git 仓库上基于指定 `base` 分支新建工作树（可选创建新分支），并返回刷新后的工作台快照 */
 	workbenchGitCreateWorktree: (repoPath: string, targetDir: string, base: string, newBranch: string | null) => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_git_create_worktree", { repoPath, targetDir, base, newBranch })),
+	/**  查询工作台任意纳管目录的 Git 未提交变更列表（用于工作台右侧会话详情与项目树文件着色，不限于主窗口项目） */
+	workbenchGitStatus: (path: string) => typedError<FileStatus[], IdeError>(__TAURI_INVOKE("workbench_git_status", { path })),
 	/**  批量导入所选会话（对齐 Codeg `import_selected_sessions`：若目标目录尚未加入工作台则自动添加，同时同步写入本地 SQLite） */
 	workbenchImportSelectedSessions: (selections: ImportSessionSelection[]) => typedError<ImportSelectedResult, IdeError>(__TAURI_INVOKE("workbench_import_selected_sessions", { selections })),
 	/**  从任意工作台项目或 Git Worktree 导入一条磁盘上的外部 CLI 会话，并在当前工作台窗口直接打开继续对话 */

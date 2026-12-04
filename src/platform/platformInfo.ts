@@ -6,6 +6,8 @@ interface PlatformInfo {
   /** `macos` | `windows` | `linux` | `web`. */
   os: string;
   version: string | null;
+  /** 是否为 Debug 构建启动（用于展示 -DEBUG 后缀，便于与正式版区分） */
+  debug: boolean;
   windowsBuildNumber: number | null;
   /** Native traffic lights overlay the title bar (Tauri, macOS, Overlay style). */
   overlayTitleBar: boolean;
@@ -35,6 +37,7 @@ export const usePlatform = create<PlatformInfo>(() => {
   return {
     os,
     version: null,
+    debug: false,
     windowsBuildNumber: null,
     overlayTitleBar: desktop && os === "macos",
     framelessTitleBar: desktop && (os === "windows" || os === "linux"),
@@ -46,11 +49,16 @@ export const usePlatform = create<PlatformInfo>(() => {
 export async function loadPlatformInfo() {
   if (!isTauri()) return;
   try {
-    const info = await commands.appInfo();
+    // 并行查询平台信息与构建配置，避免测试环境下未 mock appBuildInfo 时抛错
+    const [info, build] = await Promise.all([
+      commands.appInfo(),
+      Promise.resolve(commands.appBuildInfo?.()).catch(() => null),
+    ]);
     const web = isWebMode();
     usePlatform.setState({
       os: info.platform,
       version: info.version,
+      debug: build?.profile === "debug",
       windowsBuildNumber: info.windowsBuildNumber,
       overlayTitleBar: !web && info.platform === "macos",
       framelessTitleBar: !web && (info.platform === "windows" || info.platform === "linux"),

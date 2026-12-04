@@ -612,6 +612,19 @@ pub async fn workbench_git_branches(host: &Host, path: PathBuf) -> IdeResult<Wor
     .await
 }
 
+/// 查询工作台任意纳管目录的 Git 未提交变更列表（用于工作台右侧会话详情与项目树文件着色，不限于主窗口项目）
+#[command(trust = always)]
+pub async fn workbench_git_status(host: &Host, path: PathBuf) -> IdeResult<Vec<ide_vcs::FileStatus>> {
+    host.blocking(move || {
+        // 优先向上发现目录所属 Git 仓库；非 Git 目录返回空列表
+        let Some(repo) = ide_vcs::Repo::discover(&path)? else {
+            return Ok(Vec::new());
+        };
+        repo.status()
+    })
+    .await
+}
+
 /// 在工作台任意目录切换已有分支，或基于指定 `base` 分支新建并切换分支
 #[command(trust = trusted)]
 pub async fn workbench_git_checkout(
@@ -677,6 +690,7 @@ ide_command::domain!(
     workbench_import_session,
     workbench_import_selected_sessions,
     workbench_git_branches,
+    workbench_git_status,
     workbench_git_checkout,
     workbench_git_create_worktree,
 );

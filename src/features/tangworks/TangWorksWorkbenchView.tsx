@@ -2,25 +2,26 @@
  * 锐唐阁 (TangWorks) Codeg 风格多项目、多 Worktree 协同工作台。
  *
  * 完整融合 Codeg 工作流与 OpenIDEA 原生内核：
- *  - 左侧多项目树（支持文件夹自定义分组与拖拽归组/排序、按需引入工作树、移除项目/工作树、`文件夹 / 聊天 / 最近` 三大折叠分区）
- *  - 中央跨项目多标签画布：支持 **Chat 模式**（ACP 结构化流式对话）与 **CLI 模式**（原生 ConPTY 交互式终端 CLI）一键切换，
- *    以及会话内「切换分支 / 引入已有工作树 / 新建工作树」浮层
- *  - Codeg 风格智能体中心（替代原 IDEA ACP 注册表），支持 Chat/CLI 双模式与环境变量/自定义 Agent 管理
- *  - 右侧会话详情 + 垂直图标导轨（详情与变更 / 一键启停内置 IDE MCP 59 项工具 / 原生终端）
+ *  - 左侧多项目导航与会话工作区（支持可折叠收起/展开、拖拽调宽、自定义分组与拖拽归组/排序、按需引入工作树、`文件夹 / 聊天 / 最近` 三大折叠分区）
+ *  - 中央跨项目 Editor 风格多标签画布（Chat 流式对话与工作台内联文件预览，标签条与右侧功能操作区清晰分隔）
+ *  - Codeg 风格智能体中心（替代原 IDEA ACP 注册表），支持环境变量与自定义 Agent 管理
+ *  - 右侧可调宽、可收起检查器 + 垂直图标导轨（项目树 / 详情与变更 / 一键启停内置 IDE MCP / 原生终端）
  */
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
 } from "react";
 import clsx from "clsx";
 import { choosePath } from "@/platform/choosePath";
 import type {
-  AgentProvider_Serialize,
   AgentTask,
   Branch,
   ExternalSession,
@@ -35,8 +36,20 @@ import type {
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
-import { basename, dirname, openProject, useProject } from "@/platform/project";
-import { Button, Icon, IconButton, Spinner, T, copyText, showContextMenu, type MenuItem } from "@/ui";
+import { basename, dirname, openProject, relativePath, useProject } from "@/platform/project";
+import { WorkbenchEditorTabView, WorkbenchTabLayoutActions, WorkbenchTabStrip } from "@/editor/core/view/EditorArea";
+import {
+  Button,
+  Icon,
+  IconButton,
+  Spinner,
+  T,
+  copyText,
+  lockDragCursor,
+  showContextMenu,
+  type MenuItem,
+  type TabItem,
+} from "@/ui";
 import { fileIconName, isIconName, themedFolderIconName, useFileIconRevision } from "@/ui/icons";
 import {
   EditorShownProvider,
@@ -56,9 +69,21 @@ import {
   useTangWorksMode,
 } from "@/workbench/tangworksMode";
 import { useAgents } from "@/features/agents/store";
-import { CodegAgentsPanel, getCachedAgentProviders, loadCachedAgentProviders } from "./CodegAgentsPanel";
+import { CodegAgentsPanel } from "./CodegAgentsPanel";
 import { CodegImportSessionsPanel } from "./CodegImportSessionsPanel";
-import { WORKBENCH_COLOR_TAGS, normWorkbenchPath, useWorkbenchGroups, type WorkbenchColorTag } from "./workbenchGroups";
+import { WorkbenchProjectTreePanel } from "./WorkbenchProjectTreePanel";
+import {
+  DEFAULT_LEFT_SIDEBAR_WIDTH,
+  DEFAULT_RIGHT_INSPECTOR_WIDTH,
+  MAX_LEFT_SIDEBAR_WIDTH,
+  MAX_RIGHT_INSPECTOR_WIDTH,
+  MIN_LEFT_SIDEBAR_WIDTH,
+  MIN_RIGHT_INSPECTOR_WIDTH,
+  WORKBENCH_COLOR_TAGS,
+  normWorkbenchPath,
+  useWorkbenchGroups,
+  type WorkbenchColorTag,
+} from "./workbenchGroups";
 import styles from "./TangWorksWorkbench.module.css";
 
 const AGENT_HOME_KIND = "agent-home";
@@ -67,9 +92,15 @@ const AGENT_SESSION_KIND = "agent-session";
 const AGENT_CHANGES_KIND = "agent-changes";
 const AGENT_AUTOMATIONS_KIND = "agent-automations";
 const AGENT_AUTOMATIONS_KEY = "agent:automations";
-const CLI_KIND = "cli";
 const CODEG_AGENTS_KEY = "tangworks:agents";
 const IMPORT_SESSIONS_KEY = "tangworks:import";
+
+const WORKBENCH_CANVAS_KINDS: ReadonlySet<string> = new Set([
+  AGENT_HOME_KIND,
+  AGENT_SESSION_KIND,
+  AGENT_CHANGES_KIND,
+  AGENT_AUTOMATIONS_KIND,
+]);
 
 const IMPORT_SESSIONS_INPUT: EditorInput = {
   kind: "tangworks-import",
@@ -95,7 +126,6 @@ const AGENTS_HUB_INPUT: EditorInput = {
   data: {},
 };
 
-let cliSeq = 0;
 // 模块级工作台快照缓存：切换模式/重开工作台视图时 0ms 立即渲染，后台按需静默刷新
 let cachedWorkbenchSnapshot: WorkbenchSnapshot | null = null;
 let lastWorkbenchRefreshAt = 0;
@@ -126,26 +156,8 @@ function classifyTimeBucket(updatedMs: number, busy: boolean, nowMs: number): Ti
   return "older";
 }
 
-function makeCliInput(name: string, command: string, cwd?: string): EditorInput {
-  return {
-    kind: CLI_KIND,
-    key: `cli:tw${++cliSeq}-${Date.now().toString(36)}`,
-    data: {
-      name,
-      command,
-      ...(cwd ? { cwd } : {}),
-    },
-  };
-}
-
 function isWorkbenchCanvasKind(kind: string | undefined): boolean {
-  return (
-    kind === AGENT_HOME_KIND ||
-    kind === AGENT_SESSION_KIND ||
-    kind === AGENT_CHANGES_KIND ||
-    kind === AGENT_AUTOMATIONS_KIND ||
-    kind === CLI_KIND
-  );
+  return !!kind && WORKBENCH_CANVAS_KINDS.has(kind);
 }
 
 function normPath(p: string | null | undefined): string {
@@ -207,8 +219,136 @@ function buildHttpConfig(status: McpServerStatus | null): string | null {
   );
 }
 
-type InspectorTab = "details" | "mcp" | "terminal";
+type InspectorTab = "project" | "details" | "mcp" | "terminal";
 type DragPayload = { kind: "project"; path: string } | { kind: "group"; id: string };
+
+function isPathInsideOrEqual(target: string | null | undefined, root: string | null | undefined): boolean {
+  const t = normPath(target);
+  const r = normPath(root);
+  if (!t || !r) return false;
+  return t === r || t.startsWith(`${r}/`);
+}
+
+const CENTER_MIN_WIDTH = 280;
+const RESIZE_KEY_STEP = 12;
+
+/**
+ * 左右侧栏与中央浮岛之间的拖拽宽度调节手柄（与 OpenIDEA 原生工具窗交互一致）：
+ * 拖拽过程中仅写入外层网格 CSS 变量，松手后再持久化宽度；拖至最小宽度一半以内自动收起。
+ */
+function WorkbenchResizeHandle({
+  side,
+  open,
+  width,
+  minWidth,
+  maxWidth,
+  defaultWidth,
+  gridRef,
+  centerRef,
+  onCommitWidth,
+  onCollapse,
+}: {
+  side: "left" | "right";
+  open: boolean;
+  width: number;
+  minWidth: number;
+  maxWidth: number;
+  defaultWidth: number;
+  gridRef: RefObject<HTMLDivElement | null>;
+  centerRef: RefObject<HTMLElement | null>;
+  onCommitWidth: (width: number) => void;
+  onCollapse: () => void;
+}) {
+  const tx = useTx();
+  const cssVar = side === "left" ? "--wb-left" : "--wb-right";
+  const gapVar = side === "left" ? "--wb-gap-left" : "--wb-gap-right";
+  const sign = side === "left" ? 1 : -1;
+
+  const resolveBounds = () => {
+    const grid = gridRef.current;
+    const center = centerRef.current;
+    const spare = center ? Math.max(0, center.offsetWidth - CENTER_MIN_WIDTH) : maxWidth - width;
+    const dynamicMax = Math.min(maxWidth, Math.max(minWidth, width + spare));
+    return { grid, max: dynamicMax };
+  };
+
+  const clamp = (raw: number, max: number) => Math.round(Math.min(max, Math.max(minWidth, raw)));
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const { grid, max } = resolveBounds();
+    if (e.button !== 0 || !grid || !open) return;
+    e.preventDefault();
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    el.setAttribute("data-dragging", "true");
+    const originX = e.clientX;
+    const startWidth = width;
+    const releaseCursor = lockDragCursor("col-resize");
+    let next = startWidth;
+
+    const onMove = (ev: PointerEvent) => {
+      if (!(ev.buttons & 1)) {
+        onEnd();
+        return;
+      }
+      const raw = startWidth + sign * (ev.clientX - originX);
+      if (raw < minWidth / 2) {
+        next = 0;
+        grid.style.setProperty(cssVar, "0px");
+        grid.style.setProperty(gapVar, "0px");
+      } else {
+        next = clamp(raw, max);
+        grid.style.setProperty(cssVar, `${next}px`);
+        grid.style.setProperty(gapVar, "var(--island-gap)");
+      }
+    };
+
+    const onEnd = () => {
+      el.removeEventListener("pointermove", onMove);
+      el.removeEventListener("pointerup", onEnd);
+      el.removeEventListener("pointercancel", onEnd);
+      el.removeAttribute("data-dragging");
+      releaseCursor();
+      if (next === 0) {
+        onCollapse();
+      } else {
+        grid.style.setProperty(cssVar, `${next}px`);
+        grid.style.setProperty(gapVar, "var(--island-gap)");
+        if (next !== startWidth) onCommitWidth(next);
+      }
+    };
+
+    el.addEventListener("pointermove", onMove);
+    el.addEventListener("pointerup", onEnd);
+    el.addEventListener("pointercancel", onEnd);
+  };
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const dir = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+    if (!dir) return;
+    e.preventDefault();
+    const { max } = resolveBounds();
+    onCommitWidth(clamp(width + sign * dir * RESIZE_KEY_STEP, max));
+  };
+
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={side === "left" ? tx("Resize left sidebar") : tx("Resize right inspector")}
+      aria-valuemin={minWidth}
+      aria-valuemax={maxWidth}
+      aria-valuenow={width}
+      tabIndex={open ? 0 : -1}
+      hidden={!open}
+      className={styles.resizeGap}
+      data-wb-resizer={side}
+      onPointerDown={onPointerDown}
+      onDoubleClick={() => open && onCommitWidth(defaultWidth)}
+      onKeyDown={onKeyDown}
+    />
+  );
+}
 
 export function TangWorksWorkbenchView() {
   const tx = useTx();
@@ -229,7 +369,9 @@ export function TangWorksWorkbenchView() {
   const toolWindows = useContributions((s) => s.toolWindows);
 
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("details");
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  // 工作台右侧「项目树」独立根路径状态（默认自动跟随当前激活工作区，也支持手动锁定到任意纳管项目/工作树）
+  const [treeFollowActive, setTreeFollowActive] = useState(true);
+  const [treeManualRoot, setTreeManualRoot] = useState<string | null>(null);
 
   // 多项目工作台全量快照（优先使用模块缓存实现 0ms 瞬开）
   const [snapshot, setSnapshot] = useState<WorkbenchSnapshot | null>(() => cachedWorkbenchSnapshot);
@@ -287,6 +429,25 @@ export function TangWorksWorkbenchView() {
   const setAutoDeleteArchivedDays = useWorkbenchGroups((s) => s.setAutoDeleteArchivedDays);
   const setProjectColor = useWorkbenchGroups((s) => s.setProjectColor);
   const setGroupColor = useWorkbenchGroups((s) => s.setGroupColor);
+  const leftSidebarOpen = useWorkbenchGroups((s) => s.leftSidebarOpen);
+  const leftSidebarWidth = useWorkbenchGroups((s) => s.leftSidebarWidth);
+  const rightInspectorOpen = useWorkbenchGroups((s) => s.rightInspectorOpen);
+  const rightInspectorWidth = useWorkbenchGroups((s) => s.rightInspectorWidth);
+  const setLeftSidebarOpen = useWorkbenchGroups((s) => s.setLeftSidebarOpen);
+  const setLeftSidebarWidth = useWorkbenchGroups((s) => s.setLeftSidebarWidth);
+  const setRightInspectorOpen = useWorkbenchGroups((s) => s.setRightInspectorOpen);
+  const setRightInspectorWidth = useWorkbenchGroups((s) => s.setRightInspectorWidth);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const centerRef = useRef<HTMLElement>(null);
+
+  useLayoutEffect(() => {
+    const grid = gridRef.current;
+    if (!grid) return;
+    grid.style.setProperty("--wb-left", leftSidebarOpen ? `${leftSidebarWidth}px` : "0px");
+    grid.style.setProperty("--wb-gap-left", leftSidebarOpen ? "var(--island-gap)" : "0px");
+    grid.style.setProperty("--wb-right", rightInspectorOpen ? `${rightInspectorWidth}px` : "0px");
+    grid.style.setProperty("--wb-gap-right", rightInspectorOpen ? "var(--island-gap)" : "0px");
+  }, [leftSidebarOpen, leftSidebarWidth, rightInspectorOpen, rightInspectorWidth]);
 
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
@@ -308,13 +469,11 @@ export function TangWorksWorkbenchView() {
   const [wtError, setWtError] = useState<string | null>(null);
   const newWtInputRef = useRef<HTMLInputElement>(null);
 
-  // CLI 模式快捷启动条状态（优先复用共享缓存，切换 CLI 模式零延迟）
-  const [cliProviders, setCliProviders] = useState<AgentProvider_Serialize[]>(() =>
-    (getCachedAgentProviders() ?? []).filter((p) => p.installed),
-  );
-  const [cliPickerOpen, setCliPickerOpen] = useState(false);
-
-  // 中央跨项目多标签画布（包含 Chat 会话与 CLI 终端会话）
+  // 中央跨项目多标签画布（包含 Chat 会话与工作台内打开的文件/预览标签）
+  const workbenchFileKeysRef = useRef<Set<string>>(new Set());
+  const [workbenchFileKeys, setWorkbenchFileKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const previewKeyRef = useRef<string | null>(null);
+  const [previewKeyState, setPreviewKeyState] = useState<string | null>(null);
   const [agentTabs, setAgentTabs] = useState<OpenEditorTab[]>(() => {
     const all = maybeEditorService()?.openTabs?.() ?? [];
     return all.filter((t) => isWorkbenchCanvasKind(t.input.kind) && t.input.key !== AGENT_HOME_KEY);
@@ -422,12 +581,9 @@ export function TangWorksWorkbenchView() {
     }
   }, []);
 
-  /** 渐进式拉取右侧检查器与本机 CLI 列表 */
+  /** 渐进式拉取右侧检查器（MCP 服务与工具）；Git 变更按当前工作区路径单独刷新 */
   const refreshInspector = useCallback(async () => {
     await Promise.allSettled([
-      call(commands.vcsStatus())
-        .then((chg) => setChanges(chg))
-        .catch(() => setChanges([])),
       call(commands.mcpServerStatus())
         .then((st) => setMcpStatus(st))
         .catch(() => setMcpStatus(null)),
@@ -437,26 +593,68 @@ export function TangWorksWorkbenchView() {
       call(commands.agentMcpList())
         .then((list) => setMcpServers(list))
         .catch(() => setMcpServers([])),
-      loadCachedAgentProviders(false)
-        .then((list) => setCliProviders(list.filter((p) => p.installed)))
-        .catch(() => {}),
     ]);
+  }, []);
+
+  /** 按当前工作区路径拉取未提交变更（跨项目与多 Worktree 独立感知，兼容旧版二进制降级） */
+  const fetchWorkspaceChanges = useCallback(async (workspacePath: string): Promise<FileStatus[]> => {
+    if (!isTauri()) return [];
+    if (workspacePath && !isStandaloneChatPath(workspacePath, useTangWorksMode.getState().standaloneChatRoot)) {
+      try {
+        return await call(commands.workbenchGitStatus(workspacePath));
+      } catch {
+        // 旧版二进制无 workbench_git_status 时回退到主项目 vcsStatus
+      }
+    }
+    try {
+      return await call(commands.vcsStatus());
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const addWorkbenchFileKey = useCallback((key: string) => {
+    if (workbenchFileKeysRef.current.has(key)) return;
+    const next = new Set(workbenchFileKeysRef.current);
+    next.add(key);
+    workbenchFileKeysRef.current = next;
+    setWorkbenchFileKeys(next);
+  }, []);
+
+  const removeWorkbenchFileKeys = useCallback((keys: string[]) => {
+    let changed = false;
+    const next = new Set(workbenchFileKeysRef.current);
+    for (const k of keys) {
+      if (next.delete(k)) changed = true;
+    }
+    if (changed) {
+      workbenchFileKeysRef.current = next;
+      setWorkbenchFileKeys(next);
+    }
   }, []);
 
   const syncTabsFromEditor = useCallback(() => {
     const svc = maybeEditorService();
     if (!svc) return;
     const all = svc.openTabs?.() ?? [];
-    const filtered = all.filter((t) => isWorkbenchCanvasKind(t.input.kind) && t.input.key !== AGENT_HOME_KEY);
+    // 仅展示工作台自身的 Agent 会话标签以及本工作台会话中主动打开的文件/预览标签（过滤编辑器模式历史残留标签与 CLI）
+    const filtered = all.filter((t) =>
+      isWorkbenchCanvasKind(t.input.kind)
+        ? t.input.key !== AGENT_HOME_KEY
+        : workbenchFileKeysRef.current.has(t.input.key),
+    );
     setAgentTabs(filtered);
 
     const active = svc.activeInput?.() ?? null;
-    if (active && isWorkbenchCanvasKind(active.kind)) {
+    if (active && (isWorkbenchCanvasKind(active.kind) || workbenchFileKeysRef.current.has(active.key))) {
       setActiveCanvas(active);
       lastSeenActiveKeyRef.current = active.key;
     } else if (!filtered.some((t) => t.input.key === lastSeenActiveKeyRef.current)) {
       setActiveCanvas((prev) =>
-        prev.key === AGENT_HOME_KEY || prev.key === AGENT_AUTOMATIONS_KEY || prev.key === CODEG_AGENTS_KEY
+        prev.key === AGENT_HOME_KEY ||
+        prev.key === AGENT_AUTOMATIONS_KEY ||
+        prev.key === CODEG_AGENTS_KEY ||
+        prev.key === IMPORT_SESSIONS_KEY
           ? prev
           : filtered.some((t) => t.input.key === prev.key)
             ? prev
@@ -474,28 +672,33 @@ export function TangWorksWorkbenchView() {
       // 切标签仅同步本地标签栏状态，绝不触发全量多项目磁盘重扫
       syncTabsFromEditor();
     });
+    // 任意功能模块（Chat 文件链接、ReferenceChip、项目树等）在工作台模式下打开文件时，直接接管并在中央画布内预览
+    const offAdmitted = svc.onInputAdmitted?.((input) => {
+      if (input.kind === AGENT_HOME_KIND || input.kind === "cli") return;
+      if (!isWorkbenchCanvasKind(input.kind)) {
+        addWorkbenchFileKey(input.key);
+      }
+      setActiveCanvas(input);
+      lastSeenActiveKeyRef.current = input.key;
+      syncTabsFromEditor();
+    });
     const offActive = svc.onActiveInputChange?.((next) => {
       if (!next) {
         syncTabsFromEditor();
         return;
       }
-      const prevKey = lastSeenActiveKeyRef.current;
       lastSeenActiveKeyRef.current = next.key;
-      if (isWorkbenchCanvasKind(next.kind)) {
+      if (isWorkbenchCanvasKind(next.kind) || workbenchFileKeysRef.current.has(next.key)) {
         setActiveCanvas(next);
-        setCliPickerOpen(false);
         syncTabsFromEditor();
-      } else if (prevKey !== next.key && useTangWorksMode.getState().mode === "workbench") {
-        // 工作台窗口内打开普通文件时，始终新弹出独立编辑器窗口，绝不覆盖工作台本身
-        const filePath = (next.data as { path?: string } | undefined)?.path;
-        if (filePath) void openEditorWindow(useProject.getState().project?.root ?? null, [filePath]);
       }
     });
     return () => {
       offTabs?.();
+      offAdmitted?.();
       offActive?.();
     };
-  }, [refreshWorkbench, syncTabsFromEditor]);
+  }, [addWorkbenchFileKey, syncTabsFromEditor]);
 
   useEffect(() => {
     claimWorkbenchWindow();
@@ -508,13 +711,6 @@ export function TangWorksWorkbenchView() {
       if (!alive) return;
       void refreshWorkbench({ silent: cachedWorkbenchSnapshot !== null });
       void refreshInspector();
-    });
-    // Git 变更仅刷新右侧未提交文件列表，不再重扫整个多项目会话树
-    const offVcs = onIdeEvent("vcsChanged", () => {
-      if (!alive) return;
-      void call(commands.vcsStatus())
-        .then((chg) => setChanges(chg))
-        .catch(() => {});
     });
     const offSettings = onIdeEvent("settingsChanged", (e) => {
       if (!e.key || e.key.startsWith("mcpServer") || e.key.startsWith("agents")) void refreshInspector();
@@ -529,7 +725,6 @@ export function TangWorksWorkbenchView() {
     window.addEventListener("focus", onFocus);
     return () => {
       alive = false;
-      offVcs();
       offSettings();
       window.removeEventListener("focus", onFocus);
     };
@@ -835,11 +1030,48 @@ export function TangWorksWorkbenchView() {
     return allTasks.find((t) => t.id === activeTaskId) ?? null;
   }, [activeTaskId, allTasks]);
 
-  const activeCliCwd =
-    activeCanvas.kind === CLI_KIND ? ((activeCanvas.data as { cwd?: string } | undefined)?.cwd ?? null) : null;
+  const isFilePreviewCanvas =
+    !isWorkbenchCanvasKind(activeCanvas.kind) &&
+    activeCanvas.key !== CODEG_AGENTS_KEY &&
+    activeCanvas.key !== IMPORT_SESSIONS_KEY;
+
+  // 当正在中央画布预览文件时，根据文件路径最长前缀反查它所属的项目或 Worktree 根目录
+  const activeFileWorkspacePath = useMemo(() => {
+    const filePath = isFilePreviewCanvas ? activeCanvas.path : undefined;
+    if (!filePath) return null;
+    let best: string | null = null;
+    for (const p of visibleProjects) {
+      for (const wt of p.worktrees) {
+        if (isPathInsideOrEqual(filePath, wt.path) && (!best || wt.path.length > best.length)) {
+          best = wt.path;
+        }
+      }
+      if (isPathInsideOrEqual(filePath, p.path) && (!best || p.path.length > best.length)) {
+        best = p.path;
+      }
+    }
+    return best;
+  }, [activeCanvas.path, isFilePreviewCanvas, visibleProjects]);
 
   const activeWorkspacePath =
-    activeTask?.cwd || activeTask?.projectRoot || activeCliCwd || targetProjectRoot || project?.root || "";
+    activeTask?.cwd || activeTask?.projectRoot || activeFileWorkspacePath || targetProjectRoot || project?.root || "";
+
+  useEffect(() => {
+    let alive = true;
+    const syncChanges = () => {
+      void fetchWorkspaceChanges(activeWorkspacePath).then((list) => {
+        if (alive) setChanges(list);
+      });
+    };
+    syncChanges();
+    const offVcs = onIdeEvent("vcsChanged", syncChanges);
+    window.addEventListener("focus", syncChanges);
+    return () => {
+      alive = false;
+      offVcs();
+      window.removeEventListener("focus", syncChanges);
+    };
+  }, [activeWorkspacePath, fetchWorkspaceChanges]);
 
   /** 当前会话/新建画布是否处于无项目「自由聊天」模式 */
   const isStandaloneChat =
@@ -921,8 +1153,6 @@ export function TangWorksWorkbenchView() {
     };
   }, [activeOwnerProject, activeWorkspacePath, activeWorkspaceBranch, project?.root, wtMenuOpen]);
 
-  const isCliMode = activeCanvas.kind === CLI_KIND || cliPickerOpen;
-
   const toggleCollapse = (key: string) => {
     setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
   };
@@ -933,50 +1163,8 @@ export function TangWorksWorkbenchView() {
       pinWorktree(ownerProjectPath, rootPath);
     }
     setTargetWorkspace(rootPath, branch);
-    setCliPickerOpen(false);
     setActiveCanvas(HOME_INPUT);
     lastSeenActiveKeyRef.current = AGENT_HOME_KEY;
-  };
-
-  /** 启动一个交互式 PTY CLI 会话并直接内嵌到中央多标签画布 */
-  const launchCliSession = (name: string, command: string, cwdPath?: string) => {
-    const dir = cwdPath || activeWorkspacePath || project?.root || undefined;
-    const input = makeCliInput(name, command, dir);
-    setCliPickerOpen(false);
-    setActiveCanvas(input);
-    lastSeenActiveKeyRef.current = input.key;
-    void maybeEditorService()?.openInput(input, { focus: true });
-  };
-
-  /** 中央顶栏一键切换 Chat 模式 ⇄ CLI 模式 */
-  const switchCenterMode = (mode: "chat" | "cli") => {
-    if (mode === "chat") {
-      setCliPickerOpen(false);
-      if (
-        activeCanvas.kind === CLI_KIND ||
-        activeCanvas.key === CODEG_AGENTS_KEY ||
-        activeCanvas.key === AGENT_AUTOMATIONS_KEY
-      ) {
-        const lastChat = agentTabs.find((t) => t.input.kind === AGENT_SESSION_KIND)?.input ?? HOME_INPUT;
-        setActiveCanvas(lastChat);
-        lastSeenActiveKeyRef.current = lastChat.key;
-      }
-      return;
-    }
-    // 切换到 CLI 模式：若已有打开的 CLI 标签则直接切过去，否则展示 CLI 启动选择器（先退出智能体/自动化视图）
-    const existingCli = agentTabs.find((t) => t.input.kind === CLI_KIND);
-    if (existingCli) {
-      setCliPickerOpen(false);
-      setActiveCanvas(existingCli.input);
-      lastSeenActiveKeyRef.current = existingCli.input.key;
-      void maybeEditorService()?.openInput(existingCli.input, { focus: true });
-    } else {
-      if (activeCanvas.key === CODEG_AGENTS_KEY || activeCanvas.key === AGENT_AUTOMATIONS_KEY) {
-        setActiveCanvas(HOME_INPUT);
-        lastSeenActiveKeyRef.current = AGENT_HOME_KEY;
-      }
-      setCliPickerOpen(true);
-    }
   };
 
   /** 在会话面包屑里切换到已有工作树（自动引入到左侧） */
@@ -985,13 +1173,8 @@ export function TangWorksWorkbenchView() {
     setTargetWorkspace(wt.path, wt.branch);
     setWtMenuOpen(false);
     setWtMenuQuery("");
-    if (activeCanvas.kind === CLI_KIND) {
-      launchCliSession(`${wt.branch || wt.name} CLI`, cliProviders[0]?.defaultProgram || "", wt.path);
-    } else {
-      setCliPickerOpen(false);
-      setActiveCanvas(HOME_INPUT);
-      lastSeenActiveKeyRef.current = AGENT_HOME_KEY;
-    }
+    setActiveCanvas(HOME_INPUT);
+    lastSeenActiveKeyRef.current = AGENT_HOME_KEY;
   };
 
   /** 在当前工作区直接切换到已有本地/远程分支（参照 Codeg BranchDropdown） */
@@ -1066,7 +1249,6 @@ export function TangWorksWorkbenchView() {
 
   const openLiveTask = async (task: AgentTask) => {
     setSessionError(null);
-    setCliPickerOpen(false);
     localTasksRef.current.set(task.id, task);
     // 先把任务同步注入 OpenIDEA 原生 useAgents store，确保 SessionEditor 立即渲染完整对话历史而非空状态
     await executeAction("agents.adoptTask", { task });
@@ -1122,8 +1304,26 @@ export function TangWorksWorkbenchView() {
   };
 
   const closeAgentTab = useCallback(
-    (key: string) => {
-      void maybeEditorService()?.closeInput?.(key);
+    async (key: string) => {
+      if (key === AGENT_HOME_KEY || key === CODEG_AGENTS_KEY || key === IMPORT_SESSIONS_KEY) {
+        setActiveCanvas((prev) => {
+          if (prev.key !== key) return prev;
+          const fallback = agentTabs[0]?.input ?? HOME_INPUT;
+          lastSeenActiveKeyRef.current = fallback.key;
+          if (fallback.key !== AGENT_HOME_KEY) {
+            void maybeEditorService()?.openInput(fallback, { focus: true });
+          }
+          return fallback;
+        });
+        return;
+      }
+      const closed = await maybeEditorService()?.closeInput?.(key);
+      if (closed === false) return;
+      removeWorkbenchFileKeys([key]);
+      if (previewKeyRef.current === key) {
+        previewKeyRef.current = null;
+        setPreviewKeyState(null);
+      }
       setActiveCanvas((prev) => {
         if (prev.key !== key) return prev;
         const remaining = agentTabs.filter((t) => t.input.key !== key);
@@ -1131,8 +1331,40 @@ export function TangWorksWorkbenchView() {
         lastSeenActiveKeyRef.current = fallback.key;
         return fallback;
       });
+      syncTabsFromEditor();
     },
-    [agentTabs],
+    [agentTabs, removeWorkbenchFileKeys, syncTabsFromEditor],
+  );
+
+  const closeAgentTabs = useCallback(
+    async (keys: string[]) => {
+      const svc = maybeEditorService();
+      const closedKeys: string[] = [];
+      if (svc?.closeInput) {
+        const results = await Promise.all(keys.map(async (k) => ((await svc.closeInput!(k)) === false ? null : k)));
+        for (const k of results) {
+          if (k) closedKeys.push(k);
+        }
+      } else {
+        closedKeys.push(...keys);
+      }
+      if (closedKeys.length === 0) return;
+      const closedSet = new Set(closedKeys);
+      removeWorkbenchFileKeys(closedKeys);
+      if (previewKeyRef.current && closedSet.has(previewKeyRef.current)) {
+        previewKeyRef.current = null;
+        setPreviewKeyState(null);
+      }
+      setActiveCanvas((prev) => {
+        if (!closedSet.has(prev.key)) return prev;
+        const remaining = agentTabs.filter((t) => !closedSet.has(t.input.key));
+        const fallback = remaining[0]?.input ?? HOME_INPUT;
+        lastSeenActiveKeyRef.current = fallback.key;
+        return fallback;
+      });
+      syncTabsFromEditor();
+    },
+    [agentTabs, removeWorkbenchFileKeys, syncTabsFromEditor],
   );
 
   /** 归档实时会话（调用后端 agentArchive 并记录归档时间戳，参考 Codeg 归档体验） */
@@ -1401,9 +1633,9 @@ export function TangWorksWorkbenchView() {
     }
   };
 
-  const openInNewEditorWindow = async (path: string) => {
-    if (!path) return;
-    await openEditorWindow(path);
+  const openInNewEditorWindow = async (path: string, files: string[] = []) => {
+    if (!path && files.length === 0) return;
+    await openEditorWindow(path || null, files);
   };
 
   /** 构建 6 种语义颜色标记子菜单项 */
@@ -1505,6 +1737,13 @@ export function TangWorksWorkbenchView() {
         run: () => startNewSessionAt(proj.path, proj.branch, proj.path),
       },
       {
+        id: "proj-open-tree",
+        label: tx("View Project Tree"),
+        verbatim: true,
+        icon: "toolwindow-project",
+        run: () => openProjectTreeAt(proj.path),
+      },
+      {
         id: "proj-open-editor",
         label: tx("Open in Editor Window"),
         verbatim: true,
@@ -1556,6 +1795,13 @@ export function TangWorksWorkbenchView() {
         verbatim: true,
         icon: "plus",
         run: () => startNewSessionAt(wt.path, wt.branch, proj.path),
+      },
+      {
+        id: "wt-open-tree",
+        label: tx("View Project Tree"),
+        verbatim: true,
+        icon: "toolwindow-project",
+        run: () => openProjectTreeAt(wt.path),
       },
       {
         id: "wt-open-editor",
@@ -1626,27 +1872,23 @@ export function TangWorksWorkbenchView() {
   };
 
   const openAutomationsCanvas = () => {
-    setCliPickerOpen(false);
     setActiveCanvas(AUTOMATIONS_INPUT);
     lastSeenActiveKeyRef.current = AGENT_AUTOMATIONS_KEY;
     void maybeEditorService()?.openInput(AUTOMATIONS_INPUT, { focus: true });
   };
 
   const openCodegAgentsHub = () => {
-    setCliPickerOpen(false);
     setActiveCanvas(AGENTS_HUB_INPUT);
     lastSeenActiveKeyRef.current = CODEG_AGENTS_KEY;
   };
 
   /** 打开 Codeg 同款全盘「导入历史会话」面板（内部自动触发全盘扫描并按目录归组） */
   const openImportSessionsView = () => {
-    setCliPickerOpen(false);
     setActiveCanvas(IMPORT_SESSIONS_INPUT);
     lastSeenActiveKeyRef.current = IMPORT_SESSIONS_KEY;
   };
 
   const selectAgentTab = (input: EditorInput) => {
-    setCliPickerOpen(false);
     setActiveCanvas(input);
     lastSeenActiveKeyRef.current = input.key;
     void maybeEditorService()?.openInput(input, { focus: true });
@@ -1691,16 +1933,89 @@ export function TangWorksWorkbenchView() {
     setCopiedHint(kind === "stdio" ? tx("Copied Stdio MCP config") : tx("Copied HTTP MCP config"));
   };
 
+  /** 在工作台中央画布中以轻量预览标签打开文件（默认复用单一预览位，避免浏览多个文件时标签栏爆炸） */
+  const previewFileInWorkbench = useCallback(
+    async (path: string) => {
+      const svc = maybeEditorService();
+      if (!svc) return;
+      const existingPermanent = (svc.openTabs?.() ?? []).find(
+        (t) =>
+          t.input.path === path &&
+          workbenchFileKeysRef.current.has(t.input.key) &&
+          t.input.key !== previewKeyRef.current,
+      );
+      if (existingPermanent) {
+        await svc.openFile(path, { preview: false, focus: false });
+        return;
+      }
+      const prevPreview = previewKeyRef.current;
+      await svc.openFile(path, { preview: true, focus: false });
+      const active = svc.activeInput?.();
+      const newKey = active?.path === path ? active.key : `file:${path}`;
+      addWorkbenchFileKey(newKey);
+      previewKeyRef.current = newKey;
+      setPreviewKeyState(newKey);
+      if (prevPreview && prevPreview !== newKey && !svc.isInputDirty?.(prevPreview)) {
+        removeWorkbenchFileKeys([prevPreview]);
+        void svc.closeInput?.(prevPreview);
+      }
+      syncTabsFromEditor();
+    },
+    [addWorkbenchFileKey, removeWorkbenchFileKeys, syncTabsFromEditor],
+  );
+
+  /** 在工作台中央画布以常驻标签打开并聚焦文件（双击/回车固定，不再被下一次单击预览覆盖） */
+  const openFileInWorkbench = useCallback(
+    async (path: string) => {
+      const svc = maybeEditorService();
+      if (!svc) return;
+      await svc.openFile(path, { preview: false, focus: true });
+      const active = svc.activeInput?.();
+      const key = active?.path === path ? active.key : `file:${path}`;
+      addWorkbenchFileKey(key);
+      if (previewKeyRef.current === key) {
+        previewKeyRef.current = null;
+        setPreviewKeyState(null);
+      }
+      svc.promoteInput?.(key);
+      syncTabsFromEditor();
+    },
+    [addWorkbenchFileKey, syncTabsFromEditor],
+  );
+
+  /** 将斜体预览标签升级为常驻标签（双击标签页或点击「固定标签」） */
+  const promotePreviewTab = useCallback((key: string) => {
+    if (previewKeyRef.current === key) {
+      previewKeyRef.current = null;
+      setPreviewKeyState(null);
+    }
+    maybeEditorService()?.promoteInput?.(key);
+  }, []);
+
+  /** 在右侧浮岛定位并展示指定目录的项目树 */
+  const openProjectTreeAt = useCallback(
+    (dirPath: string) => {
+      const target = dirPath.trim();
+      if (target) {
+        setTreeManualRoot(target);
+        setTreeFollowActive(normPath(target) === normPath(activeWorkspacePath));
+      }
+      setInspectorTab("project");
+      setRightInspectorOpen(true);
+    },
+    [activeWorkspacePath, setRightInspectorOpen],
+  );
+
   const openChangedFileInEditor = async (path: string) => {
     await openEditorWindow(activeWorkspacePath || project?.root || null, [path]);
   };
 
   const selectRailTab = (tab: InspectorTab) => {
-    if (inspectorOpen && inspectorTab === tab) {
-      setInspectorOpen(false);
+    if (rightInspectorOpen && inspectorTab === tab) {
+      setRightInspectorOpen(false);
     } else {
       setInspectorTab(tab);
-      setInspectorOpen(true);
+      setRightInspectorOpen(true);
     }
   };
 
@@ -1802,17 +2117,96 @@ export function TangWorksWorkbenchView() {
     );
   }, [activeOwnerProject, wtMenuQuery]);
 
+  const transientTab: TabItem | null = useMemo(() => {
+    if (activeCanvas.key === AGENT_HOME_KEY) {
+      return {
+        id: AGENT_HOME_KEY,
+        label: tx("New Task"),
+        icon: "plus",
+        verbatim: true,
+        closable: agentTabs.length > 0,
+      };
+    }
+    if (activeCanvas.key === CODEG_AGENTS_KEY) {
+      return {
+        id: CODEG_AGENTS_KEY,
+        label: tx("Agents"),
+        icon: "toolwindow-agents",
+        verbatim: true,
+        closable: true,
+      };
+    }
+    if (activeCanvas.key === IMPORT_SESSIONS_KEY) {
+      return {
+        id: IMPORT_SESSIONS_KEY,
+        label: tx("Import History Sessions"),
+        icon: "download",
+        verbatim: true,
+        closable: true,
+      };
+    }
+    return null;
+  }, [activeCanvas.key, agentTabs.length, tx]);
+
+  const hasRightHeaderActions = !!activeTaskId || isFilePreviewCanvas;
+
   return (
-    <div className={clsx(styles.workbench, !inspectorOpen && styles.workbenchNoRight)}>
-      {/* 左浮岛：Codeg 风格导航（新建会话 / 自动化 / 智能体 / 添加文件夹）+ 文件夹（可拖拽与按需工作树）/ 聊天 / 最近 */}
-      <aside className={styles.island} aria-label={tx("Multi-Project Workspace Tree")}>
+    <div ref={gridRef} className={styles.workbench}>
+      {/* 最左侧垂直工具导轨（对称右侧 Stripe：一键收起/展开左侧工作区 + 快捷入口） */}
+      <nav className={styles.leftRail} aria-label={tx("Workspace navigation")}>
+        <button
+          type="button"
+          className={clsx(styles.railBtn, leftSidebarOpen && styles.railBtnActive)}
+          title={tx("Workspace")}
+          aria-label={tx("Workspace")}
+          aria-pressed={leftSidebarOpen}
+          onClick={() => setLeftSidebarOpen(!leftSidebarOpen)}
+        >
+          <Icon name="toolwindow-agents" size={18} />
+        </button>
+        <div className={styles.railDivider} aria-hidden="true" />
+        <button
+          type="button"
+          className={clsx(styles.railBtn, activeCanvas.key === AGENT_HOME_KEY && styles.railBtnActive)}
+          title={tx("New Conversation")}
+          aria-label={tx("New Conversation")}
+          onClick={() => startNewSessionAt(standaloneChatRoot ?? targetProjectRoot ?? project?.root ?? null, null)}
+        >
+          <Icon name="plus" size={17} />
+        </button>
+        <button
+          type="button"
+          className={clsx(styles.railBtn, activeCanvas.key === AGENT_AUTOMATIONS_KEY && styles.railBtnActive)}
+          title={tx("Automations")}
+          aria-label={tx("Automations")}
+          onClick={openAutomationsCanvas}
+        >
+          <Icon name="history" size={17} />
+        </button>
+        <button
+          type="button"
+          className={clsx(styles.railBtn, activeCanvas.key === CODEG_AGENTS_KEY && styles.railBtnActive)}
+          title={tx("Agents")}
+          aria-label={tx("Agents")}
+          onClick={openCodegAgentsHub}
+        >
+          <Icon name="settings" size={17} />
+        </button>
+      </nav>
+
+      {/* 左浮岛：支持顶部按钮一键收起、右侧边框拖拽调宽 + 导航与项目树 */}
+      <aside className={styles.island} hidden={!leftSidebarOpen} aria-label={tx("Multi-Project Workspace Tree")}>
+        <div className={styles.islandHeader}>
+          <span className={styles.inspectorTitle}>
+            <T>Workspace</T>
+          </span>
+          <IconButton icon="minus" title={tx("Hide")} onClick={() => setLeftSidebarOpen(false)} />
+        </div>
+
         <div className={styles.navActions}>
           <button
             type="button"
-            className={clsx(
-              styles.navActionBtn,
-              activeCanvas.key === AGENT_HOME_KEY && !cliPickerOpen && styles.navActionActive,
-            )}
+            className={clsx(styles.navActionBtn, activeCanvas.key === AGENT_HOME_KEY && styles.navActionActive)}
             onClick={() => startNewSessionAt(standaloneChatRoot ?? targetProjectRoot ?? project?.root ?? null, null)}
           >
             <Icon name="plus" size={14} />
@@ -2105,6 +2499,11 @@ export function TangWorksWorkbenchView() {
                       </button>
                       <div className={styles.rowHoverActions}>
                         <IconButton
+                          icon="toolwindow-project"
+                          title={tx("View Project Tree")}
+                          onClick={() => openProjectTreeAt(proj.path)}
+                        />
+                        <IconButton
                           icon="plus"
                           title={tx("New Conversation Here")}
                           onClick={() => startNewSessionAt(proj.path, proj.branch, proj.path)}
@@ -2158,6 +2557,11 @@ export function TangWorksWorkbenchView() {
                                 {sessCount > 0 && <span className={styles.miniCount}>{sessCount}</span>}
                               </button>
                               <div className={styles.rowHoverActions}>
+                                <IconButton
+                                  icon="toolwindow-project"
+                                  title={tx("View Project Tree")}
+                                  onClick={() => openProjectTreeAt(wt.path)}
+                                />
                                 <IconButton
                                   icon="plus"
                                   title={tx("New Conversation in Worktree")}
@@ -2727,113 +3131,119 @@ export function TangWorksWorkbenchView() {
         </div>
       </aside>
 
-      {/* 中央浮岛：跨项目多标签栏 + Chat/CLI 模式切换 + 会话内工作树/分支切换与新建 + 实时画布 */}
-      <section className={clsx(styles.island, styles.centerIsland)} aria-label={tx("TangWorks Multi-Agent Workspace")}>
-        <div className={styles.canvasTabBar}>
-          <div className={styles.canvasTabs} role="tablist" aria-label={tx("Agent Conversations")}>
-            {agentTabs.map((tab) => {
-              const kind = editorKinds.get(tab.input.kind);
-              const iconName =
-                tab.input.kind === CLI_KIND ? "toolwindow-terminal" : (kind?.icon?.(tab.input) ?? "toolwindow-agents");
-              const label = kind?.title(tab.input) ?? tab.title ?? tx("Agent Task");
-              const selected = !cliPickerOpen && activeCanvas.key === tab.input.key;
-              return (
-                <div key={tab.input.key} className={clsx(styles.canvasTabGroup, selected && styles.canvasTabActive)}>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    className={styles.canvasTabBtn}
-                    title={label}
-                    onClick={() => selectAgentTab(tab.input)}
-                  >
-                    <span className={clsx(styles.dot, selected && styles.dotAccent)} />
-                    <Icon name={iconName} size={13} />
-                    <span className={styles.canvasTabTitle}>{label}</span>
-                    {kind?.trailing?.(tab.input)}
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.canvasTabClose}
-                    aria-label={tx("Close Tab")}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      closeAgentTab(tab.input.key);
-                    }}
-                  >
-                    <Icon name="close" size={11} />
-                  </button>
-                </div>
-              );
-            })}
+      {/* 左侧边栏与中央画布之间的拖拽调宽手柄 */}
+      <WorkbenchResizeHandle
+        side="left"
+        open={leftSidebarOpen}
+        width={leftSidebarWidth}
+        minWidth={MIN_LEFT_SIDEBAR_WIDTH}
+        maxWidth={MAX_LEFT_SIDEBAR_WIDTH}
+        defaultWidth={DEFAULT_LEFT_SIDEBAR_WIDTH}
+        gridRef={gridRef}
+        centerRef={centerRef}
+        onCommitWidth={setLeftSidebarWidth}
+        onCollapse={() => setLeftSidebarOpen(false)}
+      />
 
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!cliPickerOpen && activeCanvas.key === AGENT_HOME_KEY}
-              className={clsx(
-                styles.canvasTab,
-                !cliPickerOpen && activeCanvas.key === AGENT_HOME_KEY && styles.canvasTabActive,
-              )}
-              onClick={() => startNewSessionAt(standaloneChatRoot ?? targetProjectRoot ?? project?.root ?? null, null)}
-            >
-              <Icon name="plus" size={12} />
-              <T>New Task</T>
-            </button>
+      {/* 中央浮岛：Editor 风格多标签条 + 右侧独立分隔的功能操作区 + 工作区面包屑 + 实时画布 */}
+      <section
+        ref={centerRef}
+        className={clsx(styles.island, styles.centerIsland)}
+        aria-label={tx("TangWorks Multi-Agent Workspace")}
+      >
+        <div className={styles.centerTopBar}>
+          <div className={styles.centerTabZone}>
+            <WorkbenchTabStrip
+              workbenchKinds={WORKBENCH_CANVAS_KINDS}
+              workbenchFileKeys={workbenchFileKeys}
+              activeInput={activeCanvas}
+              transientTab={transientTab}
+              previewKey={previewKeyState}
+              onSelectInput={selectAgentTab}
+              onPromotePreview={promotePreviewTab}
+              onCloseKey={(key) => void closeAgentTab(key)}
+              onCloseKeys={(keys) => void closeAgentTabs(keys)}
+              onNewTask={() =>
+                startNewSessionAt(standaloneChatRoot ?? targetProjectRoot ?? project?.root ?? null, null)
+              }
+              onOpenInEditorWindow={(filePath) =>
+                void openInNewEditorWindow(
+                  activeFileWorkspacePath || activeWorkspacePath || activeOwnerProject?.path || "",
+                  [filePath],
+                )
+              }
+            />
           </div>
 
-          {/* 中央 Chat 模式 / CLI 模式切换胶囊 + 任务动作 */}
-          <div className={styles.headerActions}>
-            <div className={styles.chatCliSwitch} role="tablist" aria-label={tx("Conversation Mode")}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={!isCliMode}
-                className={clsx(styles.chatCliBtn, !isCliMode && styles.chatCliBtnActive)}
-                onClick={() => switchCenterMode("chat")}
-              >
-                <Icon name="toolwindow-agents" size={12} />
-                <span>Chat</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={isCliMode}
-                className={clsx(styles.chatCliBtn, isCliMode && styles.chatCliBtnActive)}
-                onClick={() => switchCenterMode("cli")}
-              >
-                <Icon name="toolwindow-terminal" size={12} />
-                <span>CLI</span>
-              </button>
-            </div>
-
-            {activeTaskId && (
-              <>
-                <Button size="small" onClick={openActiveTaskChanges}>
-                  <T>Task Diff</T>
-                </Button>
-                {activeTask && activeTask.status !== "archived" && (
+          {hasRightHeaderActions && (
+            <div className={styles.centerRightActionZone} role="toolbar" aria-label={tx("Workspace actions")}>
+              {activeTaskId && (
+                <>
+                  <Button size="small" onClick={openActiveTaskChanges}>
+                    <T>Task Diff</T>
+                  </Button>
+                  {activeTask && activeTask.status !== "archived" && (
+                    <IconButton
+                      icon="archive"
+                      title={tx("Archive Conversation")}
+                      onClick={() => void handleArchiveLiveTask(activeTask)}
+                    />
+                  )}
                   <IconButton
-                    icon="archive"
-                    title={tx("Archive Conversation")}
-                    onClick={() => void handleArchiveLiveTask(activeTask)}
+                    icon="external-link"
+                    title={tx("Open in New Window")}
+                    onClick={() => void executeAction("agents.moveToNewWindow", activeTaskId)}
                   />
-                )}
-                <IconButton
-                  icon="external-link"
-                  title={tx("Open in New Window")}
-                  onClick={() => void executeAction("agents.moveToNewWindow", activeTaskId)}
-                />
-              </>
-            )}
-          </div>
+                </>
+              )}
+              {isFilePreviewCanvas && (
+                <>
+                  <WorkbenchTabLayoutActions inputKey={activeCanvas.key} />
+                  {previewKeyState === activeCanvas.key && (
+                    <Button size="small" onClick={() => promotePreviewTab(activeCanvas.key)}>
+                      <T>Keep Tab</T>
+                    </Button>
+                  )}
+                  {activeCanvas.path && (
+                    <IconButton
+                      icon="toolwindow-agents"
+                      title={tx("Send to Agent")}
+                      onClick={() => void executeAction("agents.sendToAgent", [activeCanvas.path!])}
+                    />
+                  )}
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Codeg 风格面包屑 + 会话内分支 / 工作树切换与新建弹层 */}
         <div className={styles.breadcrumbWrap}>
           <div className={styles.breadcrumbBar}>
             <div className={styles.breadcrumbPath}>
-              {isStandaloneChat ? (
+              {isFilePreviewCanvas ? (
+                <>
+                  <Icon
+                    name={fileIconName(basename(activeCanvas.path ?? activeCanvas.key), activeCanvas.path)}
+                    size={13}
+                  />
+                  <span className={styles.breadcrumbProject}>{activeProjectName}</span>
+                  {activeWorkspaceBranch && (
+                    <>
+                      <span className={styles.breadcrumbSep}>›</span>
+                      <span className={styles.breadcrumbBranch}>{activeWorkspaceBranch}</span>
+                    </>
+                  )}
+                  <span className={styles.breadcrumbSep}>›</span>
+                  <span className={styles.breadcrumbFullPath} title={activeCanvas.path ?? activeCanvas.key}>
+                    {activeCanvas.path
+                      ? activeWorkspacePath
+                        ? relativePath(activeWorkspacePath, activeCanvas.path)
+                        : activeCanvas.path
+                      : activeCanvas.key}
+                  </span>
+                </>
+              ) : isStandaloneChat ? (
                 <>
                   <Icon name="toolwindow-agents" size={13} />
                   <span className={styles.breadcrumbProject}>
@@ -2880,15 +3290,49 @@ export function TangWorksWorkbenchView() {
               )}
             </div>
             <div className={styles.headerActions}>
-              {!isStandaloneChat && standaloneChatRoot && (
-                <Button size="small" onClick={() => startNewSessionAt(standaloneChatRoot, null)}>
-                  <T>Free Chat</T>
-                </Button>
-              )}
-              {!isStandaloneChat && activeWorkspacePath && (
-                <Button size="small" onClick={() => void openInNewEditorWindow(activeWorkspacePath)}>
-                  <T>Open Editor Window</T>
-                </Button>
+              {isFilePreviewCanvas ? (
+                <>
+                  <Button
+                    size="small"
+                    icon="toolwindow-project"
+                    onClick={() =>
+                      openProjectTreeAt(
+                        activeFileWorkspacePath || activeWorkspacePath || activeOwnerProject?.path || "",
+                      )
+                    }
+                  >
+                    <T>Project Tree</T>
+                  </Button>
+                  <Button
+                    size="small"
+                    onClick={() =>
+                      void openInNewEditorWindow(
+                        activeFileWorkspacePath || activeWorkspacePath || activeOwnerProject?.path || "",
+                        activeCanvas.path ? [activeCanvas.path] : [],
+                      )
+                    }
+                  >
+                    <T>Open Editor Window</T>
+                  </Button>
+                </>
+              ) : (
+                <>
+                  {!isStandaloneChat && standaloneChatRoot && (
+                    <Button size="small" onClick={() => startNewSessionAt(standaloneChatRoot, null)}>
+                      <T>Free Chat</T>
+                    </Button>
+                  )}
+                  {!isStandaloneChat && (
+                    <Button size="small" icon="toolwindow-project" onClick={() => selectRailTab("project")}>
+                      <T>Project Tree</T>
+                    </Button>
+                  )}
+                  {!isStandaloneChat && activeWorkspacePath && (
+                    <Button size="small" onClick={() => void openInNewEditorWindow(activeWorkspacePath)}>
+                      <T>Open Editor Window</T>
+                    </Button>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -3048,7 +3492,7 @@ export function TangWorksWorkbenchView() {
           )}
         </div>
 
-        {/* 中央画布主体：Codeg 智能体管理 / CLI 模式启动面板 / 原生流式 Chat 或 CLI 终端 */}
+        {/* 中央画布主体：Codeg 智能体管理 / 历史会话导入 / 文件预览 / 原生流式 Chat */}
         <div className={styles.canvasBody}>
           {sessionError && (
             <div className={styles.errorBanner} style={{ margin: "var(--space-2) var(--space-3) 0" }}>
@@ -3059,8 +3503,6 @@ export function TangWorksWorkbenchView() {
           {activeCanvas.key === CODEG_AGENTS_KEY ? (
             <CodegAgentsPanel
               onLaunchChat={() => startNewSessionAt(activeWorkspacePath || null, activeWorkspaceBranch || null)}
-              onLaunchCli={(name, cmd) => launchCliSession(name, cmd)}
-              onProvidersUpdated={(list) => setCliProviders(list.filter((p) => p.installed))}
             />
           ) : activeCanvas.key === IMPORT_SESSIONS_KEY ? (
             <CodegImportSessionsPanel
@@ -3072,40 +3514,11 @@ export function TangWorksWorkbenchView() {
                 lastSeenActiveKeyRef.current = AGENT_HOME_KEY;
               }}
             />
-          ) : cliPickerOpen ? (
-            <div className={styles.cliLauncher}>
-              <h2 className={styles.agentsPanelTitle}>
-                <T>Terminal</T>
-              </h2>
-              <div className={styles.cliGrid}>
-                {cliProviders.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={styles.cliCard}
-                    onClick={() => launchCliSession(`${p.name} CLI`, p.defaultProgram || p.program || p.id)}
-                  >
-                    <Icon name={agentBrandIcon(p.id)} size={18} />
-                    <div className={styles.detailTitleCol}>
-                      <span className={styles.detailTitle}>{p.name}</span>
-                      <span className={styles.rowSub}>{p.defaultProgram || p.program || p.id}</span>
-                    </div>
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  className={styles.cliCard}
-                  onClick={() => launchCliSession(`${activeProjectName} Shell`, "")}
-                >
-                  <Icon name="toolwindow-terminal" size={18} />
-                  <div className={styles.detailTitleCol}>
-                    <span className={styles.detailTitle}>
-                      <T>Interactive Shell</T>
-                    </span>
-                    <span className={styles.rowSub}>{activeWorkspacePath || project?.root || ""}</span>
-                  </div>
-                </button>
-              </div>
+          ) : isFilePreviewCanvas ? (
+            <div className={styles.previewHost}>
+              <ErrorBoundary name="tangworks file preview">
+                <WorkbenchEditorTabView key={activeCanvas.key} inputKey={activeCanvas.key} />
+              </ErrorBoundary>
             </div>
           ) : (
             <EditorShownProvider value={true}>
@@ -3123,113 +3536,134 @@ export function TangWorksWorkbenchView() {
         </div>
       </section>
 
-      {/* 右浮岛：Codeg 会话详情 / 变更 Diff / IDE MCP / 原生终端 */}
-      {inspectorOpen && (
-        <aside className={styles.island} aria-label={tx("Workbench Inspector")}>
-          <div className={styles.islandHeader}>
-            <span className={styles.inspectorTitle}>
-              {inspectorTab === "details" ? (
-                <T>Session Details</T>
-              ) : inspectorTab === "mcp" ? (
-                <T>Built-in IDE MCP Server</T>
-              ) : (
-                <T>Terminal</T>
-              )}
-            </span>
-            <IconButton icon="close" title={tx("Toggle Inspector Panel")} onClick={() => setInspectorOpen(false)} />
-          </div>
+      {/* 右侧检查器与中央画布之间的拖拽调宽手柄 */}
+      <WorkbenchResizeHandle
+        side="right"
+        open={rightInspectorOpen}
+        width={rightInspectorWidth}
+        minWidth={MIN_RIGHT_INSPECTOR_WIDTH}
+        maxWidth={MAX_RIGHT_INSPECTOR_WIDTH}
+        defaultWidth={DEFAULT_RIGHT_INSPECTOR_WIDTH}
+        gridRef={gridRef}
+        centerRef={centerRef}
+        onCommitWidth={setRightInspectorWidth}
+        onCollapse={() => setRightInspectorOpen(false)}
+      />
 
-          {inspectorTab === "details" && (
-            <div className={styles.islandBody}>
-              <div className={styles.detailHero}>
-                <div className={styles.detailTitleRow}>
-                  <Icon
-                    name={
-                      activeCanvas.kind === CLI_KIND
-                        ? "toolwindow-terminal"
-                        : activeTask
-                          ? agentBrandIcon(activeTask.provider)
-                          : "toolwindow-agents"
-                    }
-                    size={22}
-                  />
-                  <div className={styles.detailTitleCol}>
-                    <span className={styles.detailTitle}>{activeTask?.title ?? activeProjectName}</span>
-                    <span className={styles.rowSub}>
-                      {activeCanvas.kind === CLI_KIND
-                        ? tx("Interactive CLI Mode")
-                        : activeTask
-                          ? `${activeTask.provider}${activeTask.model ? ` · ${activeTask.model}` : ""}`
-                          : tx("Ready")}
-                    </span>
-                  </div>
-                </div>
-                <div className={styles.statGrid}>
-                  <div className={styles.statCell}>
-                    <span className={styles.statVal}>{activeWorkspaceBranch || "—"}</span>
-                    <span className={styles.statKey}>
-                      <T>Git Branch</T>
-                    </span>
-                  </div>
-                  <div className={styles.statCell}>
-                    <span className={styles.statVal}>{activeTask ? activeTask.id.slice(0, 8) : "—"}</span>
-                    <span className={styles.statKey}>
-                      <T>Session ID</T>
-                    </span>
-                  </div>
-                  <div className={styles.statCell}>
-                    <span className={styles.statVal}>
-                      {activeCanvas.kind === CLI_KIND ? "CLI" : (activeTask?.status ?? "ready")}
-                    </span>
-                    <span className={styles.statKey}>
-                      <T>Status</T>
-                    </span>
-                  </div>
+      {/* 右浮岛：项目文件树 / Codeg 会话详情 / 变更 Diff / IDE MCP / 原生终端 */}
+      <aside className={styles.island} hidden={!rightInspectorOpen} aria-label={tx("Workbench Inspector")}>
+        <div className={styles.islandHeader}>
+          <span className={styles.inspectorTitle}>
+            {inspectorTab === "project" ? (
+              <T>Project Tree</T>
+            ) : inspectorTab === "details" ? (
+              <T>Session Details</T>
+            ) : inspectorTab === "mcp" ? (
+              <T>Built-in IDE MCP Server</T>
+            ) : (
+              <T>Terminal</T>
+            )}
+          </span>
+          <IconButton icon="minus" title={tx("Hide")} onClick={() => setRightInspectorOpen(false)} />
+        </div>
+
+        {inspectorTab === "project" && (
+          <WorkbenchProjectTreePanel
+            activeWorkspacePath={isStandaloneChat ? (visibleProjects[0]?.path ?? "") : activeWorkspacePath}
+            projects={visibleProjects}
+            followActive={treeFollowActive}
+            manualRoot={treeManualRoot}
+            onChangeRootSelection={(follow, manual) => {
+              setTreeFollowActive(follow);
+              setTreeManualRoot(manual);
+            }}
+            activeFilePath={isFilePreviewCanvas ? (activeCanvas.path ?? null) : null}
+            changes={changes}
+            onPreviewFile={(filePath) => void previewFileInWorkbench(filePath)}
+            onOpenFile={(filePath) => void openFileInWorkbench(filePath)}
+            onOpenInEditorWindow={(rootPath, files) => void openInNewEditorWindow(rootPath, files ?? [])}
+            onNewConversation={(dirPath) => startNewSessionAt(dirPath, null)}
+          />
+        )}
+
+        {inspectorTab === "details" && (
+          <div className={styles.islandBody}>
+            <div className={styles.detailHero}>
+              <div className={styles.detailTitleRow}>
+                <Icon name={activeTask ? agentBrandIcon(activeTask.provider) : "toolwindow-agents"} size={22} />
+                <div className={styles.detailTitleCol}>
+                  <span className={styles.detailTitle}>{activeTask?.title ?? activeProjectName}</span>
+                  <span className={styles.rowSub}>
+                    {activeTask
+                      ? `${activeTask.provider}${activeTask.model ? ` · ${activeTask.model}` : ""}`
+                      : tx("Ready")}
+                  </span>
                 </div>
               </div>
-
-              {activeTaskId && (
-                <div className={styles.highlightCard}>
-                  <div className={styles.highlightCardText}>
-                    <span className={styles.rowName}>
-                      <T>Task Diff</T>
-                    </span>
-                  </div>
-                  <Button size="small" variant="primary" onClick={openActiveTaskChanges}>
-                    <T>Review Diff</T>
-                  </Button>
+              <div className={styles.statGrid}>
+                <div className={styles.statCell}>
+                  <span className={styles.statVal}>{activeWorkspaceBranch || "—"}</span>
+                  <span className={styles.statKey}>
+                    <T>Git Branch</T>
+                  </span>
                 </div>
-              )}
+                <div className={styles.statCell}>
+                  <span className={styles.statVal}>{activeTask ? activeTask.id.slice(0, 8) : "—"}</span>
+                  <span className={styles.statKey}>
+                    <T>Session ID</T>
+                  </span>
+                </div>
+                <div className={styles.statCell}>
+                  <span className={styles.statVal}>{activeTask?.status ?? "ready"}</span>
+                  <span className={styles.statKey}>
+                    <T>Status</T>
+                  </span>
+                </div>
+              </div>
+            </div>
 
-              <div className={styles.sectionHeader}>
-                <span className={styles.sectionLabel}>
-                  <T>Uncommitted Changes</T> ({changes.length})
-                </span>
-                <Button
-                  size="small"
-                  onClick={() => {
-                    void openEditorWindow(activeWorkspacePath || project?.root || null);
-                  }}
-                >
-                  <T>Commit</T>
+            {activeTaskId && (
+              <div className={styles.highlightCard}>
+                <div className={styles.highlightCardText}>
+                  <span className={styles.rowName}>
+                    <T>Task Diff</T>
+                  </span>
+                </div>
+                <Button size="small" variant="primary" onClick={openActiveTaskChanges}>
+                  <T>Review Diff</T>
                 </Button>
               </div>
+            )}
 
-              <div className={styles.list}>
-                {changes.length === 0 ? (
-                  <div className={styles.emptyHint}>
-                    <T>Working tree is clean.</T>
-                  </div>
-                ) : (
-                  changes.slice(0, 50).map((f) => {
-                    const statusTag = f.staged ?? f.unstaged ?? "modified";
-                    return (
+            <div className={styles.sectionHeader}>
+              <span className={styles.sectionLabel}>
+                <T>Uncommitted Changes</T> ({changes.length})
+              </span>
+              <Button
+                size="small"
+                onClick={() => {
+                  void openEditorWindow(activeWorkspacePath || project?.root || null);
+                }}
+              >
+                <T>Commit</T>
+              </Button>
+            </div>
+
+            <div className={styles.list}>
+              {changes.length === 0 ? (
+                <div className={styles.emptyHint}>
+                  <T>Working tree is clean.</T>
+                </div>
+              ) : (
+                changes.slice(0, 50).map((f) => {
+                  const statusTag = f.staged ?? f.unstaged ?? "modified";
+                  return (
+                    <div key={f.path} className={styles.changeRowItem}>
                       <button
-                        key={f.path}
                         type="button"
-                        className={styles.rowItem}
+                        className={styles.changeRowBtn}
                         title={f.relPath}
-                        onClick={() => void openChangedFileInEditor(f.path)}
+                        onClick={() => void previewFileInWorkbench(f.path)}
                       >
                         <div className={styles.rowTop}>
                           <span className={styles.rowNameWithIcon}>
@@ -3240,132 +3674,144 @@ export function TangWorksWorkbenchView() {
                         </div>
                         <span className={styles.rowSub}>{f.relPath}</span>
                       </button>
-                    );
-                  })
-                )}
-              </div>
+                      <div className={styles.rowHoverActions}>
+                        <IconButton
+                          icon="external-link"
+                          title={tx("Open in Editor Window")}
+                          onClick={() => void openChangedFileInEditor(f.path)}
+                        />
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
-          )}
+          </div>
+        )}
 
-          {inspectorTab === "mcp" && (
-            <div className={styles.islandBody}>
-              <div className={styles.mcpHero}>
-                <div className={styles.rowTop}>
-                  <span className={clsx(styles.dot, mcpStatus?.running && styles.dotLive)} />
-                  <span className={styles.rowName}>
-                    <T>Built-in IDE MCP Server</T>
-                  </span>
-                  <span className={clsx(styles.badge, mcpStatus?.running && styles.badgeLive)}>
-                    {mcpStatus?.running
-                      ? `${tx("Auto-injected")}${mcpStatus.port ? ` · :${mcpStatus.port}` : ""}`
-                      : tx("Standby")}
-                  </span>
-                </div>
-                <div className={styles.mcpActions}>
-                  <Button
-                    size="small"
-                    variant={mcpStatus?.running ? "secondary" : "primary"}
-                    disabled={mcpBusy}
-                    onClick={() => void toggleIdeMcpServer()}
-                  >
-                    {mcpBusy && <Spinner size={12} />}
-                    {mcpStatus?.running ? <T>Stop IDE MCP</T> : <T>Enable IDE MCP</T>}
-                  </Button>
-                  <Button
-                    size="small"
-                    disabled={!buildStdioConfig(mcpStatus)}
-                    onClick={() => void handleCopyMcp("stdio")}
-                  >
-                    <T>Copy Stdio</T>
-                  </Button>
-                  <Button
-                    size="small"
-                    disabled={!buildHttpConfig(mcpStatus)}
-                    onClick={() => void handleCopyMcp("http")}
-                  >
-                    <T>Copy HTTP</T>
-                  </Button>
-                </div>
-                {copiedHint && <div className={styles.copiedNotice}>{copiedHint}</div>}
-              </div>
-
-              <div className={styles.sectionHeader}>
-                <span className={styles.sectionLabel}>
-                  <T>MCP Connections</T> ({mcpServers.length})
+        {inspectorTab === "mcp" && (
+          <div className={styles.islandBody}>
+            <div className={styles.mcpHero}>
+              <div className={styles.rowTop}>
+                <span className={clsx(styles.dot, mcpStatus?.running && styles.dotLive)} />
+                <span className={styles.rowName}>
+                  <T>Built-in IDE MCP Server</T>
                 </span>
-                <Button size="small" onClick={() => void executeAction("agents.mcpServers")}>
-                  <T>Configure</T>
+                <span className={clsx(styles.badge, mcpStatus?.running && styles.badgeLive)}>
+                  {mcpStatus?.running
+                    ? `${tx("Auto-injected")}${mcpStatus.port ? ` · :${mcpStatus.port}` : ""}`
+                    : tx("Standby")}
+                </span>
+              </div>
+              <div className={styles.mcpActions}>
+                <Button
+                  size="small"
+                  variant={mcpStatus?.running ? "secondary" : "primary"}
+                  disabled={mcpBusy}
+                  onClick={() => void toggleIdeMcpServer()}
+                >
+                  {mcpBusy && <Spinner size={12} />}
+                  {mcpStatus?.running ? <T>Stop IDE MCP</T> : <T>Enable IDE MCP</T>}
+                </Button>
+                <Button
+                  size="small"
+                  disabled={!buildStdioConfig(mcpStatus)}
+                  onClick={() => void handleCopyMcp("stdio")}
+                >
+                  <T>Copy Stdio</T>
+                </Button>
+                <Button size="small" disabled={!buildHttpConfig(mcpStatus)} onClick={() => void handleCopyMcp("http")}>
+                  <T>Copy HTTP</T>
                 </Button>
               </div>
+              {copiedHint && <div className={styles.copiedNotice}>{copiedHint}</div>}
+            </div>
 
-              {mcpServers.length > 0 && (
-                <div className={styles.list}>
-                  {mcpServers.map((srv) => (
-                    <div key={srv.id} className={styles.mcpRow}>
-                      <div className={styles.mcpRowInfo}>
-                        <span className={clsx(styles.dot, srv.enabled && styles.dotLive)} />
-                        <span className={styles.rowName}>{srv.name}</span>
-                      </div>
-                      <button
-                        type="button"
-                        className={clsx(styles.toggleChip, srv.enabled && styles.toggleChipOn)}
-                        onClick={() => void toggleAgentMcp(srv)}
-                      >
-                        {srv.enabled ? <T>Enabled</T> : <T>Disabled</T>}
-                      </button>
+            <div className={styles.sectionHeader}>
+              <span className={styles.sectionLabel}>
+                <T>MCP Connections</T> ({mcpServers.length})
+              </span>
+              <Button size="small" onClick={() => void executeAction("agents.mcpServers")}>
+                <T>Configure</T>
+              </Button>
+            </div>
+
+            {mcpServers.length > 0 && (
+              <div className={styles.list}>
+                {mcpServers.map((srv) => (
+                  <div key={srv.id} className={styles.mcpRow}>
+                    <div className={styles.mcpRowInfo}>
+                      <span className={clsx(styles.dot, srv.enabled && styles.dotLive)} />
+                      <span className={styles.rowName}>{srv.name}</span>
                     </div>
-                  ))}
-                </div>
-              )}
-
-              <div className={styles.sectionHeader}>
-                <span className={styles.sectionLabel}>
-                  <T>Injected IDE MCP Tools</T> ({filteredMcpTools.length}/{mcpTools?.tools?.length ?? 0})
-                </span>
-              </div>
-
-              <input
-                type="search"
-                className={styles.searchInput}
-                value={mcpFilter}
-                onChange={(e) => setMcpFilter(e.target.value)}
-                placeholder={tx("Filter IDE MCP tools…")}
-                aria-label={tx("Filter IDE MCP tools…")}
-              />
-
-              <div className={styles.toolList}>
-                {filteredMcpTools.map((tool) => (
-                  <span key={tool.name} className={styles.toolTag} title={tool.description ?? tool.name}>
-                    {tool.name}
-                  </span>
+                    <button
+                      type="button"
+                      className={clsx(styles.toggleChip, srv.enabled && styles.toggleChipOn)}
+                      onClick={() => void toggleAgentMcp(srv)}
+                    >
+                      {srv.enabled ? <T>Enabled</T> : <T>Disabled</T>}
+                    </button>
+                  </div>
                 ))}
               </div>
-            </div>
-          )}
+            )}
 
-          {inspectorTab === "terminal" && (
-            <div className={styles.embeddedToolHost}>
-              {TerminalToolWindow ? (
-                <ToolWindowShownProvider value={true}>
-                  <ErrorBoundary name="tangworks terminal">
-                    <TerminalToolWindow id="terminal" />
-                  </ErrorBoundary>
-                </ToolWindowShownProvider>
-              ) : (
-                <div className={styles.emptyHint}>
-                  <Spinner size={14} />
-                </div>
-              )}
+            <div className={styles.sectionHeader}>
+              <span className={styles.sectionLabel}>
+                <T>Injected IDE MCP Tools</T> ({filteredMcpTools.length}/{mcpTools?.tools?.length ?? 0})
+              </span>
             </div>
-          )}
-        </aside>
-      )}
+
+            <input
+              type="search"
+              className={styles.searchInput}
+              value={mcpFilter}
+              onChange={(e) => setMcpFilter(e.target.value)}
+              placeholder={tx("Filter IDE MCP tools…")}
+              aria-label={tx("Filter IDE MCP tools…")}
+            />
+
+            <div className={styles.toolList}>
+              {filteredMcpTools.map((tool) => (
+                <span key={tool.name} className={styles.toolTag} title={tool.description ?? tool.name}>
+                  {tool.name}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {inspectorTab === "terminal" && (
+          <div className={styles.embeddedToolHost}>
+            {TerminalToolWindow ? (
+              <ToolWindowShownProvider value={rightInspectorOpen && inspectorTab === "terminal"}>
+                <ErrorBoundary name="tangworks terminal">
+                  <TerminalToolWindow id="terminal" />
+                </ErrorBoundary>
+              </ToolWindowShownProvider>
+            ) : (
+              <div className={styles.emptyHint}>
+                <Spinner size={14} />
+              </div>
+            )}
+          </div>
+        )}
+      </aside>
 
       {/* 最右侧垂直工具导轨（复用 IDEA 原生 20x20 ToolWindow 主题图标） */}
       <nav className={styles.rightRail} aria-label={tx("Inspector Tabs")}>
         <button
           type="button"
-          className={clsx(styles.railBtn, inspectorOpen && inspectorTab === "details" && styles.railBtnActive)}
+          className={clsx(styles.railBtn, rightInspectorOpen && inspectorTab === "project" && styles.railBtnActive)}
+          title={tx("Project Tree")}
+          aria-label={tx("Project Tree")}
+          onClick={() => selectRailTab("project")}
+        >
+          <Icon name="toolwindow-project" size={18} />
+        </button>
+        <button
+          type="button"
+          className={clsx(styles.railBtn, rightInspectorOpen && inspectorTab === "details" && styles.railBtnActive)}
           title={tx("Session Details")}
           aria-label={tx("Session Details")}
           onClick={() => selectRailTab("details")}
@@ -3374,7 +3820,7 @@ export function TangWorksWorkbenchView() {
         </button>
         <button
           type="button"
-          className={clsx(styles.railBtn, inspectorOpen && inspectorTab === "mcp" && styles.railBtnActive)}
+          className={clsx(styles.railBtn, rightInspectorOpen && inspectorTab === "mcp" && styles.railBtnActive)}
           title={tx("Built-in IDE MCP Server")}
           aria-label={tx("Built-in IDE MCP Server")}
           onClick={() => selectRailTab("mcp")}
@@ -3384,7 +3830,7 @@ export function TangWorksWorkbenchView() {
         </button>
         <button
           type="button"
-          className={clsx(styles.railBtn, inspectorOpen && inspectorTab === "terminal" && styles.railBtnActive)}
+          className={clsx(styles.railBtn, rightInspectorOpen && inspectorTab === "terminal" && styles.railBtnActive)}
           title={tx("Terminal")}
           aria-label={tx("Terminal")}
           onClick={() => selectRailTab("terminal")}
