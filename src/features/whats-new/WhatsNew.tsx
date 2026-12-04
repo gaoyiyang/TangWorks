@@ -14,7 +14,8 @@ import type { EditorInput } from "@/workbench/contributions";
 import { setShowAfterUpdate, type WhatsNewData } from "./model";
 import styles from "./WhatsNew.module.css";
 
-const RELEASES = "https://github.com/l0ng-ai/openidea/releases";
+// 指向 TangWorks 自身仓库的发布页，不再跳转到上游 OpenIDEA。
+const RELEASES = "https://github.com/gaoyiyang/TangWorks/releases";
 
 function releasePage(version: string) {
   return version ? RELEASES + "/tag/v" + version : RELEASES;

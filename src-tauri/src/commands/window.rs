@@ -639,14 +639,12 @@ pub(crate) fn update_endpoint_env() -> Option<String> {
     std::env::var("OPENIDEA_UPDATE_ENDPOINT").ok().filter(|s| !s.trim().is_empty())
 }
 
-/// Whether an update endpoint is configured: `plugins.updater.endpoints` in
-/// tauri.conf.json, or the `OPENIDEA_UPDATE_ENDPOINT` environment variable. Empty by
-/// default, and "Check for Updates…" is hidden then.
+/// TangWorks 禁用从上游 OpenIDEA 拉取/检查更新，因此移除上游端点与 CNB 镜像。
+/// 当 tauri.conf.json 的 `plugins.updater.endpoints` 为空时返回 `false`，
+/// 进而自动隐藏菜单项、设置页“更新”并禁用启动/定时检查更新。
 pub fn updates_configured<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
     !config_endpoints(app).is_empty() || update_endpoint_env().is_some()
 }
-
-const CNB_ENDPOINT: &str = "https://cnb.cool/l0ng-ai/openidea/-/releases/latest/download/latest.json";
 
 fn config_endpoints<R: tauri::Runtime>(app: &AppHandle<R>) -> Vec<String> {
     app.config()
@@ -655,29 +653,19 @@ fn config_endpoints<R: tauri::Runtime>(app: &AppHandle<R>) -> Vec<String> {
         .get("updater")
         .and_then(|u| u.get("endpoints"))
         .and_then(|e| e.as_array())
-        .map(|e| e.iter().filter_map(|u| u.as_str().map(String::from)).collect())
+        .map(|e| {
+            e.iter()
+                .filter_map(|u| u.as_str().map(String::from))
+                // 过滤掉任何指向原版 OpenIDEA 仓库的更新端点，避免误拉取上游包。
+                .filter(|u| !u.contains("l0ng-ai/openidea"))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
-/// Nightly builds (`x.y.z-nightly.…`, nightly.yml) update from the nightly channel's manifest
-/// only: the CNB mirror carries stable releases.
-fn is_nightly(version: &str) -> bool {
-    version.contains("-nightly.")
-}
-
-/// The endpoints tried in order: `source` first, the other source when it fails or has
-/// no manifest. Bundles are signed, so either source's manifest and downloads verify.
-/// No official endpoint (a build without updates) means no mirror either, and a nightly
-/// build of `version` has no mirror.
-fn source_endpoints(official: Vec<String>, source: UpdateSource, version: &str) -> Vec<String> {
-    if official.is_empty() || is_nightly(version) {
-        return official;
-    }
-    let mirror = vec![CNB_ENDPOINT.to_string()];
-    match source {
-        UpdateSource::Github => [official, mirror].concat(),
-        UpdateSource::Cnb => [mirror, official].concat(),
-    }
+/// 仅返回显式配置的自有更新端点，不再附加上游 OpenIDEA 的 CNB 镜像地址。
+fn source_endpoints(official: Vec<String>, _source: UpdateSource, _version: &str) -> Vec<String> {
+    official.into_iter().filter(|u| !u.contains("l0ng-ai/openidea")).collect()
 }
 
 /// Bounds connection establishment (TCP and TLS) for the updater. reqwest divides this
@@ -1033,26 +1021,14 @@ mod tests {
     }
 
     #[test]
-    fn chosen_source_is_tried_first_and_the_other_after_it() {
-        let github = "https://github.com/l0ng-ai/openidea/releases/latest/download/latest.json".to_string();
-        assert_eq!(
-            source_endpoints(vec![github.clone()], UpdateSource::Github, "0.1.55"),
-            [github.clone(), CNB_ENDPOINT.into()]
-        );
-        assert_eq!(source_endpoints(vec![github.clone()], UpdateSource::Cnb, "0.1.55"), [CNB_ENDPOINT.into(), github]);
-        // A build without an update endpoint stays without one.
-        assert!(source_endpoints(Vec::new(), UpdateSource::Cnb, "0.1.55").is_empty());
-    }
+    fn openidea_upstream_endpoints_are_filtered_out() {
+        let upstream = "https://github.com/l0ng-ai/openidea/releases/latest/download/latest.json".to_string();
+        assert!(source_endpoints(vec![upstream], UpdateSource::Github, "0.0.1").is_empty());
+        assert!(source_endpoints(Vec::new(), UpdateSource::Cnb, "0.0.1").is_empty());
 
-    #[test]
-    fn nightly_builds_update_from_the_nightly_manifest_only() {
-        let nightly = "https://github.com/l0ng-ai/openidea/releases/download/nightly/latest.json".to_string();
-        for source in [UpdateSource::Github, UpdateSource::Cnb] {
-            assert_eq!(
-                source_endpoints(vec![nightly.clone()], source, "0.1.56-nightly.20261130"),
-                std::slice::from_ref(&nightly)
-            );
-        }
+        let custom = "https://example.com/tangworks/latest.json".to_string();
+        assert_eq!(source_endpoints(vec![custom.clone()], UpdateSource::Github, "0.0.1"), vec![custom.clone()]);
+        assert_eq!(source_endpoints(vec![custom.clone()], UpdateSource::Cnb, "0.0.1"), vec![custom]);
     }
 
     #[test]
