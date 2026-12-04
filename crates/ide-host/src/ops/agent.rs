@@ -617,6 +617,37 @@ pub async fn agent_cli_update_check(
     cli_update(host, window, provider, None, request).await
 }
 
+/// 流式安装内置 CLI，将 npm 的每一行标准输出/错误日志实时推送到前端终端面板
+#[command(trust = trusted)]
+pub async fn agent_cli_install_streamed(
+    host: &Host,
+    window: &str,
+    provider: String,
+    request: RequestId,
+    on_log: Channel<String>,
+) -> IdeResult<AgentCliInstallResult> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let installing = Installing::begin(&provider)?;
+    let cancel = host.begin_project_request(window, request);
+    let projects = host.projects();
+    let result = blocking(move || {
+        let _installing = installing;
+        let result = project.agents.cli_install_streamed(&provider, &cancel, &|line| {
+            let _ = on_log.send(line.to_string());
+        })?;
+        if matches!(result, AgentCliInstallResult::Installed) {
+            for p in &projects {
+                p.agents.reload_providers();
+            }
+        }
+        Ok(result)
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 /// Installs a missing built-in CLI on the project host using the command shown in Agent Setup.
 #[command(trust = trusted)]
 pub async fn agent_cli_install(
@@ -2873,6 +2904,7 @@ ide_command::domain!(
     agent_context_usage,
     agent_changes,
     agent_cli_install,
+    agent_cli_install_streamed,
     agent_cli_update,
     agent_automation_delete,
     agent_automation_export_markdown,

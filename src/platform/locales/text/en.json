@@ -5521,5 +5521,20 @@
   "Show archived sessions": "Show archived sessions",
   "Auto-archive inactive (days)": "Auto-archive inactive (days)",
   "Auto-delete archived (days)": "Auto-delete archived (days)",
-  "Delete Archived Conversation": "Delete Archived Conversation"
+  "Delete Archived Conversation": "Delete Archived Conversation",
+  "Agent SDK Management": "Agent SDK Management",
+  "Manage Agent SDK connections, status, environment variables, configuration, and version preflight.": "Manage Agent SDK connections, status, environment variables, configuration, and version preflight.",
+  "Agent List": "Agent List",
+  "Preflight checks": "Preflight checks",
+  "Diagnose": "Diagnose",
+  "Version Status": "Version Status",
+  "Install Log": "Install Log",
+  "Save Environment Variables": "Save Environment Variables",
+  "Saved": "Saved",
+  "No matching agents.": "No matching agents.",
+  "Name (e.g. My Agent)": "Name (e.g. My Agent)",
+  "Command (e.g. my-agent)": "Command (e.g. my-agent)",
+  "Arguments (e.g. --acp)": "Arguments (e.g. --acp)",
+  "Installed and ready on PATH.": "Installed and ready on PATH.",
+  "CLI not found on PATH. Click Install CLI above.": "CLI not found on PATH. Click Install CLI above."
 }

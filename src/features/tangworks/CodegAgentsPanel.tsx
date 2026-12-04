@@ -98,6 +98,7 @@ export function CodegAgentsPanel({
   const [registryById, setRegistryById] = useState<Map<string, RegistryAgent>>(() => new Map());
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [installMessage, setInstallMessage] = useState<string>("");
+  const [installLogs, setInstallLogs] = useState<string[]>([]);
   const installReqRef = useRef<RequestId | null>(null);
 
   // 新增自定义 ACP / CLI 智能体表单
@@ -236,23 +237,29 @@ export function CodegAgentsPanel({
     };
   }, []);
 
-  /** 未安装智能体一键安装（优先走内置 npm CLI 安装器，其次走 ACP Registry 安装） */
+  /** 未安装智能体一键安装（使用流式 CLI 安装器，实时输出 npm 每行日志，不再吞掉报错） */
   const handleInstallAgent = async (p: AgentProvider_Serialize) => {
     if (installingId) return;
     const req = nextRequestId();
     installReqRef.current = req;
     setInstallingId(p.id);
     setInstallMessage(tx("Installing…"));
+    setInstallLogs([`> Installing ${p.name}…`]);
     setError(null);
     try {
       if (p.cliInstallCommand) {
-        const res = await call(commands.agentCliInstall(p.id, p.cliInstallCommand, req));
+        const ch = new Channel<string>();
+        ch.onmessage = (line) => {
+          setInstallMessage(line);
+          setInstallLogs((prev) => [...prev.slice(-120), line]);
+        };
+        const res = await call(commands.agentCliInstallStreamed(p.id, req, ch));
         if (res.status === "nodeRequired") {
           setError(tx("Install Node.js with npm on the project host, then try again."));
           return;
         }
         if (res.status === "error") {
-          setError(tx`npm could not complete the operation (${res.code}).`);
+          setError(res.code);
           return;
         }
         await loadProviders();
@@ -263,7 +270,10 @@ export function CodegAgentsPanel({
         const ch = new Channel<InstallEvent>();
         ch.onmessage = (ev) => {
           const msg = ev.type === "progress" ? ev.message : ev.text;
-          if (msg) setInstallMessage(msg);
+          if (msg) {
+            setInstallMessage(msg);
+            setInstallLogs((prev) => [...prev.slice(-120), msg]);
+          }
         };
         await call(commands.agentRegistryInstall(p.id, req, ch));
         await loadProviders();
@@ -317,7 +327,42 @@ export function CodegAgentsPanel({
         </div>
       </div>
 
-      {error && <div className={styles.errorBanner}>{error}</div>}
+      {error && (
+        <div className={styles.errorBanner}>
+          <span className={styles.errorBannerText}>{error}</span>
+        </div>
+      )}
+
+      {installLogs.length > 0 && (
+        <div className={styles.customAgentForm}>
+          <div className={styles.sectionHeader}>
+            <span className={styles.sectionLabel}>
+              {installingId && <Spinner size={11} />} <T>Install Log</T>
+            </span>
+            <Button size="small" onClick={() => setInstallLogs([])}>
+              <T>Clear</T>
+            </Button>
+          </div>
+          <pre
+            style={{
+              margin: 0,
+              padding: "var(--space-2)",
+              maxHeight: "160px",
+              overflow: "auto",
+              borderRadius: "var(--radius-sm, 6px)",
+              background: "hsl(222 18% 12%)",
+              color: "hsl(210 20% 88%)",
+              fontFamily: "var(--font-code)",
+              fontSize: "11.5px",
+              lineHeight: 1.45,
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-all",
+            }}
+          >
+            {installLogs.join("\n")}
+          </pre>
+        </div>
+      )}
 
       {addingCustom && (
         <div className={styles.customAgentForm}>

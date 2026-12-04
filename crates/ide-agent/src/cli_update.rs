@@ -63,6 +63,71 @@ pub(crate) fn package(id: &str) -> Option<&'static str> {
 }
 
 impl AgentManager {
+    /// Installs the built-in CLI into an npm prefix owned by the IDE on this host, streaming every log line.
+    pub fn cli_install_streamed(
+        &self,
+        id: &str,
+        cancel: &CancellationToken,
+        on_log: &(dyn Fn(&str) + Send + Sync),
+    ) -> IdeResult<AgentCliInstallResult> {
+        use AgentCliInstallResult::*;
+        let spec = self.shared.paths.provider_specs().into_iter().find(|spec| spec.id == id);
+        let (Some(spec), Some(pkg), Some(builtin)) = (spec, package(id), provider::builtin_spec(id)) else {
+            return Err(IdeError::invalid("This agent has no built-in CLI installer"));
+        };
+        if spec.source != AgentSource::Builtin || spec.command != builtin.command {
+            return Err(IdeError::invalid("This agent has no built-in CLI installer"));
+        }
+        let prefix = self.shared.paths.cli_dir.join(id);
+        if provider::installed_with_env(spec.executable(), &spec.env) {
+            on_log("CLI is already installed and ready.");
+            return Ok(Installed);
+        }
+        let search = ide_core::tool_path::search_path();
+        let Some(npm) = ide_core::process::find_executable("npm", &search)
+            .filter(|_| ide_core::process::find_executable("node", &search).is_some())
+        else {
+            on_log("Node.js / npm was not found on PATH.");
+            return Ok(NodeRequired);
+        };
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let _lock = lock_prefix(&prefix)?;
+        if managed_cli(&prefix, pkg, &builtin.command).is_some() {
+            on_log("Managed CLI is already installed.");
+            return Ok(Installed);
+        }
+        let installation = Installation::at(&prefix, pkg, &builtin.command);
+        let marker = prefix.join(INSTALLED_MARKER);
+        if marker.exists() {
+            fs::remove_file(&marker)?;
+        }
+        let pkg_spec = format!("{pkg}@latest");
+        let prefix_str = prefix.to_string_lossy().into_owned();
+        let args = install_args(&prefix_str, &pkg_spec);
+        on_log(&format!("> {} {}", npm.display(), args.join(" ")));
+        match run_npm_streamed(&npm, &args, cancel, on_log) {
+            Err(error) if error.kind == ErrorKind::Unavailable => {
+                on_log(&format!("[error] {}", error.message));
+                return Ok(Error { code: error.message });
+            }
+            result => result?,
+        };
+        if installation.version(&installation.link, pkg, &builtin.command)?.is_none()
+            || !provider::installed_with_env(&installation.link.to_string_lossy(), &[])
+        {
+            on_log("[error] npm finished, but the installed CLI binary could not be verified.");
+            return Err(IdeError::invalid("npm installation verification failed"));
+        }
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        fs::write(marker, [])?;
+        on_log("Installation completed and verified.");
+        Ok(Installed)
+    }
+
     /// Installs the built-in CLI into an npm prefix owned by the IDE on this host.
     pub fn cli_install(
         &self,
@@ -303,21 +368,62 @@ fn maintain(
     Ok(Updated { current: offer.latest })
 }
 
+fn build_npm_command(npm: &Path, args: &[&str], loglevel: &str) -> Command {
+    // Windows 上 npm 为 npm.cmd 批处理脚本，通过 cmd /C 执行可避免 CreateProcess 直接启动 .cmd 失败或丢输出
+    let mut cmd = if cfg!(windows)
+        && npm
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+    {
+        let mut c = Command::new("cmd");
+        c.arg("/C").arg(npm);
+        c
+    } else {
+        Command::new(npm)
+    };
+    cmd.args(args)
+        .current_dir(npm.parent().unwrap_or_else(|| Path::new(".")))
+        .env("PATH", ide_core::tool_path::search_path())
+        .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
+        .env("NPM_CONFIG_LOGLEVEL", loglevel);
+    cmd
+}
+
+fn run_npm_streamed(
+    npm: &Path,
+    args: &[&str],
+    cancel: &CancellationToken,
+    on_log: &(dyn Fn(&str) + Send + Sync),
+) -> IdeResult<String> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let cmd = build_npm_command(npm, args, "notice");
+    ide_tools::run_streamed(cmd, cancel, &|ev| match ev {
+        ide_tools::InstallEvent::Line { text } => on_log(&text),
+        ide_tools::InstallEvent::Progress { message, .. } => on_log(&message),
+    })
+    .map_err(|e| {
+        if e.kind == ErrorKind::Cancelled {
+            return e;
+        }
+        // 保留 npm 的真实错误行（不再吞成笼统的 "npm"），便于用户在安装日志中定位原因
+        let detail = e.message.trim();
+        let summary = if detail.is_empty() { "npm exited with an error".to_string() } else { detail.to_string() };
+        IdeError::unavailable(summary)
+    })
+}
+
 fn run_npm(npm: &Path, args: &[&str], cancel: &CancellationToken) -> IdeResult<String> {
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    let mut cmd = Command::new(npm);
-    cmd.args(args)
-        .current_dir(npm.parent().unwrap())
-        .env("PATH", ide_core::tool_path::search_path())
-        .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
-        .env("NPM_CONFIG_LOGLEVEL", "error");
+    let cmd = build_npm_command(npm, args, "error");
     ide_tools::run_streamed(cmd, cancel, &|_| {}).map_err(|e| {
         if e.kind == ErrorKind::Cancelled {
             return e;
         }
-        // npm diagnostics can contain private registry URLs; expose only known codes.
         let code = e
             .message
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
@@ -327,7 +433,10 @@ fn run_npm(npm: &Path, args: &[&str], cancel: &CancellationToken) -> IdeResult<S
                     "EACCES" | "EPERM" | "EROFS" | "ENOTFOUND" | "EAI_AGAIN" | "ETIMEDOUT" | "E404" | "E401" | "E403"
                 )
             })
-            .unwrap_or("npm");
+            .unwrap_or_else(|| {
+                let trimmed = e.message.trim();
+                if trimmed.is_empty() { "npm" } else { trimmed }
+            });
         IdeError::unavailable(code)
     })
 }

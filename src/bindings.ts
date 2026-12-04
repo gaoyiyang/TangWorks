@@ -60,6 +60,8 @@ export const commands = {
 "lastTurn" | null) => typedError<AgentChange[], IdeError>(__TAURI_INVOKE("agent_changes", { task, view })),
 	/**  Installs a missing built-in CLI on the project host using the command shown in Agent Setup. */
 	agentCliInstall: (provider: string, approvedCommand: string, request: RequestId) => typedError<AgentCliInstallResult, IdeError>(__TAURI_INVOKE("agent_cli_install", { provider, approvedCommand, request })),
+	/**  流式安装内置 CLI，将 npm 的每一行标准输出/错误日志实时推送到前端终端面板 */
+	agentCliInstallStreamed: (provider: string, request: RequestId, onLog: Channel<string>) => typedError<AgentCliInstallResult, IdeError>(__TAURI_INVOKE("agent_cli_install_streamed", { provider, request, onLog })),
 	/**  Installs the exact version offered if the selected installation still matches. */
 	agentCliUpdate: (provider: string, offer: AgentCliOffer, request: RequestId) => typedError<AgentCliUpdateResult, IdeError>(__TAURI_INVOKE("agent_cli_update", { provider, offer, request })),
 	/**  Checks the selected installation without modifying it. */

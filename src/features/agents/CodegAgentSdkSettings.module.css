@@ -1,0 +1,460 @@
+/* 1:1 复刻 Codeg「Agent SDK 管理」设置页样式（纯 CSS token，适配 Islands Light / Dark） */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  height: 100%;
+  min-height: 0;
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.subtitle {
+  margin: 4px 0 0;
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex: none;
+}
+
+.customForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2-5);
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface, var(--bg-editor));
+}
+
+.customFormRow {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.customFormActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-1-5);
+}
+
+.errorBanner {
+  padding: var(--space-1-5) var(--space-2-5);
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
+
+.split {
+  display: grid;
+  grid-template-columns: 256px minmax(0, 1fr);
+  gap: var(--space-3);
+  flex: 1;
+  min-height: 440px;
+}
+
+.listCard,
+.detailCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2-5);
+  border-radius: var(--radius-md, 12px);
+  border: 1px solid var(--border);
+  background: var(--bg-surface, var(--bg-editor));
+  min-height: 0;
+}
+
+.detailCard {
+  overflow-y: auto;
+  padding: var(--space-3-5, 16px);
+  gap: var(--space-3);
+}
+
+.listHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.listTitle {
+  font-size: var(--fs-small);
+  font-weight: 500;
+  color: var(--fg-muted);
+}
+
+.searchInput,
+.input {
+  width: 100%;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-editor);
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: var(--fs-small);
+  box-sizing: border-box;
+}
+
+.searchInput:focus,
+.input:focus,
+.envTextarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.listScroll {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  padding-right: 2px;
+}
+
+.agentItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2) var(--space-2-5);
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border);
+  background: var(--bg-editor);
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.agentItem:hover {
+  background: var(--bg-hover);
+}
+
+.agentItemActive {
+  border-color: var(--accent);
+  background: var(--bg-selected);
+}
+
+.agentIcon {
+  flex: none;
+}
+
+.agentItemName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.onlineDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success, hsl(145 60% 42%));
+  flex: none;
+}
+
+.statusPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  flex: none;
+}
+
+.pillPass {
+  color: var(--success, hsl(145 60% 38%));
+  background: color-mix(in srgb, var(--success, hsl(145 60% 42%)) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--success, hsl(145 60% 42%)) 35%, transparent);
+}
+
+.pillFail {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+}
+
+.pillChecking {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.emptyDetail {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.detailHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.detailTitleRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.detailName {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.kindBadge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-family: var(--font-code);
+}
+
+.detailHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.detailDesc {
+  margin: calc(var(--space-1) * -1) 0 0;
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+  font-family: var(--font-code);
+}
+
+.preflightHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.preflightCount {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--fs-small);
+  font-weight: 500;
+  color: var(--fg-muted);
+}
+
+.preflightBtns {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.checkList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.checkCard {
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border);
+  background: var(--bg-editor);
+  overflow: hidden;
+}
+
+.checkRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+  padding: var(--space-2) var(--space-2-5);
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: var(--fs-small);
+  text-align: left;
+  cursor: pointer;
+}
+
+.checkRow:hover {
+  background: var(--bg-hover);
+}
+
+.checkLabel {
+  flex: 1;
+  font-weight: 500;
+}
+
+.checkTag {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.tagPass {
+  color: var(--success, hsl(145 60% 38%));
+}
+
+.tagFail {
+  color: var(--danger);
+}
+
+.checkDetail {
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+  word-break: break-all;
+}
+
+.installCmdHint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-1-5);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-hover);
+  font-family: var(--font-code);
+  font-size: 11px;
+}
+
+/* 实时安装终端日志框 */
+.logPanel {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border-strong);
+  overflow: hidden;
+}
+
+.logHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-1-5) var(--space-2-5);
+  background: var(--bg-hover);
+  border-bottom: 1px solid var(--border);
+}
+
+.logTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.logActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.logPre {
+  margin: 0;
+  padding: var(--space-2-5);
+  max-height: 200px;
+  overflow: auto;
+  background: hsl(222 18% 12%);
+  color: hsl(210 20% 88%);
+  font-family: var(--font-code);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.sectionBlock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.sectionLabel {
+  font-size: var(--fs-small);
+  font-weight: 500;
+  color: var(--fg-strong);
+}
+
+.envTextarea {
+  width: 100%;
+  padding: var(--space-2);
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-editor);
+  color: var(--fg);
+  font-family: var(--font-code);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.launchGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.fieldGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.saveBar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: auto;
+  padding-top: var(--space-1);
+}
+
+.saveNotice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--fs-small);
+  color: var(--success, hsl(145 60% 38%));
+}

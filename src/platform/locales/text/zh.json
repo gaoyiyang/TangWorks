@@ -12403,5 +12403,20 @@
   "Show archived sessions": "展示已归档会话",
   "Auto-archive inactive (days)": "自动归档未活跃 (天)",
   "Auto-delete archived (days)": "自动删除已归档 (天)",
-  "Delete Archived Conversation": "删除已归档会话"
+  "Delete Archived Conversation": "删除已归档会话",
+  "Agent SDK Management": "Agent SDK 管理",
+  "Manage Agent SDK connections, status, environment variables, configuration, and version preflight.": "管理各 Agent 的 SDK 连接、启用状态、环境变量、配置与版本预检。",
+  "Agent List": "Agent 列表",
+  "Preflight checks": "预检项",
+  "Diagnose": "诊断",
+  "Version Status": "版本状态",
+  "Install Log": "安装日志",
+  "Save Environment Variables": "保存环境变量",
+  "Saved": "已保存",
+  "No matching agents.": "没有匹配的智能体。",
+  "Name (e.g. My Agent)": "名称（例如 My Agent）",
+  "Command (e.g. my-agent)": "命令（例如 my-agent）",
+  "Arguments (e.g. --acp)": "参数（例如 --acp）",
+  "Installed and ready on PATH.": "已安装并在 PATH 中就绪。",
+  "CLI not found on PATH. Click Install CLI above.": "未在 PATH 中找到该 CLI，点击上方「安装 CLI」即可安装。"
 }
