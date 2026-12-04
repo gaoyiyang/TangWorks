@@ -12350,7 +12350,6 @@
   "Recent sessions limit": "最近会话显示条数",
   "Group recent by time": "按时间段分组",
   "Archive Conversation": "归档会话",
-  "No archived conversations.": "暂无已归档会话",
   "Unarchive Conversation": "取消归档",
   "Auto-injected": "已自动注入",
   "Adding folder…": "正在添加文件夹…",
@@ -12400,5 +12399,9 @@
   "Pet Marketplace": "宠物市场",
   "Search codex-pets.net marketplace…": "搜索 codex-pets.net 在线宠物…",
   "Browse Marketplace": "浏览市场",
-  "TangCat": "锐唐小蓝猫"
+  "TangCat": "锐唐小蓝猫",
+  "Show archived sessions": "展示已归档会话",
+  "Auto-archive inactive (days)": "自动归档未活跃 (天)",
+  "Auto-delete archived (days)": "自动删除已归档 (天)",
+  "Delete Archived Conversation": "删除已归档会话"
 }

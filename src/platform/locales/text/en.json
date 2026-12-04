@@ -5463,7 +5463,6 @@
   "Recent sessions limit": "Recent sessions limit",
   "Group recent by time": "Group recent by time",
   "Archive Conversation": "Archive Conversation",
-  "No archived conversations.": "No archived conversations.",
   "Unarchive Conversation": "Unarchive Conversation",
   "Auto-injected": "Auto-injected",
   "Adding folder…": "Adding folder…",
@@ -5517,5 +5516,10 @@
   "Pet Marketplace": "Pet Marketplace",
   "Search codex-pets.net marketplace…": "Search codex-pets.net marketplace…",
   "Browse Marketplace": "Browse Marketplace",
-  "TangCat": "TangCat"
+  "TangCat": "TangCat",
+  "Archived": "Archived",
+  "Show archived sessions": "Show archived sessions",
+  "Auto-archive inactive (days)": "Auto-archive inactive (days)",
+  "Auto-delete archived (days)": "Auto-delete archived (days)",
+  "Delete Archived Conversation": "Delete Archived Conversation"
 }

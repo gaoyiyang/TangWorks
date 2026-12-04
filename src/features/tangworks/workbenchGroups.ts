@@ -47,6 +47,16 @@ interface StoredWorkbenchState {
   recentGroupedByTime: boolean;
   /** 已归档的外部磁盘会话键（`${provider}:${sessionId}`） */
   archivedExternalIds: string[];
+  /** 已删除的外部磁盘会话键（必须先归档再删除，删除后不再展示） */
+  deletedExternalIds: string[];
+  /** 归档时间戳记录（key: `live:<taskId>` 或 `ext:<provider>:<sessionId>` -> ms），供自动删除已归档 N 天会话使用 */
+  archivedAt: Record<string, number>;
+  /** 是否在左侧项目树/聊天/最近列表中展示已归档会话（默认关闭，不单独分区） */
+  showArchivedSessions: boolean;
+  /** 自动归档 N 天未活跃会话（0 表示关闭） */
+  autoArchiveDays: number;
+  /** 自动删除已归档 N 天会话（0 表示关闭） */
+  autoDeleteArchivedDays: number;
   /** key: 规范化项目路径 -> value: 颜色标记 */
   projectColors: Record<string, WorkbenchColorTag>;
   /** key: 自定义分组 ID -> value: 颜色标记 */
@@ -72,6 +82,11 @@ function defaultState(): StoredWorkbenchState {
     recentSessionLimit: DEFAULT_RECENT_SESSION_LIMIT,
     recentGroupedByTime: true,
     archivedExternalIds: [],
+    deletedExternalIds: [],
+    archivedAt: {},
+    showArchivedSessions: false,
+    autoArchiveDays: 0,
+    autoDeleteArchivedDays: 0,
     projectColors: {},
     groupColors: {},
   };
@@ -98,6 +113,26 @@ function loadStored(): StoredWorkbenchState {
       archivedExternalIds: Array.isArray(parsed.archivedExternalIds)
         ? parsed.archivedExternalIds.filter((x): x is string => typeof x === "string" && x.length > 0)
         : [],
+      deletedExternalIds: Array.isArray(parsed.deletedExternalIds)
+        ? parsed.deletedExternalIds.filter((x): x is string => typeof x === "string" && x.length > 0)
+        : [],
+      archivedAt:
+        parsed.archivedAt && typeof parsed.archivedAt === "object"
+          ? Object.fromEntries(
+              Object.entries(parsed.archivedAt).filter(
+                ([k, v]) => typeof k === "string" && typeof v === "number" && Number.isFinite(v),
+              ),
+            )
+          : {},
+      showArchivedSessions: typeof parsed.showArchivedSessions === "boolean" ? parsed.showArchivedSessions : false,
+      autoArchiveDays:
+        typeof parsed.autoArchiveDays === "number" && Number.isFinite(parsed.autoArchiveDays)
+          ? Math.max(0, Math.min(3650, Math.floor(parsed.autoArchiveDays)))
+          : 0,
+      autoDeleteArchivedDays:
+        typeof parsed.autoDeleteArchivedDays === "number" && Number.isFinite(parsed.autoDeleteArchivedDays)
+          ? Math.max(0, Math.min(3650, Math.floor(parsed.autoDeleteArchivedDays)))
+          : 0,
       projectColors: sanitizeColorMap(parsed.projectColors),
       groupColors: sanitizeColorMap(parsed.groupColors),
     };
@@ -132,10 +167,20 @@ interface WorkbenchGroupsStore extends StoredWorkbenchState {
   setRecentSessionLimit: (limit: number) => void;
   /** 切换「最近」分区是否按时间段分组 */
   setRecentGroupedByTime: (grouped: boolean) => void;
-  /** 归档外部 CLI 会话 */
+  /** 归档外部 CLI 会话（同时记录归档时间戳） */
   archiveExternal: (extKey: string) => void;
   /** 取消归档外部 CLI 会话 */
   unarchiveExternal: (extKey: string) => void;
+  /** 删除已归档的外部 CLI 会话（强制要求先归档才能删除） */
+  deleteArchivedExternal: (extKey: string) => void;
+  /** 记录或清除实时任务的归档时间戳 */
+  markLiveArchived: (taskId: string, archived: boolean) => void;
+  /** 切换是否在左侧列表中展示已归档会话 */
+  setShowArchivedSessions: (show: boolean) => void;
+  /** 设置自动归档 N 天未活跃会话（0 = 关闭） */
+  setAutoArchiveDays: (days: number) => void;
+  /** 设置自动删除已归档 N 天会话（0 = 关闭） */
+  setAutoDeleteArchivedDays: (days: number) => void;
   /** 为项目设置或清除颜色标记 */
   setProjectColor: (projectPath: string, color: WorkbenchColorTag | null) => void;
   /** 为自定义分组设置或清除颜色标记 */
@@ -154,6 +199,11 @@ function extractStored(s: WorkbenchGroupsStore): StoredWorkbenchState {
     recentSessionLimit: s.recentSessionLimit,
     recentGroupedByTime: s.recentGroupedByTime,
     archivedExternalIds: s.archivedExternalIds,
+    deletedExternalIds: s.deletedExternalIds,
+    archivedAt: s.archivedAt,
+    showArchivedSessions: s.showArchivedSessions,
+    autoArchiveDays: s.autoArchiveDays,
+    autoDeleteArchivedDays: s.autoDeleteArchivedDays,
     projectColors: s.projectColors,
     groupColors: s.groupColors,
   };
@@ -288,23 +338,72 @@ export const useWorkbenchGroups = create<WorkbenchGroupsStore>((set) => ({
   },
 
   archiveExternal: (extKey) => {
-    set((s) =>
-      persist({
+    set((s) => {
+      const archivedAt = { ...s.archivedAt };
+      if (!archivedAt[`ext:${extKey}`]) archivedAt[`ext:${extKey}`] = Date.now();
+      return persist({
         ...extractStored(s),
         archivedExternalIds: s.archivedExternalIds.includes(extKey)
           ? s.archivedExternalIds
           : [...s.archivedExternalIds, extKey],
-      }),
-    );
+        archivedAt,
+      });
+    });
   },
 
   unarchiveExternal: (extKey) => {
-    set((s) =>
-      persist({
+    set((s) => {
+      const archivedAt = { ...s.archivedAt };
+      delete archivedAt[`ext:${extKey}`];
+      return persist({
         ...extractStored(s),
         archivedExternalIds: s.archivedExternalIds.filter((k) => k !== extKey),
-      }),
-    );
+        archivedAt,
+      });
+    });
+  },
+
+  deleteArchivedExternal: (extKey) => {
+    set((s) => {
+      // 强制规则：必须先归档才能删除
+      if (!s.archivedExternalIds.includes(extKey)) return s;
+      const archivedAt = { ...s.archivedAt };
+      delete archivedAt[`ext:${extKey}`];
+      return persist({
+        ...extractStored(s),
+        archivedExternalIds: s.archivedExternalIds.filter((k) => k !== extKey),
+        deletedExternalIds: s.deletedExternalIds.includes(extKey)
+          ? s.deletedExternalIds
+          : [...s.deletedExternalIds, extKey],
+        archivedAt,
+      });
+    });
+  },
+
+  markLiveArchived: (taskId, archived) => {
+    set((s) => {
+      const archivedAt = { ...s.archivedAt };
+      if (archived) {
+        if (!archivedAt[`live:${taskId}`]) archivedAt[`live:${taskId}`] = Date.now();
+      } else {
+        delete archivedAt[`live:${taskId}`];
+      }
+      return persist({ ...extractStored(s), archivedAt });
+    });
+  },
+
+  setShowArchivedSessions: (showArchivedSessions) => {
+    set((s) => persist({ ...extractStored(s), showArchivedSessions }));
+  },
+
+  setAutoArchiveDays: (days) => {
+    const clean = Number.isFinite(days) ? Math.max(0, Math.min(3650, Math.floor(days))) : 0;
+    set((s) => persist({ ...extractStored(s), autoArchiveDays: clean }));
+  },
+
+  setAutoDeleteArchivedDays: (days) => {
+    const clean = Number.isFinite(days) ? Math.max(0, Math.min(3650, Math.floor(days))) : 0;
+    set((s) => persist({ ...extractStored(s), autoDeleteArchivedDays: clean }));
   },
 
   setProjectColor: (projectPath, color) => {

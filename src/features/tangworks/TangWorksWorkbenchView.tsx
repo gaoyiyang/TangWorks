@@ -107,6 +107,9 @@ function writeWorkbenchCache(snap: WorkbenchSnapshot): number {
 }
 const FOCUS_REFRESH_COOLDOWN_MS = 60_000;
 const LIMIT_PRESETS = [5, 10, 20, 50, 0] as const;
+const AUTO_ARCHIVE_DAY_PRESETS = [0, 7, 14, 30] as const;
+const AUTO_DELETE_DAY_PRESETS = [0, 7, 30, 90] as const;
+const DAY_MS = 86_400_000;
 
 type TimeBucketKey = "inProgress" | "today" | "yesterday" | "last7Days" | "last30Days" | "older";
 
@@ -247,8 +250,8 @@ export function TangWorksWorkbenchView() {
   const localTasksRef = useRef<Map<string, AgentTask>>(new Map());
   const refreshingRef = useRef(false);
 
-  // 左侧四大折叠分区（文件夹 / 聊天 / 最近 / 已归档）+ 自定义分组 + 显示条数 + 归档状态
-  const [sectionsOpen, setSectionsOpen] = useState({ folders: true, chats: true, recent: true, archived: false });
+  // 左侧三大折叠分区（文件夹 / 聊天 / 最近，已归档会话按开关原位展示，不再单独分区）+ 自定义分组 + 显示与归档生命周期配置
+  const [sectionsOpen, setSectionsOpen] = useState({ folders: true, chats: true, recent: true });
   const customGroups = useWorkbenchGroups((s) => s.groups);
   const groupAssignments = useWorkbenchGroups((s) => s.assignments);
   const pinnedWorktrees = useWorkbenchGroups((s) => s.pinnedWorktrees);
@@ -257,6 +260,11 @@ export function TangWorksWorkbenchView() {
   const recentSessionLimit = useWorkbenchGroups((s) => s.recentSessionLimit);
   const recentGroupedByTime = useWorkbenchGroups((s) => s.recentGroupedByTime);
   const archivedExternalIds = useWorkbenchGroups((s) => s.archivedExternalIds);
+  const deletedExternalIds = useWorkbenchGroups((s) => s.deletedExternalIds);
+  const archivedAt = useWorkbenchGroups((s) => s.archivedAt);
+  const showArchivedSessions = useWorkbenchGroups((s) => s.showArchivedSessions);
+  const autoArchiveDays = useWorkbenchGroups((s) => s.autoArchiveDays);
+  const autoDeleteArchivedDays = useWorkbenchGroups((s) => s.autoDeleteArchivedDays);
   const projectColors = useWorkbenchGroups((s) => s.projectColors);
   const groupColors = useWorkbenchGroups((s) => s.groupColors);
   const createGroup = useWorkbenchGroups((s) => s.createGroup);
@@ -272,6 +280,11 @@ export function TangWorksWorkbenchView() {
   const setRecentGroupedByTime = useWorkbenchGroups((s) => s.setRecentGroupedByTime);
   const archiveExternal = useWorkbenchGroups((s) => s.archiveExternal);
   const unarchiveExternal = useWorkbenchGroups((s) => s.unarchiveExternal);
+  const deleteArchivedExternal = useWorkbenchGroups((s) => s.deleteArchivedExternal);
+  const markLiveArchived = useWorkbenchGroups((s) => s.markLiveArchived);
+  const setShowArchivedSessions = useWorkbenchGroups((s) => s.setShowArchivedSessions);
+  const setAutoArchiveDays = useWorkbenchGroups((s) => s.setAutoArchiveDays);
+  const setAutoDeleteArchivedDays = useWorkbenchGroups((s) => s.setAutoDeleteArchivedDays);
   const setProjectColor = useWorkbenchGroups((s) => s.setProjectColor);
   const setGroupColor = useWorkbenchGroups((s) => s.setGroupColor);
 
@@ -586,6 +599,7 @@ export function TangWorksWorkbenchView() {
   }, [visibleProjects, customGroups, groupAssignments, projectColors, groupColors]);
 
   const archivedExtSet = useMemo(() => new Set(archivedExternalIds), [archivedExternalIds]);
+  const deletedExtSet = useMemo(() => new Set(deletedExternalIds), [deletedExternalIds]);
 
   /** 合并工作台快照任务与实时 useAgents 任务（实时任务优先覆盖，新建/标题更新/状态变化零延迟同步） */
   const allTasks = useMemo(() => {
@@ -608,7 +622,7 @@ export function TangWorksWorkbenchView() {
 
     const tasksByPath = new Map<string, AgentTask[]>();
     for (const task of tasks) {
-      if (task.status === "archived") continue;
+      if (!showArchivedSessions && task.status === "archived") continue;
       const key = normPath(task.cwd || task.projectRoot);
       const list = tasksByPath.get(key) ?? [];
       list.push(task);
@@ -649,16 +663,20 @@ export function TangWorksWorkbenchView() {
         const liveTasks = tasks
           .filter(
             (t) =>
-              t.status !== "archived" &&
+              (showArchivedSessions || t.status !== "archived") &&
               (normPath(t.cwd) === wtKey ||
                 (wt.main && normPath(t.projectRoot) === wtKey && !tasksByPath.has(normPath(t.cwd)))),
           )
           .sort((a, b) => (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0));
 
-        const unarchivedExt = wt.externalSessions.filter((s) => !archivedExtSet.has(`${s.provider}:${s.sessionId}`));
+        const visibleExt = wt.externalSessions.filter((s) => {
+          const extKey = `${s.provider}:${s.sessionId}`;
+          if (deletedExtSet.has(extKey)) return false;
+          return showArchivedSessions || !archivedExtSet.has(extKey);
+        });
 
-        // Codeg 按需工作树策略：未搜索时，非主工作树只有在被引入（pinned）或拥有未归档会话且未被移除时才展示
-        const hasSessions = liveTasks.length > 0 || unarchivedExt.length > 0;
+        // Codeg 按需工作树策略：未搜索时，非主工作树只有在被引入（pinned）或拥有可见会话且未被移除时才展示
+        const hasSessions = liveTasks.length > 0 || visibleExt.length > 0;
         const isIntroduced = wt.main || pinnedSet.has(wtKey) || (hasSessions && !dismissedSet.has(wtKey));
         if (!q && !isIntroduced) continue;
 
@@ -671,8 +689,8 @@ export function TangWorksWorkbenchView() {
           ? liveTasks
           : liveTasks.filter((t) => t.title.toLowerCase().includes(q) || t.provider.toLowerCase().includes(q));
         const filteredExt = wtHit
-          ? unarchivedExt
-          : unarchivedExt.filter((s) => s.title.toLowerCase().includes(q) || s.provider.toLowerCase().includes(q));
+          ? visibleExt
+          : visibleExt.filter((s) => s.title.toLowerCase().includes(q) || s.provider.toLowerCase().includes(q));
 
         if (wtHit || filteredLive.length > 0 || filteredExt.length > 0) {
           matchedWorktrees.push({ wt, liveTasks: filteredLive, extSessions: filteredExt });
@@ -701,24 +719,26 @@ export function TangWorksWorkbenchView() {
     allTasks,
     archivedExtSet,
     customGroups,
+    deletedExtSet,
     dismissedWorktrees,
     groupAssignments,
     pinnedWorktrees,
+    showArchivedSessions,
     treeQuery,
     visibleProjects,
   ]);
 
-  /** Codeg「聊天」分区：所有未归档的实时多 Agent 会话 */
+  /** Codeg「聊天」分区：实时多 Agent 会话（受「展示已归档会话」配置控制） */
   const liveChats = useMemo(() => {
     const q = treeQuery.trim().toLowerCase();
     const list = allTasks
-      .filter((t) => t.status !== "archived")
+      .filter((t) => showArchivedSessions || t.status !== "archived")
       .filter((t) => !q || t.title.toLowerCase().includes(q) || t.provider.toLowerCase().includes(q))
       .sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
     return !q && recentSessionLimit > 0 ? list.slice(0, recentSessionLimit) : list;
-  }, [allTasks, recentSessionLimit, treeQuery]);
+  }, [allTasks, recentSessionLimit, showArchivedSessions, treeQuery]);
 
-  /** Codeg「最近」分区：跨全部项目与 Worktree 最近 N 条未归档会话（支持自定义 N 与按时间段分组） */
+  /** Codeg「最近」分区：跨全部项目与 Worktree 最近 N 条会话（按配置决定是否包含已归档会话） */
   const recentTimeline = useMemo(() => {
     const q = treeQuery.trim().toLowerCase();
     type RecentItem =
@@ -730,22 +750,26 @@ export function TangWorksWorkbenchView() {
           projectLabel: string;
           updatedMs: number;
           busy: boolean;
+          archived: boolean;
           task: AgentTask;
         }
       | {
           kind: "external";
           key: string;
+          extKey: string;
           title: string;
           provider: string;
           projectLabel: string;
           updatedMs: number;
           busy: boolean;
+          archived: boolean;
           ext: ExternalSession;
           worktreeRoot: string;
         };
     const items: RecentItem[] = [];
     for (const task of allTasks) {
-      if (task.status === "archived") continue;
+      const archived = task.status === "archived";
+      if (!showArchivedSessions && archived) continue;
       items.push({
         kind: "live",
         key: `live:${task.id}`,
@@ -754,21 +778,27 @@ export function TangWorksWorkbenchView() {
         projectLabel: basename(task.cwd || task.projectRoot || ""),
         updatedMs: task.updatedMs ?? task.createdMs ?? 0,
         busy: task.status === "running" || task.status === "starting" || task.status === "needsInput",
+        archived,
         task,
       });
     }
     for (const proj of visibleProjects) {
       for (const wt of proj.worktrees) {
         for (const ext of wt.externalSessions) {
-          if (archivedExtSet.has(`${ext.provider}:${ext.sessionId}`)) continue;
+          const extKey = `${ext.provider}:${ext.sessionId}`;
+          if (deletedExtSet.has(extKey)) continue;
+          const archived = archivedExtSet.has(extKey);
+          if (!showArchivedSessions && archived) continue;
           items.push({
             kind: "external",
-            key: `ext:${ext.provider}:${ext.sessionId}`,
+            key: `ext:${extKey}`,
+            extKey,
             title: ext.title,
             provider: ext.provider,
             projectLabel: wt.branch ? `${proj.name}/${wt.branch}` : proj.name,
             updatedMs: ext.updatedMs ?? 0,
             busy: false,
+            archived,
             ext,
             worktreeRoot: wt.path,
           });
@@ -779,7 +809,7 @@ export function TangWorksWorkbenchView() {
       .filter((it) => !q || it.title.toLowerCase().includes(q) || it.projectLabel.toLowerCase().includes(q))
       .sort((a, b) => b.updatedMs - a.updatedMs);
     return !q && recentSessionLimit > 0 ? sorted.slice(0, recentSessionLimit) : sorted;
-  }, [allTasks, archivedExtSet, recentSessionLimit, treeQuery, visibleProjects]);
+  }, [allTasks, archivedExtSet, deletedExtSet, recentSessionLimit, showArchivedSessions, treeQuery, visibleProjects]);
 
   /** 按 Codeg 时间段分组的「最近」时间线 */
   const recentTimeGroups = useMemo(() => {
@@ -793,67 +823,6 @@ export function TangWorksWorkbenchView() {
     }
     return order.filter((k) => (map.get(k)?.length ?? 0) > 0).map((k) => ({ key: k, items: map.get(k)! }));
   }, [nowAnchorMs, recentTimeline]);
-
-  /** Codeg「已归档」分区：聚合所有已归档的实时会话与外部 CLI 会话，支持一键取消归档恢复 */
-  const archivedSessions = useMemo(() => {
-    const q = treeQuery.trim().toLowerCase();
-    type ArchivedItem =
-      | {
-          kind: "live";
-          key: string;
-          title: string;
-          provider: string;
-          projectLabel: string;
-          updatedMs: number;
-          task: AgentTask;
-        }
-      | {
-          kind: "external";
-          key: string;
-          extKey: string;
-          title: string;
-          provider: string;
-          projectLabel: string;
-          updatedMs: number;
-          ext: ExternalSession;
-          worktreeRoot: string;
-        };
-    const items: ArchivedItem[] = [];
-    for (const task of allTasks) {
-      if (task.status !== "archived") continue;
-      items.push({
-        kind: "live",
-        key: `arch-live:${task.id}`,
-        title: task.title,
-        provider: task.provider,
-        projectLabel: basename(task.cwd || task.projectRoot || ""),
-        updatedMs: task.updatedMs ?? task.createdMs ?? 0,
-        task,
-      });
-    }
-    for (const proj of visibleProjects) {
-      for (const wt of proj.worktrees) {
-        for (const ext of wt.externalSessions) {
-          const extKey = `${ext.provider}:${ext.sessionId}`;
-          if (!archivedExtSet.has(extKey)) continue;
-          items.push({
-            kind: "external",
-            key: `arch-ext:${extKey}`,
-            extKey,
-            title: ext.title,
-            provider: ext.provider,
-            projectLabel: wt.branch ? `${proj.name}/${wt.branch}` : proj.name,
-            updatedMs: ext.updatedMs ?? 0,
-            ext,
-            worktreeRoot: wt.path,
-          });
-        }
-      }
-    }
-    return items
-      .filter((it) => !q || it.title.toLowerCase().includes(q) || it.projectLabel.toLowerCase().includes(q))
-      .sort((a, b) => b.updatedMs - a.updatedMs);
-  }, [allTasks, archivedExtSet, treeQuery, visibleProjects]);
 
   /** 当前活跃会话上下文（所属项目、所属工作树、分支） */
   const activeTaskId =
@@ -1152,53 +1121,205 @@ export function TangWorksWorkbenchView() {
     }
   };
 
-  /** 归档实时会话（调用后端 agentArchive 并乐观更新本地快照，参考 Codeg 归档体验） */
-  const handleArchiveLiveTask = async (task: AgentTask) => {
-    try {
-      await call(commands.agentArchive(task.id));
-      closeAgentTab(`agent:${task.id}`);
-      localTasksRef.current.set(task.id, { ...task, status: "archived" });
-      setSnapshot((prev) => {
-        if (!prev) return prev;
-        const next = {
-          ...prev,
-          tasks: prev.tasks.map((t) => (t.id === task.id ? { ...t, status: "archived" as const } : t)),
-        };
-        cachedWorkbenchSnapshot = next;
-        return next;
+  const closeAgentTab = useCallback(
+    (key: string) => {
+      void maybeEditorService()?.closeInput?.(key);
+      setActiveCanvas((prev) => {
+        if (prev.key !== key) return prev;
+        const remaining = agentTabs.filter((t) => t.input.key !== key);
+        const fallback = remaining[0]?.input ?? HOME_INPUT;
+        lastSeenActiveKeyRef.current = fallback.key;
+        return fallback;
       });
-    } catch (err) {
-      setSessionError(err instanceof Error ? err.message : String(err));
-    }
-  };
+    },
+    [agentTabs],
+  );
+
+  /** 归档实时会话（调用后端 agentArchive 并记录归档时间戳，参考 Codeg 归档体验） */
+  const handleArchiveLiveTask = useCallback(
+    async (task: AgentTask) => {
+      try {
+        await call(commands.agentArchive(task.id));
+        markLiveArchived(task.id, true);
+        closeAgentTab(`agent:${task.id}`);
+        localTasksRef.current.set(task.id, { ...task, status: "archived" });
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const next = {
+            ...prev,
+            tasks: prev.tasks.map((t) => (t.id === task.id ? { ...t, status: "archived" as const } : t)),
+          };
+          writeWorkbenchCache(next);
+          return next;
+        });
+      } catch (err) {
+        setSessionError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [closeAgentTab, markLiveArchived],
+  );
 
   /** 取消归档实时会话并恢复到左侧活跃列表 */
-  const handleUnarchiveLiveTask = async (task: AgentTask) => {
-    try {
-      await call(commands.agentUnarchive(task.id));
-      const restored: AgentTask = { ...task, status: "ready" };
-      localTasksRef.current.set(restored.id, restored);
-      setSnapshot((prev) => {
-        if (!prev) return prev;
-        const next: WorkbenchSnapshot = {
-          ...prev,
-          tasks: prev.tasks.map((t) => (t.id === restored.id ? restored : t)),
-        };
-        cachedWorkbenchSnapshot = next;
-        return next;
-      });
-    } catch (err) {
-      setSessionError(err instanceof Error ? err.message : String(err));
+  const handleUnarchiveLiveTask = useCallback(
+    async (task: AgentTask) => {
+      try {
+        await call(commands.agentUnarchive(task.id));
+        markLiveArchived(task.id, false);
+        const restored: AgentTask = { ...task, status: "ready" };
+        localTasksRef.current.set(restored.id, restored);
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const next: WorkbenchSnapshot = {
+            ...prev,
+            tasks: prev.tasks.map((t) => (t.id === restored.id ? restored : t)),
+          };
+          writeWorkbenchCache(next);
+          return next;
+        });
+      } catch (err) {
+        setSessionError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [markLiveArchived],
+  );
+
+  /** 删除已归档实时会话（强制校验必须先归档才能删除） */
+  const handleDeleteArchivedLiveTask = useCallback(
+    async (task: AgentTask) => {
+      if (task.status !== "archived") return;
+      try {
+        await call(commands.agentDelete(task.id, false));
+        markLiveArchived(task.id, false);
+        closeAgentTab(`agent:${task.id}`);
+        localTasksRef.current.delete(task.id);
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const next: WorkbenchSnapshot = {
+            ...prev,
+            tasks: prev.tasks.filter((t) => t.id !== task.id),
+          };
+          writeWorkbenchCache(next);
+          return next;
+        });
+      } catch (err) {
+        setSessionError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [closeAgentTab, markLiveArchived],
+  );
+
+  const handleArchiveExternal = useCallback(
+    (ext: ExternalSession) => {
+      archiveExternal(`${ext.provider}:${ext.sessionId}`);
+    },
+    [archiveExternal],
+  );
+
+  const handleUnarchiveExternal = useCallback(
+    (extKey: string) => {
+      unarchiveExternal(extKey);
+    },
+    [unarchiveExternal],
+  );
+
+  /** 删除已归档的外部历史会话（强制校验必须先归档才能删除） */
+  const handleDeleteArchivedExternal = useCallback(
+    (extKey: string) => {
+      if (!archivedExtSet.has(extKey)) return;
+      deleteArchivedExternal(extKey);
+    },
+    [archivedExtSet, deleteArchivedExternal],
+  );
+
+  // 自动生命周期规则：
+  // 1) 自动归档 N 天未活跃会话（跳过运行中/等待输入中的活跃会话）
+  // 2) 自动删除已归档 N 天会话（仅作用于已归档会话）
+  const autoLifecycleBusyRef = useRef(false);
+  useEffect(() => {
+    if (autoLifecycleBusyRef.current) return;
+    if (autoArchiveDays <= 0 && autoDeleteArchivedDays <= 0) return;
+    const now = Date.now();
+    const archiveCutoff = autoArchiveDays > 0 ? autoArchiveDays * DAY_MS : 0;
+    const deleteCutoff = autoDeleteArchivedDays > 0 ? autoDeleteArchivedDays * DAY_MS : 0;
+
+    const liveToArchive: AgentTask[] = [];
+    const extToArchive: ExternalSession[] = [];
+    const liveToDelete: AgentTask[] = [];
+    const extToDelete: string[] = [];
+
+    for (const task of allTasks) {
+      const busy = task.status === "running" || task.status === "starting" || task.status === "needsInput";
+      const updatedMs = task.updatedMs ?? task.createdMs ?? 0;
+      if (task.status === "archived") {
+        if (deleteCutoff > 0) {
+          const archTime = archivedAt[`live:${task.id}`] ?? updatedMs;
+          if (archTime > 0 && now - archTime >= deleteCutoff) {
+            liveToDelete.push(task);
+          }
+        }
+      } else if (!busy && archiveCutoff > 0 && updatedMs > 0 && now - updatedMs >= archiveCutoff) {
+        liveToArchive.push(task);
+      }
     }
-  };
 
-  const handleArchiveExternal = (ext: ExternalSession) => {
-    archiveExternal(`${ext.provider}:${ext.sessionId}`);
-  };
+    for (const proj of visibleProjects) {
+      for (const wt of proj.worktrees) {
+        for (const ext of wt.externalSessions) {
+          const extKey = `${ext.provider}:${ext.sessionId}`;
+          if (deletedExtSet.has(extKey)) continue;
+          const isArch = archivedExtSet.has(extKey);
+          const updatedMs = ext.updatedMs ?? 0;
+          if (isArch) {
+            if (deleteCutoff > 0) {
+              const archTime = archivedAt[`ext:${extKey}`] ?? updatedMs;
+              if (archTime > 0 && now - archTime >= deleteCutoff) {
+                extToDelete.push(extKey);
+              }
+            }
+          } else if (archiveCutoff > 0 && updatedMs > 0 && now - updatedMs >= archiveCutoff) {
+            extToArchive.push(ext);
+          }
+        }
+      }
+    }
 
-  const handleUnarchiveExternal = (extKey: string) => {
-    unarchiveExternal(extKey);
-  };
+    if (
+      liveToArchive.length === 0 &&
+      extToArchive.length === 0 &&
+      liveToDelete.length === 0 &&
+      extToDelete.length === 0
+    ) {
+      return;
+    }
+
+    autoLifecycleBusyRef.current = true;
+    void (async () => {
+      try {
+        for (const ext of extToArchive) archiveExternal(`${ext.provider}:${ext.sessionId}`);
+        for (const extKey of extToDelete) deleteArchivedExternal(extKey);
+        if (isTauri()) {
+          await Promise.all([
+            ...liveToArchive.map((task) => handleArchiveLiveTask(task)),
+            ...liveToDelete.map((task) => handleDeleteArchivedLiveTask(task)),
+          ]);
+        }
+      } finally {
+        autoLifecycleBusyRef.current = false;
+      }
+    })();
+  }, [
+    allTasks,
+    archivedAt,
+    archivedExtSet,
+    archiveExternal,
+    autoArchiveDays,
+    autoDeleteArchivedDays,
+    deleteArchivedExternal,
+    deletedExtSet,
+    handleArchiveLiveTask,
+    handleDeleteArchivedLiveTask,
+    visibleProjects,
+  ]);
 
   const timeBucketTitle = (bucket: TimeBucketKey): string => {
     switch (bucket) {
@@ -1531,16 +1652,6 @@ export function TangWorksWorkbenchView() {
     void maybeEditorService()?.openInput(input, { focus: true });
   };
 
-  const closeAgentTab = (key: string) => {
-    void maybeEditorService()?.closeInput?.(key);
-    if (activeCanvas.key === key) {
-      const remaining = agentTabs.filter((t) => t.input.key !== key);
-      const fallback = remaining[0]?.input ?? HOME_INPUT;
-      setActiveCanvas(fallback);
-      lastSeenActiveKeyRef.current = fallback.key;
-    }
-  };
-
   const openActiveTaskChanges = () => {
     if (!activeTaskId) return;
     selectAgentTab({
@@ -1804,6 +1915,76 @@ export function TangWorksWorkbenchView() {
                 {recentGroupedByTime ? <T>Enabled</T> : <T>Disabled</T>}
               </button>
             </div>
+            <div className={styles.limitCustomRow}>
+              <span>
+                <T>Show archived sessions</T>
+              </span>
+              <button
+                type="button"
+                className={clsx(styles.limitChip, showArchivedSessions && styles.limitChipActive)}
+                onClick={() => setShowArchivedSessions(!showArchivedSessions)}
+              >
+                {showArchivedSessions ? <T>Enabled</T> : <T>Disabled</T>}
+              </button>
+            </div>
+            <div className={styles.limitCustomRow}>
+              <span>
+                <T>Auto-archive inactive (days)</T>
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={3650}
+                className={styles.limitNumInput}
+                value={autoArchiveDays}
+                aria-label={tx("Auto-archive inactive (days)")}
+                onChange={(e) => {
+                  const val = Number.parseInt(e.target.value, 10);
+                  if (!Number.isNaN(val)) setAutoArchiveDays(val);
+                }}
+              />
+            </div>
+            <div className={styles.limitPresets}>
+              {AUTO_ARCHIVE_DAY_PRESETS.map((d) => (
+                <button
+                  key={`aa-${d}`}
+                  type="button"
+                  className={clsx(styles.limitChip, autoArchiveDays === d && styles.limitChipActive)}
+                  onClick={() => setAutoArchiveDays(d)}
+                >
+                  {d === 0 ? <T>Off</T> : `${d}d`}
+                </button>
+              ))}
+            </div>
+            <div className={styles.limitCustomRow}>
+              <span>
+                <T>Auto-delete archived (days)</T>
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={3650}
+                className={styles.limitNumInput}
+                value={autoDeleteArchivedDays}
+                aria-label={tx("Auto-delete archived (days)")}
+                onChange={(e) => {
+                  const val = Number.parseInt(e.target.value, 10);
+                  if (!Number.isNaN(val)) setAutoDeleteArchivedDays(val);
+                }}
+              />
+            </div>
+            <div className={styles.limitPresets}>
+              {AUTO_DELETE_DAY_PRESETS.map((d) => (
+                <button
+                  key={`ad-${d}`}
+                  type="button"
+                  className={clsx(styles.limitChip, autoDeleteArchivedDays === d && styles.limitChipActive)}
+                  onClick={() => setAutoDeleteArchivedDays(d)}
+                >
+                  {d === 0 ? <T>Off</T> : `${d}d`}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
@@ -2026,6 +2207,7 @@ export function TangWorksWorkbenchView() {
                                       if (entry.kind === "live") {
                                         const { task } = entry;
                                         const isActive = activeTaskId === task.id;
+                                        const isArchived = task.status === "archived";
                                         const busy =
                                           task.status === "running" ||
                                           task.status === "starting" ||
@@ -2036,6 +2218,7 @@ export function TangWorksWorkbenchView() {
                                             className={clsx(
                                               styles.sessionRowWrap,
                                               isActive && styles.sessionRowWrapActive,
+                                              isArchived && styles.archivedMeta,
                                             )}
                                           >
                                             <button
@@ -2046,24 +2229,44 @@ export function TangWorksWorkbenchView() {
                                             >
                                               <Icon name={agentBrandIcon(task.provider)} size={13} />
                                               <span className={styles.sessionTitle}>{task.title}</span>
+                                              {isArchived && <span className={styles.pill}>{tx("Archived")}</span>}
                                               {busy && <span className={clsx(styles.dot, styles.dotLive)} />}
                                               <span className={styles.sessionAge}>{shortAge(task.updatedMs)}</span>
                                             </button>
                                             <div className={styles.rowHoverActions}>
-                                              <IconButton
-                                                icon="archive"
-                                                title={tx("Archive Conversation")}
-                                                onClick={() => void handleArchiveLiveTask(task)}
-                                              />
+                                              {isArchived ? (
+                                                <>
+                                                  <IconButton
+                                                    icon="undo"
+                                                    title={tx("Unarchive Conversation")}
+                                                    onClick={() => void handleUnarchiveLiveTask(task)}
+                                                  />
+                                                  <IconButton
+                                                    icon="close"
+                                                    title={tx("Delete Archived Conversation")}
+                                                    onClick={() => void handleDeleteArchivedLiveTask(task)}
+                                                  />
+                                                </>
+                                              ) : (
+                                                <IconButton
+                                                  icon="archive"
+                                                  title={tx("Archive Conversation")}
+                                                  onClick={() => void handleArchiveLiveTask(task)}
+                                                />
+                                              )}
                                             </div>
                                           </div>
                                         );
                                       }
                                       const { ext } = entry;
                                       const extKey = `${ext.provider}:${ext.sessionId}`;
+                                      const isArchived = archivedExtSet.has(extKey);
                                       const busy = importingId === extKey;
                                       return (
-                                        <div key={extKey} className={styles.sessionRowWrap}>
+                                        <div
+                                          key={extKey}
+                                          className={clsx(styles.sessionRowWrap, isArchived && styles.archivedMeta)}
+                                        >
                                           <button
                                             type="button"
                                             className={styles.sessionRow}
@@ -2077,14 +2280,30 @@ export function TangWorksWorkbenchView() {
                                               <Icon name={agentBrandIcon(ext.provider)} size={13} />
                                             )}
                                             <span className={styles.sessionTitle}>{ext.title}</span>
+                                            {isArchived && <span className={styles.pill}>{tx("Archived")}</span>}
                                             <span className={styles.sessionAge}>{shortAge(ext.updatedMs)}</span>
                                           </button>
                                           <div className={styles.rowHoverActions}>
-                                            <IconButton
-                                              icon="archive"
-                                              title={tx("Archive Conversation")}
-                                              onClick={() => handleArchiveExternal(ext)}
-                                            />
+                                            {isArchived ? (
+                                              <>
+                                                <IconButton
+                                                  icon="undo"
+                                                  title={tx("Unarchive Conversation")}
+                                                  onClick={() => handleUnarchiveExternal(extKey)}
+                                                />
+                                                <IconButton
+                                                  icon="close"
+                                                  title={tx("Delete Archived Conversation")}
+                                                  onClick={() => handleDeleteArchivedExternal(extKey)}
+                                                />
+                                              </>
+                                            ) : (
+                                              <IconButton
+                                                icon="archive"
+                                                title={tx("Archive Conversation")}
+                                                onClick={() => handleArchiveExternal(ext)}
+                                              />
+                                            )}
                                           </div>
                                         </div>
                                       );
@@ -2267,11 +2486,16 @@ export function TangWorksWorkbenchView() {
               ) : (
                 liveChats.map((task) => {
                   const isActive = activeTaskId === task.id;
+                  const isArchived = task.status === "archived";
                   const busy = task.status === "running" || task.status === "starting" || task.status === "needsInput";
                   return (
                     <div
                       key={`chat:${task.id}`}
-                      className={clsx(styles.sessionRowWrap, isActive && styles.sessionRowWrapActive)}
+                      className={clsx(
+                        styles.sessionRowWrap,
+                        isActive && styles.sessionRowWrapActive,
+                        isArchived && styles.archivedMeta,
+                      )}
                     >
                       <button
                         type="button"
@@ -2281,15 +2505,31 @@ export function TangWorksWorkbenchView() {
                       >
                         <Icon name={agentBrandIcon(task.provider)} size={13} />
                         <span className={styles.sessionTitle}>{task.title}</span>
+                        {isArchived && <span className={styles.pill}>{tx("Archived")}</span>}
                         {busy && <span className={clsx(styles.dot, styles.dotLive)} />}
                         <span className={styles.sessionAge}>{shortAge(task.updatedMs)}</span>
                       </button>
                       <div className={styles.rowHoverActions}>
-                        <IconButton
-                          icon="archive"
-                          title={tx("Archive Conversation")}
-                          onClick={() => void handleArchiveLiveTask(task)}
-                        />
+                        {isArchived ? (
+                          <>
+                            <IconButton
+                              icon="undo"
+                              title={tx("Unarchive Conversation")}
+                              onClick={() => void handleUnarchiveLiveTask(task)}
+                            />
+                            <IconButton
+                              icon="close"
+                              title={tx("Delete Archived Conversation")}
+                              onClick={() => void handleDeleteArchivedLiveTask(task)}
+                            />
+                          </>
+                        ) : (
+                          <IconButton
+                            icon="archive"
+                            title={tx("Archive Conversation")}
+                            onClick={() => void handleArchiveLiveTask(task)}
+                          />
+                        )}
                       </div>
                     </div>
                   );
@@ -2331,13 +2571,16 @@ export function TangWorksWorkbenchView() {
                   <div key={group.key}>
                     <div className={styles.timeBucketLabel}>{timeBucketTitle(group.key)}</div>
                     {group.items.map((item) => {
-                      const isImporting =
-                        item.kind === "external" && importingId === `${item.ext.provider}:${item.ext.sessionId}`;
+                      const isImporting = item.kind === "external" && importingId === item.extKey;
                       const isActive = item.kind === "live" && activeTaskId === item.task.id;
                       return (
                         <div
                           key={item.key}
-                          className={clsx(styles.sessionRowWrap, isActive && styles.sessionRowWrapActive)}
+                          className={clsx(
+                            styles.sessionRowWrap,
+                            isActive && styles.sessionRowWrapActive,
+                            item.archived && styles.archivedMeta,
+                          )}
                         >
                           <button
                             type="button"
@@ -2356,19 +2599,43 @@ export function TangWorksWorkbenchView() {
                               <Icon name={agentBrandIcon(item.provider)} size={13} />
                             )}
                             <span className={styles.sessionTitle}>{item.title}</span>
+                            {item.archived && <span className={styles.pill}>{tx("Archived")}</span>}
                             <span className={styles.recentProjectTag}>{item.projectLabel}</span>
                             <span className={styles.sessionAge}>{shortAge(item.updatedMs)}</span>
                           </button>
                           <div className={styles.rowHoverActions}>
-                            <IconButton
-                              icon="archive"
-                              title={tx("Archive Conversation")}
-                              onClick={() =>
-                                item.kind === "live"
-                                  ? void handleArchiveLiveTask(item.task)
-                                  : handleArchiveExternal(item.ext)
-                              }
-                            />
+                            {item.archived ? (
+                              <>
+                                <IconButton
+                                  icon="undo"
+                                  title={tx("Unarchive Conversation")}
+                                  onClick={() =>
+                                    item.kind === "live"
+                                      ? void handleUnarchiveLiveTask(item.task)
+                                      : handleUnarchiveExternal(item.extKey)
+                                  }
+                                />
+                                <IconButton
+                                  icon="close"
+                                  title={tx("Delete Archived Conversation")}
+                                  onClick={() =>
+                                    item.kind === "live"
+                                      ? void handleDeleteArchivedLiveTask(item.task)
+                                      : handleDeleteArchivedExternal(item.extKey)
+                                  }
+                                />
+                              </>
+                            ) : (
+                              <IconButton
+                                icon="archive"
+                                title={tx("Archive Conversation")}
+                                onClick={() =>
+                                  item.kind === "live"
+                                    ? void handleArchiveLiveTask(item.task)
+                                    : handleArchiveExternal(item.ext)
+                                }
+                              />
+                            )}
                           </div>
                         </div>
                       );
@@ -2377,13 +2644,16 @@ export function TangWorksWorkbenchView() {
                 ))
               ) : (
                 recentTimeline.map((item) => {
-                  const isImporting =
-                    item.kind === "external" && importingId === `${item.ext.provider}:${item.ext.sessionId}`;
+                  const isImporting = item.kind === "external" && importingId === item.extKey;
                   const isActive = item.kind === "live" && activeTaskId === item.task.id;
                   return (
                     <div
                       key={item.key}
-                      className={clsx(styles.sessionRowWrap, isActive && styles.sessionRowWrapActive)}
+                      className={clsx(
+                        styles.sessionRowWrap,
+                        isActive && styles.sessionRowWrapActive,
+                        item.archived && styles.archivedMeta,
+                      )}
                     >
                       <button
                         type="button"
@@ -2398,77 +2668,47 @@ export function TangWorksWorkbenchView() {
                       >
                         {isImporting ? <Spinner size={12} /> : <Icon name={agentBrandIcon(item.provider)} size={13} />}
                         <span className={styles.sessionTitle}>{item.title}</span>
+                        {item.archived && <span className={styles.pill}>{tx("Archived")}</span>}
                         <span className={styles.recentProjectTag}>{item.projectLabel}</span>
                         <span className={styles.sessionAge}>{shortAge(item.updatedMs)}</span>
                       </button>
                       <div className={styles.rowHoverActions}>
-                        <IconButton
-                          icon="archive"
-                          title={tx("Archive Conversation")}
-                          onClick={() =>
-                            item.kind === "live"
-                              ? void handleArchiveLiveTask(item.task)
-                              : handleArchiveExternal(item.ext)
-                          }
-                        />
+                        {item.archived ? (
+                          <>
+                            <IconButton
+                              icon="undo"
+                              title={tx("Unarchive Conversation")}
+                              onClick={() =>
+                                item.kind === "live"
+                                  ? void handleUnarchiveLiveTask(item.task)
+                                  : handleUnarchiveExternal(item.extKey)
+                              }
+                            />
+                            <IconButton
+                              icon="close"
+                              title={tx("Delete Archived Conversation")}
+                              onClick={() =>
+                                item.kind === "live"
+                                  ? void handleDeleteArchivedLiveTask(item.task)
+                                  : handleDeleteArchivedExternal(item.extKey)
+                              }
+                            />
+                          </>
+                        ) : (
+                          <IconButton
+                            icon="archive"
+                            title={tx("Archive Conversation")}
+                            onClick={() =>
+                              item.kind === "live"
+                                ? void handleArchiveLiveTask(item.task)
+                                : handleArchiveExternal(item.ext)
+                            }
+                          />
+                        )}
                       </div>
                     </div>
                   );
                 })
-              )}
-            </div>
-          )}
-
-          {/* 分区 4：已归档（参考 Codeg 归档管理，支持随时恢复） */}
-          <div className={styles.sectionBar}>
-            <button
-              type="button"
-              className={styles.sectionToggleBtn}
-              onClick={() => setSectionsOpen((s) => ({ ...s, archived: !s.archived }))}
-            >
-              <span>
-                <T>Archived</T>
-              </span>
-              {archivedSessions.length > 0 && <span className={styles.miniCount}>{archivedSessions.length}</span>}
-              <Icon name={sectionsOpen.archived ? "chevron-down" : "chevron-right"} size={12} />
-            </button>
-          </div>
-
-          {sectionsOpen.archived && (
-            <div className={styles.flatSectionList}>
-              {archivedSessions.length === 0 ? (
-                <div className={styles.emptyHint}>
-                  <T>No archived conversations.</T>
-                </div>
-              ) : (
-                archivedSessions.map((item) => (
-                  <div key={item.key} className={clsx(styles.sessionRowWrap, styles.archivedMeta)}>
-                    <button
-                      type="button"
-                      className={styles.sessionRow}
-                      title={`${item.projectLabel} · ${item.title}`}
-                      onClick={() =>
-                        item.kind === "live" ? void openLiveTask(item.task) : void handleUnarchiveExternal(item.extKey)
-                      }
-                    >
-                      <Icon name={agentBrandIcon(item.provider)} size={13} />
-                      <span className={styles.sessionTitle}>{item.title}</span>
-                      <span className={styles.recentProjectTag}>{item.projectLabel}</span>
-                      <span className={styles.sessionAge}>{shortAge(item.updatedMs)}</span>
-                    </button>
-                    <div className={styles.rowHoverActions}>
-                      <IconButton
-                        icon="undo"
-                        title={tx("Unarchive Conversation")}
-                        onClick={() =>
-                          item.kind === "live"
-                            ? void handleUnarchiveLiveTask(item.task)
-                            : handleUnarchiveExternal(item.extKey)
-                        }
-                      />
-                    </div>
-                  </div>
-                ))
               )}
             </div>
           )}
