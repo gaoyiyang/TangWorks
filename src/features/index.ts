@@ -62,6 +62,7 @@ import { activate as lspMessages } from "./lsp-messages";
 import { activate as remoteDev } from "./remote-dev";
 import { activate as whatsNew } from "./whats-new";
 import { activate as tangworks } from "./tangworks";
+import { activate as desktopPet } from "./desktop-pet";
 
 type Activate = () => void | (() => void);
 
@@ -124,6 +125,7 @@ const features: Array<[string, Activate]> = [
   ["lsp-messages", lspMessages],
   ["remote-dev", remoteDev],
   ["tangworks", tangworks],
+  ["desktop-pet", desktopPet],
 ];
 
 function activateAll(what: string, list: Array<[string, Activate]>): () => void {

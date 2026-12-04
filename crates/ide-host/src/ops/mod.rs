@@ -30,6 +30,7 @@ pub mod lsp;
 pub mod maven_placeholder;
 pub mod nav;
 pub mod notebook;
+pub mod pet;
 pub mod plots;
 pub mod project;
 pub mod pytest_fixtures;
@@ -117,6 +118,7 @@ ide_command::domains!(
     mcp_reports: crate::mcp::reports,
     nav: crate::ops::nav,
     notebook: crate::ops::notebook,
+    pet: crate::ops::pet,
     plots: crate::ops::plots,
     plugins_commands: crate::plugins::commands,
     plugins_commit: crate::plugins::commit,

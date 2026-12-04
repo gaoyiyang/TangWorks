@@ -1,0 +1,10 @@
+# 锐唐阁 (TangWorks) 官方内置「桌面宠物」插件清单
+# 兼容 Codeg / Codex `/pet` 精灵图格式（8x9 / 8x11, 192x208 帧）与 codex-pets.net 宠物市场。
+id = "tangworks.desktop-pet"
+name = "Desktop Pet"
+version = "0.1.0"
+description = "Animated desktop companion ported from Codeg that reacts live to coding agents, supports custom spritesheets and codex-pets.net marketplace."
+authors = ["TangWorks"]
+license = "Apache-2.0"
+change-notes = "0.1.0 — Ported Codeg desktop pet engine, agent status linkage, builtin TangCat sprite, and codex-pets.net marketplace."
+engines.openidea = "^1.0"

@@ -1,0 +1,432 @@
+/* 锐唐阁 (TangWorks) 内置「桌面宠物」插件样式（纯 CSS token，适配 Islands Light / Dark） */
+
+.overlayRoot {
+  position: fixed;
+  z-index: 480;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1-5);
+  user-select: none;
+  cursor: grab;
+}
+
+.overlayRoot:active {
+  cursor: grabbing;
+}
+
+.petBody {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 6px 14px color-mix(in srgb, var(--fg-strong) 18%, transparent));
+}
+
+.spriteCanvas {
+  flex-shrink: 0;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
+.builtinCatWrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 140ms ease;
+  pointer-events: none;
+}
+
+.builtinCatBounce {
+  transform: translateY(-6px);
+}
+
+.builtinCatSvg {
+  overflow: visible;
+}
+
+.catShadow {
+  fill: color-mix(in srgb, var(--fg-strong) 18%, transparent);
+}
+
+.catBodyFill {
+  fill: var(--bg-surface, var(--bg-editor));
+  stroke: var(--accent);
+  stroke-width: 1.8;
+}
+
+.catBodyStroke {
+  stroke: var(--accent);
+}
+
+.catBellyFill {
+  fill: color-mix(in srgb, var(--accent) 12%, var(--bg-editor));
+}
+
+.catAccentFill {
+  fill: var(--accent);
+}
+
+.catHighlightFill {
+  fill: var(--accent-fg, white);
+}
+
+.catEarInner {
+  fill: color-mix(in srgb, var(--danger, hsl(350 76% 62%)) 35%, transparent);
+}
+
+.catBlush {
+  fill: color-mix(in srgb, var(--danger, hsl(350 76% 62%)) 42%, transparent);
+}
+
+.catEyeFill {
+  fill: var(--fg-strong);
+}
+
+.catEyeStroke {
+  stroke: var(--fg-strong);
+}
+
+.catSparkleFill {
+  fill: white;
+}
+
+.catPawFill {
+  fill: var(--bg-surface, var(--bg-editor));
+  stroke: var(--accent);
+  stroke-width: 1.4;
+}
+
+.catLaptopFill {
+  fill: var(--accent);
+}
+
+.catWarnFill {
+  fill: var(--warning, hsl(32 85% 50%));
+}
+
+.statusBubble {
+  max-width: 210px;
+  padding: var(--space-1) var(--space-2);
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface, var(--bg-editor));
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--fg-strong) 14%, transparent);
+  cursor: pointer;
+}
+
+.statusBubbleWarn {
+  border-color: var(--warning, hsl(32 85% 50%));
+  color: var(--warning, hsl(32 85% 50%));
+}
+
+.statusBubbleText {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.statusBadge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1.5px solid var(--bg-editor);
+  background: var(--accent);
+  color: var(--accent-fg, white);
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.statusBadgeWarn {
+  background: var(--warning, hsl(32 85% 50%));
+}
+
+.petPanel {
+  width: 248px;
+  padding: var(--space-2);
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface, var(--bg-editor));
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--fg-strong) 18%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  cursor: default;
+}
+
+.petPanelHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.petPanelTitle {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.petPanelClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+
+.petPanelClose:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+.petPanelEmpty {
+  padding: var(--space-2) var(--space-1);
+  font-size: var(--fs-small);
+  color: var(--fg-subtle);
+  text-align: center;
+}
+
+.petPanelList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.petTaskRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+  padding: var(--space-1) var(--space-1-5);
+  border: none;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: var(--fs-small);
+  text-align: left;
+  cursor: pointer;
+}
+
+.petTaskRow:hover {
+  background: var(--bg-hover);
+}
+
+.petTaskDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.dotRun {
+  background: var(--accent);
+}
+
+.dotWarn {
+  background: var(--warning, hsl(32 85% 50%));
+}
+
+.dotIdle {
+  background: var(--fg-subtle);
+}
+
+.petTaskTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 状态栏快捷开关 */
+.statusBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 100%;
+  padding: 0 var(--space-1-5);
+  border: none;
+  background: transparent;
+  color: var(--fg-muted);
+  font-family: var(--font-ui);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.statusBtn:hover {
+  color: var(--fg);
+  background: var(--bg-hover);
+}
+
+.statusBtnActive {
+  color: var(--accent);
+}
+
+/* 设置页样式 */
+.settingsPage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-2) 0;
+}
+
+.settingsSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+  padding: var(--space-3);
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border);
+  background: var(--bg-surface, var(--bg-editor));
+}
+
+.sectionHeading {
+  margin: 0;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.sectionSub {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}
+
+.controlRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.controlGroup {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.scaleSlider {
+  width: 140px;
+  accent-color: var(--accent);
+}
+
+.petGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: var(--space-2-5);
+}
+
+.petCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2-5);
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border);
+  background: var(--bg-editor);
+}
+
+.petCardActive {
+  border-color: var(--accent);
+  background: var(--bg-selected);
+}
+
+.petCardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1-5);
+}
+
+.petCardName {
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--fg-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.petCardSource {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--fg-muted);
+  flex: none;
+}
+
+.petCardDesc {
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+  line-height: 1.4;
+  min-height: 32px;
+}
+
+.petPoster {
+  width: 100%;
+  height: 110px;
+  object-fit: contain;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-hover);
+  image-rendering: pixelated;
+}
+
+.petCardActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin-top: auto;
+}
+
+.marketSearchRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.marketInput {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-editor);
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: var(--fs-small);
+}
+
+.marketInput:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.errorText {
+  font-size: var(--fs-small);
+  color: var(--danger);
+}

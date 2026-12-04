@@ -1512,6 +1512,18 @@ export const commands = {
 	openProject: (path: string) => typedError<ProjectInfo_Serialize, IdeError>(__TAURI_INVOKE("open_project", { path })),
 	/**  Files and folders that continue `prefix`, a path being typed in `from`. */
 	pathCompletions: (from: IpcPath, prefix: string) => typedError<PathCompletion[], IdeError>(__TAURI_INVOKE("path_completions", { from, prefix })),
+	/**  导入本地自定义精灵图宠物（支持 PNG / WebP，存入 `~/.tangworks/pets/<id>/`） */
+	petAdd: (id: string, displayName: string, description: string | null, spritesheetBase64: string) => typedError<PetSummary, IdeError>(__TAURI_INVOKE("pet_add", { id, displayName, description, spritesheetBase64 })),
+	/**  删除 `~/.tangworks/pets/<id>` 下已安装的宠物 */
+	petDelete: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("pet_delete", { id })),
+	/**  列出本机所有已安装的宠物（自动合并 `~/.tangworks/pets`、`~/.codeg/pets`、`~/.codex/pets`） */
+	petList: () => typedError<PetSummary[], IdeError>(__TAURI_INVOKE("pet_list")),
+	/**  一键从 `codex-pets.net` 下载 zip 包并解压安装到 `~/.tangworks/pets/<id>/` */
+	petMarketplaceInstall: (id: string, downloadUrl: string) => typedError<PetSummary, IdeError>(__TAURI_INVOKE("pet_marketplace_install", { id, downloadUrl })),
+	/**  浏览 `codex-pets.net` 在线宠物市场（自动标注本地是否已安装） */
+	petMarketplaceList: (q: string | null, page: number | null, kind: string | null) => typedError<PetMarketplaceResponse, IdeError>(__TAURI_INVOKE("pet_marketplace_list", { q, page, kind })),
+	/**  读取指定宠物的精灵图（返回 Base64 + MIME，前端直接转 ObjectURL 供帧动画渲染） */
+	petReadSprite: (id: string) => typedError<PetSpriteAsset, IdeError>(__TAURI_INVOKE("pet_read_sprite", { id })),
 	/**  Laravel and Symfony route sources for the request-path index of Search Everywhere. */
 	phpRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("php_route_sources")),
 	/**  Deletes figures the Plots tool window dropped; only figures in this project's plots folder. */
@@ -13821,6 +13833,40 @@ export type PathCompletion = {
 export type PendingCommitApply = {
 	source: CommitApplySource,
 	paths: IpcPath[],
+};
+
+export type PetMarketplaceItem = {
+	id: string,
+	displayName: string,
+	description: string,
+	kind: string | null,
+	tags: string[],
+	ownerName: string | null,
+	downloadCount: number,
+	likeCount: number,
+	posterUrl: string | null,
+	downloadUrl: string,
+	alreadyInstalled: boolean,
+};
+
+export type PetMarketplaceResponse = {
+	pets: PetMarketplaceItem[],
+	page: number,
+	total: number,
+	totalPages: number,
+};
+
+export type PetSpriteAsset = {
+	mime: string,
+	dataBase64: string,
+};
+
+export type PetSummary = {
+	id: string,
+	displayName: string,
+	description: string | null,
+	/**  来源标记："tangworks" | "codeg" | "codex" */
+	source: string,
 };
 
 /**  A PHP version and where it comes from. */
