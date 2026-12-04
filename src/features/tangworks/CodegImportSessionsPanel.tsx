@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import type { GlobalScanResult, GlobalScanSession, ImportSelectedResult, ImportSessionSelection } from "@/bindings";
 import { useTx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, isTauri } from "@/platform/ipc";
 import { Button, Icon, Select, Spinner, T, type SelectOption } from "@/ui";
 import { isIconName } from "@/ui/icons";
 import styles from "./TangWorksWorkbench.module.css";
@@ -76,6 +76,13 @@ export function CodegImportSessionsPanel({
     setPhase("scanning");
     setScanError(null);
     setSelected(new Set());
+    if (!isTauri()) {
+      setScanError(
+        tx("Browser preview has no local backend. Use the TangWorks desktop app or start openidea-server --web."),
+      );
+      setPhase("error");
+      return;
+    }
     try {
       const res = await call(commands.workbenchScanAllSessions());
       setScan(res);
@@ -84,10 +91,23 @@ export function CodegImportSessionsPanel({
       setScanError(e instanceof Error ? e.message : String(e));
       setPhase("error");
     }
-  }, []);
+  }, [tx]);
 
   useEffect(() => {
     let alive = true;
+    if (!isTauri()) {
+      // 纯前端预览无后端连接，使用微任务更新状态以满足 react(set-state-in-effect) 规则
+      queueMicrotask(() => {
+        if (!alive) return;
+        setScanError(
+          tx("Browser preview has no local backend. Use the TangWorks desktop app or start openidea-server --web."),
+        );
+        setPhase("error");
+      });
+      return () => {
+        alive = false;
+      };
+    }
     void call(commands.workbenchScanAllSessions())
       .then((res) => {
         if (!alive) return;
@@ -102,7 +122,7 @@ export function CodegImportSessionsPanel({
     return () => {
       alive = false;
     };
-  }, []);
+  }, [tx]);
 
   const agentOptions: SelectOption<string>[] = useMemo(() => {
     const counts = scan?.agentCounts ?? {};

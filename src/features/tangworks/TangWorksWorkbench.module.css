@@ -1031,12 +1031,23 @@
 }
 
 .errorBanner {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1-5);
   padding: var(--space-1-5) var(--space-2);
   border-radius: var(--radius-sm, 6px);
   border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
   background: color-mix(in srgb, var(--danger) 14%, transparent);
   color: var(--danger);
   font-size: var(--fs-small);
+}
+
+.errorBannerText {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.45;
 }
 
 .breadcrumbBar {

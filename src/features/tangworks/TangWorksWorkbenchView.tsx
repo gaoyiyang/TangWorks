@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import clsx from "clsx";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { choosePath } from "@/platform/choosePath";
 import type {
   AgentProvider_Serialize,
   AgentTask,
@@ -26,7 +26,7 @@ import type {
 } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
-import { call, commands, onIdeEvent } from "@/platform/ipc";
+import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { basename, dirname, openProject, useProject } from "@/platform/project";
 import { Button, Icon, IconButton, Spinner, T, copyText } from "@/ui";
 import { fileIconName, isIconName, themedFolderIconName, useFileIconRevision } from "@/ui/icons";
@@ -299,6 +299,12 @@ export function TangWorksWorkbenchView() {
   /** 拉取跨项目工作台完整快照（支持静默后台刷新、并发去重与模块缓存，避免反复转圈卡顿） */
   const refreshWorkbench = useCallback(async (opts?: { silent?: boolean }) => {
     if (refreshingRef.current) return;
+    // 纯浏览器静态预览模式（无 Tauri 桌面端且未接入 openidea-server --web）跳过后端调用，避免误报旧版二进制提示
+    if (!isTauri()) {
+      setStaleBackend(false);
+      setLoadingTree(false);
+      return;
+    }
     refreshingRef.current = true;
     const silent = opts?.silent ?? cachedWorkbenchSnapshot !== null;
     if (!silent) setLoadingTree(true);
@@ -1104,13 +1110,20 @@ export function TangWorksWorkbenchView() {
 
   const handleAddFolder = async () => {
     setFolderError(null);
+    // 纯浏览器前端预览（未连接桌面端或 openidea-server --web）无后端文件接口，直接给出明确指引
+    if (!isTauri()) {
+      setFolderError(
+        tx("Browser preview has no local backend. Use the TangWorks desktop app or start openidea-server --web."),
+      );
+      return;
+    }
     try {
-      const picked = await openDialog({
+      // 使用平台统一目录选择器：桌面端调用系统原生文件对话框，openidea-server --web 网页模式弹出内建服务器目录选择器
+      const picked = await choosePath({
         directory: true,
-        multiple: false,
         title: tx("Add Project or Workspace Folder"),
       });
-      if (typeof picked !== "string" || !picked) return;
+      if (!picked) return;
       const pickedKey = normPath(picked);
       const pickedName = basename(picked) || picked;
       unhideProject(picked);
@@ -1468,7 +1481,18 @@ export function TangWorksWorkbenchView() {
         )}
 
         <div className={styles.treeScroll}>
-          {staleBackend && (
+          {!isTauri() && (
+            <div className={styles.highlightCard}>
+              <span className={styles.rowSub}>
+                <T>
+                  Browser preview mode: no local backend connected. Open TangWorks desktop app or run openidea-server
+                  --web to add folders and import sessions.
+                </T>
+              </span>
+            </div>
+          )}
+
+          {isTauri() && staleBackend && (
             <div className={styles.highlightCard}>
               <span className={styles.rowSub}>
                 <T>
@@ -1488,7 +1512,7 @@ export function TangWorksWorkbenchView() {
 
           {folderError && (
             <div className={styles.errorBanner} style={{ margin: "0 var(--space-1-5) var(--space-1)" }}>
-              <span className={styles.sessionTitle}>{folderError}</span>
+              <span className={styles.errorBannerText}>{folderError}</span>
               <IconButton icon="close" title={tx("Close")} onClick={() => setFolderError(null)} />
             </div>
           )}

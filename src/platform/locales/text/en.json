@@ -5472,5 +5472,7 @@
   "Added folder": "Added folder",
   "Import History Sessions": "Import History Sessions",
   "Search history sessions by title or project…": "Search history sessions by title or project…",
-  "No external history sessions found for current workbench folders.": "No external history sessions found for current workbench folders."
+  "No external history sessions found for current workbench folders.": "No external history sessions found for current workbench folders.",
+  "Browser preview has no local backend. Use the TangWorks desktop app or start openidea-server --web.": "Browser preview has no local backend. Use the TangWorks desktop app or start openidea-server --web.",
+  "Browser preview mode: no local backend connected. Open TangWorks desktop app or run openidea-server --web to add folders and import sessions.": "Browser preview mode: no local backend connected. Open TangWorks desktop app or run openidea-server --web to add folders and import sessions."
 }
