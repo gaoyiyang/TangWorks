@@ -48,6 +48,7 @@ import {
 } from "@/workbench/tangworksMode";
 import { useAgents } from "@/features/agents/store";
 import { CodegAgentsPanel, getCachedAgentProviders, loadCachedAgentProviders } from "./CodegAgentsPanel";
+import { CodegImportSessionsPanel } from "./CodegImportSessionsPanel";
 import { normWorkbenchPath, useWorkbenchGroups } from "./workbenchGroups";
 import styles from "./TangWorksWorkbench.module.css";
 
@@ -224,14 +225,6 @@ export function TangWorksWorkbenchView() {
   const [folderError, setFolderError] = useState<string | null>(null);
   const [justAddedPath, setJustAddedPath] = useState<string | null>(null);
   const [importingId, setImportingId] = useState<string | null>(null);
-  const [importQuery, setImportQuery] = useState("");
-  const [importProvider, setImportProvider] = useState<string>("all");
-  const [importOnlyNew, setImportOnlyNew] = useState(false);
-  const [importCollapsedFolders, setImportCollapsedFolders] = useState<Record<string, boolean>>({});
-  const [extraExternal, setExtraExternal] = useState<ExternalSession[]>([]);
-  const [loadingImportList, setLoadingImportList] = useState(false);
-  const [selectedImportKeys, setSelectedImportKeys] = useState<string[]>([]);
-  const [batchImporting, setBatchImporting] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
   // 在旧版 exe 降级模式下缓存当前窗口已导入的会话任务，防止刷新快照时丢失
   const localTasksRef = useRef<Map<string, AgentTask>>(new Map());
@@ -1184,185 +1177,11 @@ export function TangWorksWorkbenchView() {
     lastSeenActiveKeyRef.current = CODEG_AGENTS_KEY;
   };
 
-  /** 打开 Codeg 风格「导入历史会话」面板，按需扫描外部 CLI 会话并同步写入本地 SQLite 数据库 */
+  /** 打开 Codeg 同款全盘「导入历史会话」面板（内部自动触发全盘扫描并按目录归组） */
   const openImportSessionsView = () => {
     setCliPickerOpen(false);
     setActiveCanvas(IMPORT_SESSIONS_INPUT);
     lastSeenActiveKeyRef.current = IMPORT_SESSIONS_KEY;
-    setLoadingImportList(true);
-    void Promise.allSettled([
-      call(commands.workbenchScanExternalSessions()).then((snap) => {
-        cachedWorkbenchSnapshot = snap;
-        lastWorkbenchRefreshAt = Date.now();
-        setNowAnchorMs(lastWorkbenchRefreshAt);
-        setSnapshot(snap);
-      }),
-      call(commands.agentExternalSessions())
-        .then((list) => setExtraExternal(list))
-        .catch(() => {}),
-    ]).finally(() => setLoadingImportList(false));
-  };
-
-  /** 聚合所有可导入的历史外部会话（对齐 Codeg：按文件夹分组展示 + 标记已导入状态） */
-  const importableSessions = useMemo(() => {
-    const importedIds = new Set<string>();
-    for (const t of allTasks) {
-      importedIds.add(`${t.provider}:${t.id}`);
-    }
-    const seen = new Set<string>();
-    const list: Array<{
-      key: string;
-      ext: ExternalSession;
-      worktreeRoot: string;
-      projectLabel: string;
-      alreadyImported: boolean;
-    }> = [];
-    for (const proj of snapshot?.projects ?? []) {
-      for (const wt of proj.worktrees) {
-        for (const ext of wt.externalSessions) {
-          const key = `${ext.provider}:${ext.sessionId}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          list.push({
-            key,
-            ext,
-            worktreeRoot: wt.path,
-            projectLabel: wt.branch ? `${proj.name} · ${wt.branch}` : proj.name,
-            alreadyImported: importedIds.has(key),
-          });
-        }
-      }
-    }
-    const fallbackRoot = project?.root ?? targetProjectRoot ?? "";
-    for (const ext of extraExternal) {
-      const key = `${ext.provider}:${ext.sessionId}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const root = ext.cwd || fallbackRoot;
-      list.push({
-        key,
-        ext,
-        worktreeRoot: root,
-        projectLabel: root ? basename(root) : ext.provider,
-        alreadyImported: importedIds.has(key),
-      });
-    }
-    const q = importQuery.trim().toLowerCase();
-    return list
-      .filter((it) => importProvider === "all" || it.ext.provider === importProvider)
-      .filter((it) => !importOnlyNew || !it.alreadyImported)
-      .filter(
-        (it) =>
-          !q ||
-          it.ext.title.toLowerCase().includes(q) ||
-          it.projectLabel.toLowerCase().includes(q) ||
-          it.worktreeRoot.toLowerCase().includes(q) ||
-          it.ext.provider.toLowerCase().includes(q),
-      )
-      .sort((a, b) => (b.ext.updatedMs ?? 0) - (a.ext.updatedMs ?? 0));
-  }, [allTasks, extraExternal, importOnlyNew, importProvider, importQuery, project?.root, snapshot, targetProjectRoot]);
-
-  /** 动态汇总导入面板可用的智能体筛选列表（支持 agy / gemini / claude / codex / copilot 及所有已发现类型） */
-  const importProviderOptions = useMemo(() => {
-    const base = ["all", "claude", "codex", "antigravity", "gemini", "copilot"];
-    const set = new Set<string>(base);
-    for (const proj of snapshot?.projects ?? []) {
-      for (const wt of proj.worktrees) {
-        for (const ext of wt.externalSessions) {
-          if (ext.provider) set.add(ext.provider);
-        }
-      }
-    }
-    for (const ext of extraExternal) {
-      if (ext.provider) set.add(ext.provider);
-    }
-    return Array.from(set);
-  }, [extraExternal, snapshot]);
-
-  /** 按文件夹归组的可导入会话列表（对齐 Codeg `import-sessions-window.tsx` 的按目录折叠与目录级全选） */
-  const importFolderGroups = useMemo(() => {
-    const map = new Map<string, { folderKey: string; label: string; path: string; items: typeof importableSessions }>();
-    for (const item of importableSessions) {
-      const fk = normPath(item.worktreeRoot) || item.projectLabel;
-      let group = map.get(fk);
-      if (!group) {
-        group = { folderKey: fk, label: item.projectLabel, path: item.worktreeRoot, items: [] };
-        map.set(fk, group);
-      }
-      group.items.push(item);
-    }
-    return Array.from(map.values());
-  }, [importableSessions]);
-
-  const selectableImportKeys = useMemo(
-    () => importableSessions.filter((it) => !it.alreadyImported).map((it) => it.key),
-    [importableSessions],
-  );
-
-  const toggleImportFolderSelect = (folderItems: typeof importableSessions) => {
-    const keys = folderItems.filter((it) => !it.alreadyImported).map((it) => it.key);
-    if (keys.length === 0) return;
-    setSelectedImportKeys((prev) => {
-      const set = new Set(prev);
-      const allChecked = keys.every((k) => set.has(k));
-      if (allChecked) {
-        for (const k of keys) set.delete(k);
-      } else {
-        for (const k of keys) set.add(k);
-      }
-      return Array.from(set);
-    });
-  };
-
-  const allImportFoldersCollapsed =
-    importFolderGroups.length > 0 && importFolderGroups.every((g) => !!importCollapsedFolders[g.folderKey]);
-
-  const toggleAllImportFolders = () => {
-    if (allImportFoldersCollapsed) {
-      setImportCollapsedFolders({});
-    } else {
-      const next: Record<string, boolean> = {};
-      for (const g of importFolderGroups) next[g.folderKey] = true;
-      setImportCollapsedFolders(next);
-    }
-  };
-
-  const toggleImportSelect = (key: string) => {
-    setSelectedImportKeys((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
-  };
-
-  const handleBatchImport = async () => {
-    if (selectedImportKeys.length === 0) return;
-    setBatchImporting(true);
-    setSessionError(null);
-    try {
-      const byKey = new Map(importableSessions.map((it) => [it.key, it]));
-      const results = await Promise.allSettled(
-        selectedImportKeys.map(async (key) => {
-          const item = byKey.get(key);
-          if (!item) return null;
-          const task = await call(
-            commands.workbenchImportSession(item.ext.provider, item.ext.sessionId, item.worktreeRoot),
-          ).catch(() => call(commands.agentImportSession(item.ext.provider, item.ext.sessionId)));
-          localTasksRef.current.set(task.id, task);
-          await executeAction("agents.adoptTask", {
-            task,
-            provider: item.ext.provider,
-            sessionId: item.ext.sessionId,
-          });
-          return task;
-        }),
-      );
-      const imported = results
-        .map((r) => (r.status === "fulfilled" ? r.value : null))
-        .filter((t): t is NonNullable<typeof t> => t !== null);
-      const lastTask = imported.at(-1) ?? null;
-      setSelectedImportKeys([]);
-      await refreshWorkbench({ silent: true });
-      if (lastTask) await openLiveTask(lastTask);
-    } finally {
-      setBatchImporting(false);
-    }
   };
 
   const selectAgentTab = (input: EditorInput) => {
@@ -2558,170 +2377,15 @@ export function TangWorksWorkbenchView() {
               onProvidersUpdated={(list) => setCliProviders(list.filter((p) => p.installed))}
             />
           ) : activeCanvas.key === IMPORT_SESSIONS_KEY ? (
-            <div className={styles.importPanel}>
-              <div className={styles.importHeader}>
-                <h2 className={styles.agentsPanelTitle}>
-                  <T>Import History Sessions</T> ({importableSessions.length})
-                </h2>
-                <div className={styles.headerActions}>
-                  {selectedImportKeys.length > 0 && (
-                    <Button
-                      size="small"
-                      variant="primary"
-                      disabled={batchImporting}
-                      onClick={() => void handleBatchImport()}
-                    >
-                      {batchImporting && <Spinner size={12} />}
-                      <T>Import Selected</T> ({selectedImportKeys.length})
-                    </Button>
-                  )}
-                  <Button size="small" disabled={loadingImportList} onClick={openImportSessionsView}>
-                    {loadingImportList && <Spinner size={12} />}
-                    <T>Refresh</T>
-                  </Button>
-                </div>
-              </div>
-
-              <div className={styles.importControls}>
-                <input
-                  type="search"
-                  className={styles.searchInput}
-                  value={importQuery}
-                  onChange={(e) => setImportQuery(e.target.value)}
-                  placeholder={tx("Search history sessions by title or project…")}
-                  aria-label={tx("Search history sessions by title or project…")}
-                />
-                {importProviderOptions.map((prov) => (
-                  <button
-                    key={prov}
-                    type="button"
-                    className={clsx(styles.limitChip, importProvider === prov && styles.limitChipActive)}
-                    onClick={() => setImportProvider(prov)}
-                  >
-                    {prov === "all" ? <T>All</T> : prov === "antigravity" ? "Antigravity (agy)" : prov}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  className={clsx(styles.limitChip, importOnlyNew && styles.limitChipActive)}
-                  onClick={() => setImportOnlyNew((v) => !v)}
-                >
-                  <T>Only Importable</T>
-                </button>
-                {selectableImportKeys.length > 0 && (
-                  <button
-                    type="button"
-                    className={styles.limitChip}
-                    onClick={() =>
-                      setSelectedImportKeys((prev) =>
-                        prev.length === selectableImportKeys.length ? [] : selectableImportKeys,
-                      )
-                    }
-                  >
-                    {selectedImportKeys.length === selectableImportKeys.length ? <T>Clear</T> : <T>Select All</T>}
-                  </button>
-                )}
-                {importFolderGroups.length > 1 && (
-                  <button type="button" className={styles.limitChip} onClick={toggleAllImportFolders}>
-                    {allImportFoldersCollapsed ? <T>Expand All</T> : <T>Collapse All</T>}
-                  </button>
-                )}
-              </div>
-
-              <div className={styles.importList}>
-                {loadingImportList && importableSessions.length === 0 ? (
-                  <div className={styles.emptyHint}>
-                    <Spinner size={16} />
-                  </div>
-                ) : importFolderGroups.length === 0 ? (
-                  <div className={styles.emptyHint}>
-                    <T>No external history sessions found for current workbench folders.</T>
-                  </div>
-                ) : (
-                  importFolderGroups.map((group) => {
-                    const folderClosed = !!importCollapsedFolders[group.folderKey];
-                    const selectableInFolder = group.items.filter((it) => !it.alreadyImported);
-                    const selectedInFolder = selectableInFolder.filter((it) =>
-                      selectedImportKeys.includes(it.key),
-                    ).length;
-                    const folderChecked =
-                      selectableInFolder.length > 0 && selectedInFolder === selectableInFolder.length;
-                    return (
-                      <div key={group.folderKey} className={styles.importFolderGroup}>
-                        <div className={styles.importFolderHeader}>
-                          <input
-                            type="checkbox"
-                            checked={folderChecked}
-                            disabled={selectableInFolder.length === 0}
-                            aria-label={group.label}
-                            onChange={() => toggleImportFolderSelect(group.items)}
-                          />
-                          <button
-                            type="button"
-                            className={styles.importFolderToggle}
-                            onClick={() =>
-                              setImportCollapsedFolders((prev) => ({
-                                ...prev,
-                                [group.folderKey]: !prev[group.folderKey],
-                              }))
-                            }
-                          >
-                            <Icon name={folderClosed ? "chevron-right" : "chevron-down"} size={12} />
-                            <Icon name="folder" size={14} />
-                            <span className={styles.rowName}>{group.label}</span>
-                            {group.path && <span className={styles.rowSub}>{group.path}</span>}
-                            <span className={styles.miniCount}>{group.items.length}</span>
-                          </button>
-                        </div>
-                        {!folderClosed &&
-                          group.items.map((item) => {
-                            const checked = selectedImportKeys.includes(item.key);
-                            const busy = importingId === item.key;
-                            return (
-                              <div
-                                key={item.key}
-                                className={clsx(styles.importRow, item.alreadyImported && styles.importRowImported)}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  disabled={item.alreadyImported}
-                                  aria-label={item.ext.title}
-                                  onChange={() => toggleImportSelect(item.key)}
-                                />
-                                <Icon name={agentBrandIcon(item.ext.provider)} size={15} />
-                                <div className={styles.importRowMain}>
-                                  <div className={styles.importRowTop}>
-                                    <span className={styles.rowName}>{item.ext.title}</span>
-                                  </div>
-                                  <div className={styles.importRowMeta}>
-                                    <span>{item.ext.provider}</span>
-                                    <span>{shortAge(item.ext.updatedMs)}</span>
-                                  </div>
-                                </div>
-                                {item.alreadyImported ? (
-                                  <span className={styles.badge}>
-                                    <T>Imported</T>
-                                  </span>
-                                ) : (
-                                  <Button
-                                    size="small"
-                                    disabled={busy || batchImporting}
-                                    onClick={() => void handleImportExternal(item.ext, item.worktreeRoot)}
-                                  >
-                                    {busy && <Spinner size={12} />}
-                                    <T>Import</T>
-                                  </Button>
-                                )}
-                              </div>
-                            );
-                          })}
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </div>
+            <CodegImportSessionsPanel
+              onImported={async () => {
+                await refreshWorkbench({ silent: true });
+              }}
+              onClose={() => {
+                setActiveCanvas(HOME_INPUT);
+                lastSeenActiveKeyRef.current = AGENT_HOME_KEY;
+              }}
+            />
           ) : cliPickerOpen ? (
             <div className={styles.cliLauncher}>
               <h2 className={styles.agentsPanelTitle}>

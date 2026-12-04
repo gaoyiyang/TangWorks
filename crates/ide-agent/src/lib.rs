@@ -1646,6 +1646,24 @@ impl AgentManager {
         by_root
     }
 
+    /// 全盘扫描本机所有已支持的外部 CLI 历史会话（对齐 Codeg `scan_importable_sessions`，不限于当前工作台已添加目录），
+    /// 返回 `(sessions, already_imported_ids)` 供导入面板按目录归组并标记已导入状态。
+    pub fn scan_all_external_sessions(&self) -> (Vec<ExternalSession>, std::collections::HashSet<String>) {
+        let home = self.shared.paths.home_dir.clone().or_else(home_dir);
+        let claude_dir = self.shared.spec("claude").and_then(|spec| native::claude::cli::config_dir(&spec.env));
+        let codex_dir = home.as_deref().map(|h| h.join(".codex"));
+        let copilot_dir =
+            self.shared.spec("copilot").and_then(|spec| native::copilot::config_dir(&spec.env, home.as_deref()));
+        let sessions = external::scan_all_local_sessions(
+            claude_dir.as_deref(),
+            codex_dir.as_deref(),
+            copilot_dir.as_deref(),
+            home.as_deref(),
+        );
+        let imported = self.imported_session_ids();
+        (sessions, imported)
+    }
+
     /// Imports an external session as a task, loading it in the background to show its history (#312).
     pub fn import_session(&self, provider: &str, session_id: &str) -> IdeResult<AgentTask> {
         let root = self.shared.paths.project_root.clone();

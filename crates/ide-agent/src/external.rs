@@ -936,6 +936,205 @@ pub fn gemini_sessions_for_roots(home: &Path, roots: &[PathBuf]) -> HashMap<Path
     by_root
 }
 
+/// 全盘扫描本机所有外部 CLI 历史会话（对齐 Codeg `scan_importable_sessions`：不限于工作台已添加目录，
+/// 覆盖 Claude Code / Codex / Antigravity (agy) / Gemini CLI / GitHub Copilot 全部本机历史目录）。
+pub fn scan_all_local_sessions(
+    claude_dir: Option<&Path>,
+    codex_dir: Option<&Path>,
+    copilot_dir: Option<&Path>,
+    home: Option<&Path>,
+) -> Vec<ExternalSession> {
+    let mut all: Vec<ExternalSession> = Vec::new();
+
+    // 1. Claude Code: 遍历 ~/.claude/projects/<encoded>/*.jsonl
+    if let Some(dir) = claude_dir {
+        let projects_root = dir.join("projects");
+        if let Ok(proj_dirs) = std::fs::read_dir(&projects_root) {
+            for proj_entry in proj_dirs.flatten() {
+                let pdir = proj_entry.path();
+                if !pdir.is_dir() {
+                    continue;
+                }
+                let Ok(files) = std::fs::read_dir(&pdir) else { continue };
+                for file_entry in files.flatten() {
+                    let path = file_entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                        continue;
+                    }
+                    let Some(id) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+                    let Some(stamp) = file_stamp(&path) else { continue };
+                    if let Some(cached) = claude_cache().lock().get(&path).filter(|(s, _)| *s == stamp) {
+                        if let Some(sess) = &cached.1 {
+                            all.push(sess.clone());
+                        }
+                        continue;
+                    }
+                    let parsed = parse_claude_file_fast(&path, id, stamp.mtime_ms, stamp.len);
+                    claude_cache().lock().insert(path, (stamp, parsed.clone()));
+                    if let Some(sess) = parsed {
+                        all.push(sess);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Codex: 复用 rollout_files + codex_file（带 mtime 缓存）+ codex_names
+    if let Some(dir) = codex_dir {
+        let mut files = Vec::new();
+        rollout_files(&dir.join("sessions"), 4, &mut files);
+        let names = if files.is_empty() { HashMap::new() } else { codex_names(dir) };
+        for path in &files {
+            if let Some(mut sess) = codex_file(path) {
+                if let Some(name) = names.get(&sess.session_id) {
+                    sess.title = short(name);
+                }
+                all.push(sess);
+            }
+        }
+    }
+
+    // 3. Google Antigravity (`agy`): 读取 ~/.gemini/antigravity-cli/conversation_summaries.db 全表
+    if let Some(home) = home {
+        let gemini_home = std::env::var_os("GEMINI_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".gemini"));
+        let cli_dir = gemini_home.join("antigravity-cli");
+        let summary_db = cli_dir.join("conversation_summaries.db");
+        if summary_db.is_file() {
+            let rows = match tokio::runtime::Handle::try_current() {
+                Ok(handle) => {
+                    tokio::task::block_in_place(|| handle.block_on(read_antigravity_summary_rows(&summary_db)))
+                }
+                Err(_) => tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map(|rt| rt.block_on(read_antigravity_summary_rows(&summary_db)))
+                    .unwrap_or_default(),
+            };
+            let conv_dir = cli_dir.join("conversations");
+            for (session_id, raw_title, uris_json) in rows {
+                let uris: Vec<String> = serde_json::from_str(&uris_json).unwrap_or_default();
+                let cwd = uris.iter().find_map(|u| parse_file_uri_path(u)).map(|p| p.to_string_lossy().into_owned());
+                let db_file = conv_dir.join(format!("{session_id}.db"));
+                let updated_ms = if db_file.is_file() { mtime(&db_file) } else { mtime(&summary_db) };
+                let title = if raw_title.trim().is_empty() {
+                    format!("Antigravity session {}", &session_id[..session_id.len().min(8)])
+                } else {
+                    short(&raw_title)
+                };
+                all.push(ExternalSession {
+                    provider: "antigravity".to_owned(),
+                    session_id,
+                    title,
+                    cwd,
+                    updated_ms,
+                    in_use: false,
+                });
+            }
+        }
+
+        // 4. Gemini CLI: 读取 ~/.gemini/projects.json 全量项目
+        let projects_file = home.join(".gemini").join("projects.json");
+        if let Ok(raw) = std::fs::read_to_string(&projects_file)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+            && let Some(projects_obj) = val.get("projects").and_then(|p| p.as_object()).or_else(|| val.as_object())
+        {
+            let tmp_dir = home.join(".gemini").join("tmp");
+            for (proj_path_str, slug_val) in projects_obj {
+                let Some(slug) = slug_val.as_str() else { continue };
+                let chats_dir = tmp_dir.join(slug).join("chats");
+                let Ok(entries) = std::fs::read_dir(&chats_dir) else { continue };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if !name.starts_with("session-") || !name.ends_with(".json") {
+                        continue;
+                    }
+                    let Ok(text) = std::fs::read_to_string(&path) else { continue };
+                    let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+                    let session_id = doc
+                        .get("sessionId")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| name.trim_end_matches(".json").to_owned());
+                    let first_msg = doc
+                        .get("messages")
+                        .and_then(|m| m.as_array())
+                        .and_then(|arr| {
+                            arr.iter().find_map(|msg| {
+                                if msg.get("type").and_then(|v| v.as_str()) != Some("user") {
+                                    return None;
+                                }
+                                msg.get("content").and_then(|c| c.as_str()).map(short)
+                            })
+                        })
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| format!("Gemini session {}", &session_id[..session_id.len().min(8)]));
+                    all.push(ExternalSession {
+                        provider: "gemini".to_owned(),
+                        session_id,
+                        title: first_msg,
+                        cwd: Some(proj_path_str.clone()),
+                        updated_ms: mtime(&path),
+                        in_use: false,
+                    });
+                }
+            }
+        }
+    }
+
+    // 5. GitHub Copilot: 遍历 ~/.copilot/session-state/<id>
+    if let Some(dir) = copilot_dir {
+        let state_dir = dir.join("session-state");
+        if let Ok(entries) = std::fs::read_dir(&state_dir) {
+            let vscode_titles = vscode_copilot_titles(home);
+            for entry in entries.flatten() {
+                let sdir = entry.path();
+                if !sdir.is_dir() {
+                    continue;
+                }
+                let events = sdir.join("events.jsonl");
+                if !events.is_file() {
+                    continue;
+                }
+                let Some(metadata) = copilot_metadata(&sdir.join("workspace.yaml")) else {
+                    continue;
+                };
+                let session_id =
+                    metadata.get("id").cloned().unwrap_or_else(|| entry.file_name().to_string_lossy().into_owned());
+                let cwd = metadata
+                    .get("cwd")
+                    .cloned()
+                    .or_else(|| metadata.get("git_root").cloned())
+                    .filter(|c| !c.is_empty());
+                let raw_name = metadata.get("name").map(String::as_str).map(str::trim).filter(|n| !n.is_empty());
+                let cli_user_named = metadata.get("user_named").is_some_and(|v| v == "true")
+                    && raw_name.is_some_and(|n| !n.eq_ignore_ascii_case("new session"));
+                let mut title = raw_name
+                    .map(short)
+                    .or_else(|| copilot_prompt(&events))
+                    .unwrap_or_else(|| format!("Copilot session {}", &session_id[..session_id.len().min(8)]));
+                if !cli_user_named && let Some(vtitle) = vscode_titles.get(&session_id) {
+                    title = short(vtitle);
+                }
+                all.push(ExternalSession {
+                    provider: "copilot".to_owned(),
+                    session_id,
+                    title,
+                    cwd,
+                    updated_ms: mtime(&events),
+                    in_use: copilot_session_in_use(&sdir),
+                });
+            }
+        }
+    }
+
+    all.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+    all
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

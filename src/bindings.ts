@@ -3013,10 +3013,14 @@ export const commands = {
 	 *  不自动拆分子仓库或强制生成分组，完全对齐 Codeg 文件夹交互）
 	 */
 	workbenchAddFolder: (path: string) => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_add_folder", { path })),
+	/**  批量导入所选会话（对齐 Codeg `import_selected_sessions`：若目标目录尚未加入工作台则自动添加，同时同步写入本地 SQLite） */
+	workbenchImportSelectedSessions: (selections: ImportSessionSelection[]) => typedError<ImportSelectedResult, IdeError>(__TAURI_INVOKE("workbench_import_selected_sessions", { selections })),
 	/**  从任意工作台项目或 Git Worktree 导入一条磁盘上的外部 CLI 会话，并在当前工作台窗口直接打开继续对话 */
 	workbenchImportSession: (provider: string, sessionId: string, projectRoot: string) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("workbench_import_session", { provider, sessionId, projectRoot })),
 	/**  从工作台侧边栏移除一个项目（仅移除工作台列表记录，不删除磁盘文件） */
 	workbenchRemoveProject: (path: string) => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_remove_project", { path })),
+	/**  全盘扫描本机所有支持智能体的历史会话并按文件夹归组（完全对齐 Codeg `scan_importable_sessions`） */
+	workbenchScanAllSessions: () => typedError<GlobalScanResult, IdeError>(__TAURI_INVOKE("workbench_scan_all_sessions")),
 	/**
 	 *  按需扫描外部 CLI 历史会话（Claude / Codex / Copilot）并同步写入本地 SQLite 数据库，
 	 *  供「导入历史会话」面板触发；同步完成后后续所有启动均直接从 SQLite 毫秒级读取。
@@ -10241,6 +10245,33 @@ export type GithubSettings = {
 	account?: string,
 };
 
+/**  Codeg 风格全盘扫描返回的目录分组（含该目录是否已加入工作台） */
+export type GlobalScanFolder = {
+	path: IpcPath,
+	name: string,
+	alreadyInWorkbench: boolean,
+	sessions: GlobalScanSession[],
+};
+
+/**  Codeg 风格全盘扫描汇总结果 */
+export type GlobalScanResult = {
+	folders: GlobalScanFolder[],
+	totalSessions: number,
+	importableCount: number,
+	noFolderCount: number,
+	agentCounts: { [key in string]: number },
+};
+
+/**  Codeg 风格全盘扫描返回的单条历史会话（含是否已导入状态） */
+export type GlobalScanSession = {
+	provider: string,
+	sessionId: string,
+	title: string,
+	cwd: string,
+	updatedMs: number | null,
+	imported: boolean,
+};
+
 export type GoBuildTags = {
 	/**  Empty values inherit the selected toolchain's defaults. */
 	os?: string,
@@ -11098,6 +11129,22 @@ export type IdentifierOccurrence = {
 };
 
 export type IgnoreDestination = "gitignore" | "localExclude";
+
+/**  批量导入完成统计（对齐 Codeg `ImportSelectedResult`） */
+export type ImportSelectedResult = {
+	imported: number,
+	skipped: number,
+	createdFolders: number,
+	failed: number,
+	errors: string[],
+};
+
+/**  批量导入请求项（对齐 Codeg `SelectedSessionKey`） */
+export type ImportSessionSelection = {
+	provider: string,
+	sessionId: string,
+	folderPath: string,
+};
 
 export type ImportedRunConfig = ImportedRunConfig_Serialize | ImportedRunConfig_Deserialize;
 

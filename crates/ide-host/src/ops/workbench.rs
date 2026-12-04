@@ -59,6 +59,59 @@ pub struct WorkbenchSnapshot {
     pub chat_root: IpcPath,
 }
 
+/// Codeg 风格全盘扫描返回的单条历史会话（含是否已导入状态）
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalScanSession {
+    pub provider: String,
+    pub session_id: String,
+    pub title: String,
+    pub cwd: String,
+    pub updated_ms: f64,
+    pub imported: bool,
+}
+
+/// Codeg 风格全盘扫描返回的目录分组（含该目录是否已加入工作台）
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalScanFolder {
+    pub path: IpcPath,
+    pub name: String,
+    pub already_in_workbench: bool,
+    pub sessions: Vec<GlobalScanSession>,
+}
+
+/// Codeg 风格全盘扫描汇总结果
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalScanResult {
+    pub folders: Vec<GlobalScanFolder>,
+    pub total_sessions: u32,
+    pub importable_count: u32,
+    pub no_folder_count: u32,
+    pub agent_counts: HashMap<String, u32>,
+}
+
+/// 批量导入请求项（对齐 Codeg `SelectedSessionKey`）
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSessionSelection {
+    pub provider: String,
+    pub session_id: String,
+    pub folder_path: PathBuf,
+}
+
+/// 批量导入完成统计（对齐 Codeg `ImportSelectedResult`）
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSelectedResult {
+    pub imported: u32,
+    pub skipped: u32,
+    pub created_folders: u32,
+    pub failed: u32,
+    pub errors: Vec<String>,
+}
+
 /// 获取并确保「自由聊天」专用目录存在，供无项目聊天与 0 项目启动工作台时作为后台上下文使用
 pub(crate) fn standalone_chat_root(config_dir: &Path) -> PathBuf {
     let dir = config_dir.join(STANDALONE_CHAT_DIR);
@@ -401,11 +454,148 @@ pub async fn workbench_import_session(
     .await
 }
 
+/// 全盘扫描本机所有支持智能体的历史会话并按文件夹归组（完全对齐 Codeg `scan_importable_sessions`）
+#[command(trust = always)]
+pub async fn workbench_scan_all_sessions(host: &Host, window: &str) -> IdeResult<GlobalScanResult> {
+    let config_dir = host.config_dir.clone();
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let current_root = project.as_ref().map(|p| p.root.clone());
+    let agents = project.map(|p| p.agents.clone());
+
+    host.blocking(move || {
+        let Some(mgr) = agents.as_deref() else {
+            return Ok(GlobalScanResult {
+                folders: Vec::new(),
+                total_sessions: 0,
+                importable_count: 0,
+                no_folder_count: 0,
+                agent_counts: HashMap::new(),
+            });
+        };
+        let (all_sessions, imported_ids) = mgr.scan_all_external_sessions();
+        let existing_keys: HashSet<String> =
+            collect_project_roots(&config_dir, current_root.as_deref()).iter().map(|p| path_key(p)).collect();
+
+        let mut agent_counts: HashMap<String, u32> = HashMap::new();
+        let mut by_folder: HashMap<String, (PathBuf, Vec<GlobalScanSession>)> = HashMap::new();
+        let mut no_folder_count = 0u32;
+        let mut importable_count = 0u32;
+        let mut total_sessions = 0u32;
+
+        for s in all_sessions {
+            *agent_counts.entry(s.provider.clone()).or_insert(0) += 1;
+            let Some(raw_cwd) = s.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) else {
+                no_folder_count += 1;
+                continue;
+            };
+            let folder_path = canon(Path::new(raw_cwd));
+            let fk = path_key(&folder_path);
+            let imported = imported_ids.contains(&s.session_id);
+            total_sessions += 1;
+            if !imported {
+                importable_count += 1;
+            }
+            by_folder.entry(fk).or_insert_with(|| (folder_path.clone(), Vec::new())).1.push(GlobalScanSession {
+                provider: s.provider,
+                session_id: s.session_id,
+                title: s.title,
+                cwd: folder_path.to_string_lossy().into_owned(),
+                updated_ms: s.updated_ms,
+                imported,
+            });
+        }
+
+        let mut folders: Vec<GlobalScanFolder> = by_folder
+            .into_iter()
+            .map(|(fk, (path, mut sessions))| {
+                sessions.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                GlobalScanFolder {
+                    already_in_workbench: existing_keys.contains(&fk),
+                    path: IpcPath(path),
+                    name,
+                    sessions,
+                }
+            })
+            .collect();
+        folders.sort_by(|a, b| {
+            let ta = a.sessions.first().map(|s| s.updated_ms).unwrap_or(0.0);
+            let tb = b.sessions.first().map(|s| s.updated_ms).unwrap_or(0.0);
+            tb.total_cmp(&ta).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+
+        Ok(GlobalScanResult { folders, total_sessions, importable_count, no_folder_count, agent_counts })
+    })
+    .await
+}
+
+/// 批量导入所选会话（对齐 Codeg `import_selected_sessions`：若目标目录尚未加入工作台则自动添加，同时同步写入本地 SQLite）
+#[command(trust = trusted)]
+pub async fn workbench_import_selected_sessions(
+    host: &Host,
+    window: &str,
+    selections: Vec<ImportSessionSelection>,
+) -> IdeResult<ImportSelectedResult> {
+    host.require_trust(window)?;
+    let config_dir = host.config_dir.clone();
+    let project = host.project(window)?;
+    let current_root = project.root.clone();
+    let agents = project.agents.clone();
+
+    let cfg_clone = config_dir.clone();
+    let (res, synced_roots) = host
+        .blocking(move || {
+            let mut saved = collect_project_roots(&cfg_clone, Some(&current_root));
+            let mut seen_folders: HashSet<String> = saved.iter().map(|p| path_key(p)).collect();
+            let mut created_folders = 0u32;
+            let mut imported = 0u32;
+            let mut skipped = 0u32;
+            let mut failed = 0u32;
+            let mut errors: Vec<String> = Vec::new();
+            let mut touched_roots: Vec<PathBuf> = Vec::new();
+
+            for item in selections {
+                let target = canon(&item.folder_path);
+                let fk = path_key(&target);
+                if target.is_dir() && seen_folders.insert(fk) {
+                    saved.push(target.clone());
+                    created_folders += 1;
+                }
+                touched_roots.push(target.clone());
+                match agents.import_session_for_root(&item.provider, &item.session_id, &target) {
+                    Ok(_) => imported += 1,
+                    Err(e) if e.message.contains("already a task") => skipped += 1,
+                    Err(e) => {
+                        failed += 1;
+                        if errors.len() < 10 {
+                            errors.push(format!("{}/{}: {}", item.provider, item.session_id, e.message));
+                        }
+                    }
+                }
+            }
+            if created_folders > 0 {
+                let _ = save_paths(&cfg_clone, &saved);
+            }
+            let sessions_map = agents.external_sessions_for_roots(&touched_roots);
+            Ok((ImportSelectedResult { imported, skipped, created_folders, failed, errors }, sessions_map))
+        })
+        .await?;
+
+    let _ = ide_agent::workbench_db::save_sessions_for_roots(&config_dir, &synced_roots).await;
+    Ok(res)
+}
+
 ide_command::domain!(
     workbench:
     workbench_snapshot,
     workbench_scan_external_sessions,
+    workbench_scan_all_sessions,
     workbench_add_folder,
     workbench_remove_project,
     workbench_import_session,
+    workbench_import_selected_sessions,
 );
