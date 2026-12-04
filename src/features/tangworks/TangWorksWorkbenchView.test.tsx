@@ -1,6 +1,9 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerEditorKind, type EditorInput } from "@/workbench/contributions";
+import { resolveEditorTargetProject, useTangWorksMode } from "@/workbench/tangworksMode";
+import type { AgentTask } from "@/bindings";
+import { useAgents } from "@/features/agents/store";
 import { useTabs } from "@/editor/core/controller";
 import type { Tab } from "@/editor/core/model/tabs";
 import { WorkbenchTabStrip } from "@/editor/core/view/EditorArea";
@@ -78,6 +81,35 @@ function makeTab(id: string, input: EditorInput, preview = false): Tab {
 }
 
 const originalTabs = useTabs.getState();
+const originalTasks = useAgents.getState().tasks;
+
+function makeTask(id: string, title: string, cwd: string, branch: string | null = null): AgentTask {
+  return {
+    id,
+    title,
+    provider: "claude",
+    model: null,
+    status: "idle",
+    isolation: "local",
+    projectRoot: cwd,
+    cwd,
+    branch,
+    base: branch,
+    baseCommit: null,
+    error: null,
+    createdMs: 1,
+    updatedMs: 2,
+    config: [],
+    commands: [],
+    usage: null,
+    queue: [],
+    capabilities: {} as AgentTask["capabilities"],
+    resetsMs: null,
+    retry: null,
+    background: [],
+    stats: {} as AgentTask["stats"],
+  } as unknown as AgentTask;
+}
 
 describe("TangWorksWorkbenchView layout, Editor-style tabs, and CLI removal", () => {
   const disposers: Array<() => void> = [];
@@ -142,6 +174,14 @@ describe("TangWorksWorkbenchView layout, Editor-style tabs, and CLI removal", ()
     while (disposers.length) disposers.pop()?.();
     act(() => {
       useTabs.setState(originalTabs, true);
+      useAgents.setState({ tasks: originalTasks });
+      useTangWorksMode.setState({
+        targetProjectRoot: null,
+        lastRealProjectRoot: null,
+        targetBranch: null,
+        standaloneChatRoot: null,
+        workbenchProjects: [],
+      });
     });
   });
 
@@ -251,5 +291,78 @@ describe("TangWorksWorkbenchView layout, Editor-style tabs, and CLI removal", ()
 
     fireEvent.click(screen.getByRole("button", { name: "New Task" }));
     expect(onNewTask).toHaveBeenCalledTimes(1);
+  });
+
+  it("syncs targetProjectRoot from restored tabs, tab switches, and skips standaloneChatRoot for Editor switching", () => {
+    const chatRoot = "D:/TangWorks/data/config/com.ruitangtong.tangworks/tangworks-chats";
+    const task1 = makeTask("task-1", "Task One", "D:/work/project/TangWorks", "v0.0.3");
+    const task2 = makeTask("task-2", "Task Two", "D:/work/project/gongzheng", "master");
+    const taskFree = makeTask("task-free", "Free Chat Task", chatRoot, null);
+
+    act(() => {
+      useTangWorksMode.setState({
+        mode: "workbench",
+        targetProjectRoot: null,
+        lastRealProjectRoot: null,
+        targetBranch: null,
+        standaloneChatRoot: chatRoot,
+        workbenchProjects: [],
+      });
+      useAgents.setState({
+        tasks: new Map([
+          [task1.id, task1],
+          [task2.id, task2],
+          [taskFree.id, taskFree],
+        ]),
+      });
+      useTabs.setState({
+        layout: { kind: "pane", paneId: "p1" },
+        panes: {
+          p1: {
+            id: "p1",
+            tabs: [
+              makeTab("t1", {
+                kind: "agent-session",
+                key: "agent:task-1",
+                data: { task: "task-1", title: "Task One" },
+              }),
+              makeTab("t2", {
+                kind: "agent-session",
+                key: "agent:task-2",
+                data: { task: "task-2", title: "Task Two" },
+              }),
+              makeTab("t3", {
+                kind: "agent-session",
+                key: "agent:task-free",
+                data: { task: "task-free", title: "Free Chat Task" },
+              }),
+            ],
+            active: "t1",
+            mru: ["t1", "t2", "t3"],
+          },
+        },
+        activePane: "p1",
+        closed: [],
+      });
+    });
+
+    render(<TangWorksWorkbenchView />);
+
+    // 1. 启动恢复激活标签 task-1 时，自动将目标项目同步到该会话所在目录（不再停留于 null 或启动旧项目）
+    expect(useTangWorksMode.getState().targetProjectRoot).toBe("D:/work/project/TangWorks");
+    expect(useTangWorksMode.getState().targetBranch).toBe("v0.0.3");
+    expect(resolveEditorTargetProject("D:/work/project/gongzheng")).toBe("D:/work/project/TangWorks");
+
+    // 2. 在顶部标签栏切换会话到 task-2 时，目标项目即时切到 gongzheng / master
+    const tablist = screen.getByRole("tablist", { name: "Agent Conversations" });
+    fireEvent.click(within(tablist).getByRole("tab", { name: "Task Two" }));
+    expect(useTangWorksMode.getState().targetProjectRoot).toBe("D:/work/project/gongzheng");
+    expect(useTangWorksMode.getState().targetBranch).toBe("master");
+    expect(resolveEditorTargetProject("D:/work/project/TangWorks")).toBe("D:/work/project/gongzheng");
+
+    // 3. 切回自由聊天标签（tangworks-chats）时，切换编辑器仍自动回落到最近真实项目，不会把内置目录当成项目打开
+    fireEvent.click(within(tablist).getByRole("tab", { name: "Free Chat Task" }));
+    expect(useTangWorksMode.getState().targetProjectRoot).toBe(chatRoot);
+    expect(resolveEditorTargetProject(chatRoot)).toBe("D:/work/project/gongzheng");
   });
 });

@@ -5,6 +5,7 @@ import { provideTangWorksWorkbench, registerTitleItem } from "@/workbench/contri
 import {
   openEditorWindow,
   openWorkbenchWindow,
+  resolveEditorTargetProject,
   setRememberedStartupMode,
   useTangWorksMode,
 } from "@/workbench/tangworksMode";
@@ -28,9 +29,9 @@ export function activate(): () => void {
         category: "TangWorks",
         icon: "toolwindow-agents",
         run: () => {
-          const { mode, targetProjectRoot } = useTangWorksMode.getState();
+          const { mode } = useTangWorksMode.getState();
           const root = useProject.getState().project?.root ?? null;
-          if (mode === "workbench") void openEditorWindow(targetProjectRoot ?? root);
+          if (mode === "workbench") void openEditorWindow(resolveEditorTargetProject(root));
           else void openWorkbenchWindow(root);
         },
       },
@@ -47,7 +48,7 @@ export function activate(): () => void {
         category: "TangWorks",
         icon: "toolwindow-project",
         run: () => {
-          const root = useTangWorksMode.getState().targetProjectRoot ?? useProject.getState().project?.root ?? null;
+          const root = resolveEditorTargetProject(useProject.getState().project?.root ?? null);
           void openEditorWindow(root);
         },
       },

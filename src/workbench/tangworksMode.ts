@@ -233,6 +233,8 @@ interface TangWorksModeState {
   mode: TangWorksMode;
   rememberedStartupMode: TangWorksMode | null;
   targetProjectRoot: string | null;
+  /** 最近一次活跃的真实代码项目根目录（排除内置自由聊天目录），供「自由聊天」切回编辑器时兜底 */
+  lastRealProjectRoot: string | null;
   targetBranch: string | null;
   /** 内置无项目「自由聊天」目录，由工作台快照下发 */
   standaloneChatRoot: string | null;
@@ -274,6 +276,7 @@ export const useTangWorksMode = create<TangWorksModeState>((set) => ({
   mode: initialMode,
   rememberedStartupMode: getRememberedStartupMode(),
   targetProjectRoot: null,
+  lastRealProjectRoot: null,
   targetBranch: null,
   standaloneChatRoot: null,
   workbenchProjects: [],
@@ -291,16 +294,46 @@ export const useTangWorksMode = create<TangWorksModeState>((set) => ({
   toggleMode: () => {
     const current = useTangWorksMode.getState().mode;
     if (current === "workbench") {
-      void openEditorWindow(useTangWorksMode.getState().targetProjectRoot);
+      void openEditorWindow(resolveEditorTargetProject());
     } else {
       void openWorkbenchWindow();
     }
   },
-  setTargetWorkspace: (root, branch = null) => set({ targetProjectRoot: root, targetBranch: branch }),
-  setStandaloneChatRoot: (root) => set({ standaloneChatRoot: root }),
+  setTargetWorkspace: (root, branch = null) =>
+    set((s) => ({
+      targetProjectRoot: root,
+      targetBranch: branch,
+      // 若本次切换指向真实代码项目（而非内置 tangworks-chats 自由聊天目录），同步记住最近一次真实项目
+      lastRealProjectRoot:
+        root?.trim() && !isStandaloneChatPath(root, s.standaloneChatRoot) ? root : s.lastRealProjectRoot,
+    })),
+  setStandaloneChatRoot: (root) =>
+    set((s) => ({
+      standaloneChatRoot: root,
+      lastRealProjectRoot: isStandaloneChatPath(s.lastRealProjectRoot, root) ? null : s.lastRealProjectRoot,
+    })),
   setWorkbenchProjects: (workbenchProjects) => set({ workbenchProjects }),
   bumpWorkbenchRevision: () => set((s) => ({ workbenchRevision: s.workbenchRevision + 1 })),
 }));
+
+/**
+ * 解析从工作台切换到「编辑器」窗口时应打开或聚焦的真实项目根目录：
+ * 1. 优先使用当前活跃工作区 targetProjectRoot（排除内置自由聊天目录 tangworks-chats）；
+ * 2. 若当前正处于自由聊天，回落到工作台最近一次激活的真实项目 lastRealProjectRoot；
+ * 3. 再回落到调用方传入的 fallbackProjectRoot（例如 useProject 当前主项目，同样排除自由聊天目录）；
+ * 4. 最后回落到工作台纳管列表中的首个非自由聊天项目；若全无真实项目则返回 null（进入欢迎页/空窗口）。
+ */
+export function resolveEditorTargetProject(fallbackProjectRoot?: string | null): string | null {
+  const { targetProjectRoot, lastRealProjectRoot, workbenchProjects, standaloneChatRoot } = useTangWorksMode.getState();
+  const isRealProject = (p: string | null | undefined): p is string =>
+    !!p?.trim() && !isStandaloneChatPath(p, standaloneChatRoot);
+
+  if (isRealProject(targetProjectRoot)) return targetProjectRoot;
+  if (isRealProject(lastRealProjectRoot)) return lastRealProjectRoot;
+  if (isRealProject(fallbackProjectRoot)) return fallbackProjectRoot;
+  const firstManaged = workbenchProjects.find((p) => isRealProject(p.path))?.path;
+  return firstManaged ?? null;
+}
 
 /**
  * 工作台模式 → 编辑器模式：
@@ -363,17 +396,16 @@ export async function openEditorWindow(projectPath?: string | null, files: strin
     }
   }
 
-  // 2. 写入一次性模式交接标记，确保新弹出的窗口稳定进入编辑器模式
-  try {
-    window.localStorage.setItem(PENDING_MODE_KEY, JSON.stringify({ mode: "editor", at: Date.now() }));
-  } catch {
-    // 忽略
-  }
   try {
     await call(commands.windowOpenTangworksEditor(target, files));
     return;
   } catch {
-    // 兼容旧版未重启二进制：优先走强制新窗口命令，保证绝不覆盖当前工作台窗口
+    // 兼容旧版未重启二进制：仅在回退到通用开窗命令时写入一次性模式交接标记，避免污染正常窗口的 localStorage
+    try {
+      window.localStorage.setItem(PENDING_MODE_KEY, JSON.stringify({ mode: "editor", at: Date.now() }));
+    } catch {
+      // 忽略
+    }
   }
   try {
     const fileArg = files[0] ?? "";

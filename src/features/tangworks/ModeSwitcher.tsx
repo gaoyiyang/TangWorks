@@ -3,13 +3,17 @@ import clsx from "clsx";
 import { useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { Icon, T } from "@/ui";
-import { openEditorWindow, openWorkbenchWindow, useTangWorksMode } from "@/workbench/tangworksMode";
+import {
+  openEditorWindow,
+  openWorkbenchWindow,
+  resolveEditorTargetProject,
+  useTangWorksMode,
+} from "@/workbench/tangworksMode";
 import styles from "./TangWorksWorkbench.module.css";
 
 export function ModeSwitcherTitleItem() {
   const tx = useTx();
   const mode = useTangWorksMode((s) => s.mode);
-  const targetProjectRoot = useTangWorksMode((s) => s.targetProjectRoot);
   const projectRoot = useProject((s) => s.project?.root ?? null);
 
   return (
@@ -33,7 +37,7 @@ export function ModeSwitcherTitleItem() {
         title={tx("Editor")}
         onClick={() => {
           if (mode === "editor") return;
-          void openEditorWindow(targetProjectRoot ?? projectRoot);
+          void openEditorWindow(resolveEditorTargetProject(projectRoot));
         }}
       >
         <Icon name="toolwindow-project" size={13} />

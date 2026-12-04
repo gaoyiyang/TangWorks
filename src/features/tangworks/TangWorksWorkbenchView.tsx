@@ -1101,6 +1101,78 @@ export function TangWorksWorkbenchView() {
   const activeProjectName =
     activeOwnerProject?.name ?? (activeWorkspacePath ? basename(activeWorkspacePath) : "TangWorks");
 
+  // 根据文件路径最长前缀反查其在工作台项目树中归属的工作树或主项目（用于从子目录/Diff/文件标签准确反推编辑器项目根）
+  const resolveRegisteredWorkspace = useCallback(
+    (candidatePath: string | null | undefined): { root: string; branch: string | null } | null => {
+      if (!candidatePath?.trim()) return null;
+      let best: { root: string; branch: string | null } | null = null;
+      for (const p of visibleProjects) {
+        for (const wt of p.worktrees) {
+          if (isPathInsideOrEqual(candidatePath, wt.path) && (!best || wt.path.length > best.root.length)) {
+            best = { root: wt.path, branch: wt.branch ?? p.branch ?? null };
+          }
+        }
+        if (isPathInsideOrEqual(candidatePath, p.path) && (!best || p.path.length > best.root.length)) {
+          best = { root: p.path, branch: p.branch ?? null };
+        }
+      }
+      return best;
+    },
+    [visibleProjects],
+  );
+
+  // 实时把当前激活画布（启动恢复标签、切换标签、关闭回退标签、异步快照补齐或文件预览标签）所属项目同步到全局 targetProjectRoot；
+  // 处于「新任务」页（AGENT_HOME_KIND）或总览/导入页时保留用户在 HomeEditor 中的手动选择，不强行覆盖
+  const resolvedCanvasWorkspace = useMemo(() => {
+    if (
+      activeCanvas.kind === AGENT_HOME_KIND ||
+      activeCanvas.kind === AGENT_AUTOMATIONS_KIND ||
+      activeCanvas.key === CODEG_AGENTS_KEY ||
+      activeCanvas.key === IMPORT_SESSIONS_KEY
+    ) {
+      return null;
+    }
+    if (activeTask) {
+      const rawPath = activeTask.cwd || activeTask.projectRoot || null;
+      if (!rawPath) return null;
+      if (isStandaloneChatPath(rawPath, standaloneChatRoot)) {
+        return { root: rawPath, branch: null };
+      }
+      const registered =
+        resolveRegisteredWorkspace(activeTask.cwd) ?? resolveRegisteredWorkspace(activeTask.projectRoot);
+      return {
+        root: registered?.root ?? rawPath,
+        branch: activeTask.branch || activeTask.base || registered?.branch || null,
+      };
+    }
+    if (activeFileWorkspacePath) {
+      const registered = resolveRegisteredWorkspace(activeFileWorkspacePath);
+      return {
+        root: activeFileWorkspacePath,
+        branch: registered?.branch ?? null,
+      };
+    }
+    return null;
+  }, [
+    activeCanvas.key,
+    activeCanvas.kind,
+    activeFileWorkspacePath,
+    activeTask,
+    resolveRegisteredWorkspace,
+    standaloneChatRoot,
+  ]);
+
+  useEffect(() => {
+    if (!resolvedCanvasWorkspace) return;
+    if (
+      normPath(targetProjectRoot) === normPath(resolvedCanvasWorkspace.root) &&
+      (targetBranch ?? null) === (resolvedCanvasWorkspace.branch ?? null)
+    ) {
+      return;
+    }
+    setTargetWorkspace(resolvedCanvasWorkspace.root, resolvedCanvasWorkspace.branch);
+  }, [resolvedCanvasWorkspace, setTargetWorkspace, targetBranch, targetProjectRoot]);
+
   const totalSessionsCount = useMemo(() => {
     const live = allTasks.filter((t) => t.status !== "archived").length;
     return live + (snapshot?.totalExternalSessions ?? 0);

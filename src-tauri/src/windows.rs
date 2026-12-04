@@ -1232,10 +1232,27 @@ fn create_window_with(
     files: Vec<PathBuf>,
     restoring: bool,
 ) -> IdeResult<WebviewWindow> {
+    create_window_with_url(app, project, files, None, restoring)
+}
+
+/// [`create_window_with`] that optionally pins an explicit frontend URL (e.g. `?tangworksMode=editor`).
+fn create_window_with_url(
+    app: &AppHandle,
+    project: Option<PathBuf>,
+    files: Vec<PathBuf>,
+    url: Option<&str>,
+    restoring: bool,
+) -> IdeResult<WebviewWindow> {
     let title = project.as_deref().or(files.first().map(PathBuf::as_path)).and_then(Path::file_name);
     let title = title.map(|n| n.to_string_lossy().into_owned());
     let files = files.into_iter().map(Into::into).collect();
-    create_window_for(app, title, Launch { project: project.map(Into::into), files, ..Default::default() }, restoring)
+    create_window_for_url(
+        app,
+        title,
+        Launch { project: project.map(Into::into), files, ..Default::default() },
+        url,
+        restoring,
+    )
 }
 
 /// Restoring a saved group preserves its membership and selected tab.
@@ -1247,6 +1264,16 @@ fn create_window_for(
     app: &AppHandle,
     title: Option<String>,
     launch: Launch,
+    restoring: bool,
+) -> IdeResult<WebviewWindow> {
+    create_window_for_url(app, title, launch, None, restoring)
+}
+
+fn create_window_for_url(
+    app: &AppHandle,
+    title: Option<String>,
+    launch: Launch,
+    url: Option<&str>,
     _restoring: bool,
 ) -> IdeResult<WebviewWindow> {
     #[cfg(target_os = "macos")]
@@ -1259,6 +1286,9 @@ fn create_window_for(
     config.label = label.clone();
     if let Some(title) = title {
         config.title = title;
+    }
+    if let Some(explicit_url) = url {
+        config.url = tauri::WebviewUrl::App(explicit_url.into());
     }
     // Cascade from the window the user is looking at; window-state overrides
     // this with the remembered geometry when it has one for the label.
@@ -1428,7 +1458,8 @@ pub fn open_tangworks_editor_window(
         }
         return Ok(OpenOutcome::Focused { label: existing.label().to_owned() });
     }
-    let window = create_window_with(app, root, files, false)?;
+    // 显式注入 ?tangworksMode=editor 查询参数，确保新建窗口始终稳定进入独立编辑器模式，不再依赖 localStorage 30s 竞态交接
+    let window = create_window_with_url(app, root, files, Some("index.html?tangworksMode=editor"), false)?;
     Ok(OpenOutcome::Opened { label: window.label().to_owned() })
 }
 
