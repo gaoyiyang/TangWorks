@@ -142,6 +142,7 @@ interface ProjectTreeState {
   members: readonly string[] | null;
   projectTypes: ReadonlyMap<string, ProjectType>;
   listings: ReadonlyMap<string, readonly FileEntry[]>;
+  slowListings: ReadonlySet<string>;
   expanded: ReadonlySet<string>;
   selected: ReadonlySet<string>;
   lead: string | null;
@@ -201,6 +202,7 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
   members: null,
   projectTypes: new Map(),
   listings: new Map(),
+  slowListings: new Set(),
   expanded: new Set(),
   selected: new Set(),
   lead: null,
@@ -473,6 +475,7 @@ export function initProjectTree(
     members,
     projectTypes,
     listings: new Map(),
+    slowListings: new Set(),
     expanded: initialExpanded(root, mode, members),
     selected: new Set(),
     lead: null,
@@ -637,6 +640,8 @@ export async function setPreviewTabEnabled(on: boolean): Promise<void> {
 // ---------------------------------------------------------------------------
 // Loading
 
+const LISTING_LOADING_DELAY = 250;
+
 function putListing(path: string, entries: readonly FileEntry[]) {
   const { listings } = get();
   const merged = mergeListing(listings.get(path), entries);
@@ -741,6 +746,11 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
   const reload = listings.has(path);
   const request = { promise: Promise.resolve(), batch, expansion };
   const isCurrent = () => gen === generation && (!request.expansion || request.expansion === activeExpansion);
+  const timer = reload
+    ? undefined
+    : setTimeout(() => {
+        if (isCurrent()) set({ slowListings: new Set(get().slowListings).add(path) });
+      }, LISTING_LOADING_DELAY);
   request.promise = (async () => {
     try {
       const read = () => (isCurrent() ? projectFs(root).readDir(path) : Promise.resolve(null));
@@ -788,7 +798,16 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
         putListing(path, s.listings.get(path) ?? []);
       }
     } finally {
-      if (gen === generation) inflight.delete(path);
+      clearTimeout(timer);
+      if (gen === generation) {
+        inflight.delete(path);
+        const { slowListings } = get();
+        if (slowListings.has(path)) {
+          const next = new Set(slowListings);
+          next.delete(path);
+          set({ slowListings: next });
+        }
+      }
     }
   })();
   inflight.set(path, request);
