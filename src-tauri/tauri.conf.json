@@ -44,6 +44,7 @@
         "installMode": "both",
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false,
+        "template": "./windows/installer.nsi",
         "installerHooks": "./nsis/installer-hooks.nsh"
       }
     },
