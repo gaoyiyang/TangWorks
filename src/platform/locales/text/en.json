@@ -5515,7 +5515,6 @@
   "Use Pet": "Use Pet",
   "Pet Marketplace": "Pet Marketplace",
   "Search codex-pets.net marketplace…": "Search codex-pets.net marketplace…",
-  "Browse Marketplace": "Browse Marketplace",
   "TangCat": "TangCat",
   "Archived": "Archived",
   "Show archived sessions": "Show archived sessions",
@@ -5536,5 +5535,11 @@
   "Command (e.g. my-agent)": "Command (e.g. my-agent)",
   "Arguments (e.g. --acp)": "Arguments (e.g. --acp)",
   "Installed and ready on PATH.": "Installed and ready on PATH.",
-  "CLI not found on PATH. Click Install CLI above.": "CLI not found on PATH. Click Install CLI above."
+  "CLI not found on PATH. Click Install CLI above.": "CLI not found on PATH. Click Install CLI above.",
+  "Category": "Category",
+  "Animals": "Animals",
+  "Characters": "Characters",
+  "Creatures": "Creatures",
+  "Objects": "Objects",
+  "Loading pet marketplace…": "Loading pet marketplace…"
 }

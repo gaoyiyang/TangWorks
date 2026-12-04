@@ -5,7 +5,12 @@
  *  - 注册设置页（工具 › 桌面宠物）与全局命令
  */
 import { executeAction, registerActions } from "@/platform/actions";
-import { registerOverlay, registerSettingsPage, registerStatusItem } from "@/workbench/contributions";
+import {
+  registerBuiltinPlugin,
+  registerOverlay,
+  registerSettingsPage,
+  registerStatusItem,
+} from "@/workbench/contributions";
 import { DesktopPetOverlay } from "./DesktopPetOverlay";
 import { DesktopPetSettingsPage } from "./DesktopPetSettingsPage";
 import { DesktopPetStatusItem } from "./DesktopPetStatusItem";
@@ -15,6 +20,18 @@ export const DESKTOP_PET_SETTINGS_PAGE = "tools.desktopPet";
 
 export function activate(): () => void {
   const disposers = [
+    registerBuiltinPlugin({
+      id: "tangworks.desktop-pet",
+      name: "Desktop Pet",
+      version: "0.1.0",
+      description:
+        "Built-in Codeg-compatible desktop companion. Reacts to coding agent activity and supports ~/.codeg/pets and codex-pets.net spritesheets.",
+      authors: ["TangWorks"],
+      icon: "toolwindow-agents",
+      useEnabled: () => useDesktopPet((s) => s.enabled),
+      setEnabled: (enabled) => useDesktopPet.getState().setEnabled(enabled),
+      component: DesktopPetSettingsPage,
+    }),
     registerOverlay({
       id: "tangworks.desktop-pet",
       component: DesktopPetOverlay,

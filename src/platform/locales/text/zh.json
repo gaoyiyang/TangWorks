@@ -12398,7 +12398,6 @@
   "Use Pet": "使用此宠物",
   "Pet Marketplace": "宠物市场",
   "Search codex-pets.net marketplace…": "搜索 codex-pets.net 在线宠物…",
-  "Browse Marketplace": "浏览市场",
   "TangCat": "锐唐小蓝猫",
   "Show archived sessions": "展示已归档会话",
   "Auto-archive inactive (days)": "自动归档未活跃 (天)",
@@ -12418,5 +12417,10 @@
   "Command (e.g. my-agent)": "命令（例如 my-agent）",
   "Arguments (e.g. --acp)": "参数（例如 --acp）",
   "Installed and ready on PATH.": "已安装并在 PATH 中就绪。",
-  "CLI not found on PATH. Click Install CLI above.": "未在 PATH 中找到该 CLI，点击上方「安装 CLI」即可安装。"
+  "CLI not found on PATH. Click Install CLI above.": "未在 PATH 中找到该 CLI，点击上方「安装 CLI」即可安装。",
+  "Animals": "动物",
+  "Characters": "人物",
+  "Creatures": "生物",
+  "Objects": "物品",
+  "Loading pet marketplace…": "正在加载宠物市场…"
 }

@@ -69,7 +69,12 @@ import { useProject } from "@/platform/project";
 import { openExternalUrl } from "@/platform/openUrl";
 import { importIntellijTheme, showInstalledIntellijThemes } from "./intellijImport";
 import { promptInput } from "@/workbench/inputDialogs";
-import { useSettingsHeaderSlot, useSettingsPageFocus } from "@/workbench/contributions";
+import {
+  useBuiltinPlugins,
+  useSettingsHeaderSlot,
+  useSettingsPageFocus,
+  type BuiltinPluginContribution,
+} from "@/workbench/contributions";
 import { createPortal } from "react-dom";
 import styles from "./PluginsPage.module.css";
 import { pluginsBackend } from "./backend";
@@ -257,6 +262,72 @@ function useCollapsed(): [ReadonlySet<string>, (key: string) => void] {
       return next;
     });
   return [collapsed, toggle];
+}
+
+function BuiltinRow({
+  plugin,
+  selected,
+  onSelect,
+}: {
+  plugin: BuiltinPluginContribution;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const enabled = plugin.useEnabled();
+  return (
+    <li className={clsx(styles.row, selected && styles.rowSelected, !enabled && styles.rowDisabled)}>
+      <button type="button" className={styles.rowButton} onClick={onSelect}>
+        <PluginIcon id={plugin.id} icon={null} name={tx(plugin.name)} />
+        <span className={styles.rowBody}>
+          <span className={styles.rowTop}>
+            <span className={styles.rowName}>{tx(plugin.name)}</span>
+            <Badge tone={enabled ? "success" : "neutral"}>{tx(enabled ? "Enabled" : "Disabled")}</Badge>
+          </span>
+          <span className={styles.rowMeta}>
+            <span>{vendorOf(plugin.authors)}</span>
+            <span>{plugin.version}</span>
+          </span>
+        </span>
+      </button>
+      <Checkbox checked={enabled} aria-label={tx(plugin.name)} onChange={(next) => plugin.setEnabled(next)} />
+    </li>
+  );
+}
+
+function BuiltinDetails({ plugin }: { plugin: BuiltinPluginContribution }) {
+  const enabled = plugin.useEnabled();
+  const Panel = plugin.component;
+  return (
+    <div className={styles.details}>
+      <div className={styles.detailsHeader}>
+        <PluginIcon id={plugin.id} icon={null} name={tx(plugin.name)} detail />
+        <div className={styles.detailsTitle}>
+          <div className={styles.detailsNameRow}>
+            <h2 className={styles.detailsName}>{tx(plugin.name)}</h2>
+            <Badge tone="accent">
+              <T>Built-in</T>
+            </Badge>
+            <Badge tone={enabled ? "success" : "neutral"}>{tx(enabled ? "Enabled" : "Disabled")}</Badge>
+          </div>
+          <div className={styles.detailsMeta}>
+            <span>{vendorOf(plugin.authors)}</span>
+            <span>v{plugin.version}</span>
+            <span>{plugin.id}</span>
+          </div>
+          <div className={styles.detailsActions}>
+            <Button
+              size="small"
+              variant={enabled ? "secondary" : "primary"}
+              onClick={() => plugin.setEnabled(!enabled)}
+            >
+              {enabled ? <T>Disable</T> : <T>Enable</T>}
+            </Button>
+          </div>
+        </div>
+      </div>
+      {Panel ? <Panel /> : <p>{tx(plugin.description)}</p>}
+    </div>
+  );
 }
 
 function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; selected: boolean; onSelect: () => void }) {
@@ -1530,11 +1601,21 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
   );
   const marketOrder = [...groups.suggested, ...groups.featured, ...groups.community, ...groups.examples];
 
+  const builtinMap = useBuiltinPlugins((s) => s.plugins);
+  const builtinShown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = Array.from(builtinMap.values());
+    if (!q) return list;
+    return list.filter((p) => matches([p.name, tx(p.name), p.id, p.description, tx(p.description), ...p.authors], q));
+  }, [builtinMap, query]);
+
   const shown = useMemo(() => filterPlugins(plugins, query), [plugins, query]);
   const downloaded = shown.filter((p) => p.source === "installed");
   const dev = shown.filter((p) => p.source === "dev");
   const linked = shown.filter((p) => p.source === "linked");
-  const selected = shown.find((p) => p.id === selectedId) ?? shown[0] ?? null;
+  const selectedBuiltin =
+    builtinShown.find((p) => p.id === selectedId) ?? (shown.length === 0 ? (builtinShown[0] ?? null) : null);
+  const selected = selectedBuiltin ? null : (shown.find((p) => p.id === selectedId) ?? shown[0] ?? null);
 
   // `settings.open-permissions`: select the plugin, then bring its Permissions into view.
   const [revealPermissionsOf, setRevealPermissionsOf] = useState<string | null>(null);
@@ -1662,10 +1743,29 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
           </div>
           {tab === "installed" ? (
             <ul className={styles.list} aria-label={tx("Installed plugins")}>
+              {builtinShown.length > 0 && (
+                <>
+                  <ListHeader
+                    title={tx("Built-in")}
+                    count={builtinShown.length}
+                    collapsed={collapsed.has("builtin")}
+                    onToggle={() => toggleGroup("builtin")}
+                  />
+                  {!collapsed.has("builtin") &&
+                    builtinShown.map((bp) => (
+                      <BuiltinRow
+                        key={bp.id}
+                        plugin={bp}
+                        selected={bp.id === selectedBuiltin?.id}
+                        onSelect={() => setSelectedId(bp.id)}
+                      />
+                    ))}
+                </>
+              )}
               {installedGroup("installed", "Installed", downloaded)}
               {installedGroup("linked", "Linked for development", linked)}
               {installedGroup("dev", "Project (.openidea/plugins)", dev)}
-              {loaded && shown.length === 0 && (
+              {loaded && shown.length === 0 && builtinShown.length === 0 && (
                 <li className={styles.listEmpty}>
                   {plugins.length === 0 ? tx("No plugins installed.") : tx("No plugins match.")}
                 </li>
@@ -1743,7 +1843,9 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
         <SplitHandle aria-label={tx("Resize plugin panes")} />
         <SplitPanel id="plugin-details" defaultSize="55%" minSize={stacked ? "35%" : "320px"}>
           {tab === "installed" ? (
-            selected ? (
+            selectedBuiltin ? (
+              <BuiltinDetails key={selectedBuiltin.id} plugin={selectedBuiltin} />
+            ) : selected ? (
               <InstalledDetails key={selected.id} plugin={selected} />
             ) : (
               <EmptyState className={styles.detailsEmpty} title={loaded ? "No plugin selected" : "Loading…"}>

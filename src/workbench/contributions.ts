@@ -2763,3 +2763,32 @@ export function onBuildCompleted(listener: (event: BuildCompletedEvent) => void)
 export function notifyBuildCompleted(event: BuildCompletedEvent): void {
   notifyEach(buildCompletedListeners, (listener) => listener(event), "build completed");
 }
+
+/** 锐唐阁内置功能插件注册项：在「设置 › 插件 › 已安装」中统一展示，支持一键启用/禁用与内嵌配置面板。 */
+export interface BuiltinPluginContribution {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  authors: string[];
+  icon?: string;
+  useEnabled: () => boolean;
+  setEnabled: (enabled: boolean) => void;
+  /** 可选的内嵌配置与市场面板，在插件详情页直接渲染 */
+  component?: ComponentType;
+}
+
+export const useBuiltinPlugins = create<{ plugins: Map<string, BuiltinPluginContribution> }>(() => ({
+  plugins: new Map(),
+}));
+
+export function registerBuiltinPlugin(plugin: BuiltinPluginContribution): () => void {
+  useBuiltinPlugins.setState((s) => ({ plugins: new Map(s.plugins).set(plugin.id, plugin) }));
+  return () => {
+    useBuiltinPlugins.setState((s) => {
+      const next = new Map(s.plugins);
+      if (next.get(plugin.id) === plugin) next.delete(plugin.id);
+      return { plugins: next };
+    });
+  };
+}

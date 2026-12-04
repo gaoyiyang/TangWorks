@@ -430,3 +430,55 @@
   font-size: var(--fs-small);
   color: var(--danger);
 }
+
+.petTabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm, 8px);
+  background: var(--bg-hover);
+}
+
+.petTabBtn {
+  height: 26px;
+  padding: 0 var(--space-2-5);
+  border: none;
+  border-radius: calc(var(--radius-sm, 8px) - 2px);
+  background: transparent;
+  color: var(--fg-muted);
+  font-family: var(--font-ui);
+  font-size: var(--fs-small);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.petTabBtn:hover {
+  color: var(--fg);
+}
+
+.petTabBtnActive {
+  background: var(--bg-editor);
+  color: var(--fg-strong);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--fg-strong) 12%, transparent);
+}
+
+.petPreviewBox {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 108px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+
+.marketLoading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
