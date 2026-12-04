@@ -18,6 +18,7 @@ agent_base_text                              trusted            project_host bin
 agent_cancel                                 always             project_host bindings sync
 agent_changes                                trusted            project_host bindings async
 agent_cli_install                            trusted            project_host bindings async
+agent_cli_install_streamed                   trusted            project_host bindings async
 agent_cli_update                             trusted            project_host bindings async
 agent_cli_update_check                       trusted            project_host bindings async
 agent_commands                               always             project_host bindings async
@@ -545,6 +546,12 @@ notebook_undo                                always             project_host bin
 notebook_variables                           trusted            project_host bindings async
 open_project                                 always             project_host bindings async
 path_completions                             always             project_host bindings async
+pet_add                                      always             project_host bindings async
+pet_delete                                   always             project_host bindings async
+pet_list                                     always             project_host bindings async
+pet_marketplace_install                      always             project_host bindings async
+pet_marketplace_list                         always             project_host bindings async
+pet_read_sprite                              always             project_host bindings async
 php_route_sources                            trusted            desktop      bindings async
 plots_delete                                 always             project_host bindings async
 plugin_activation_event                      trusted            desktop      bindings async
@@ -1030,8 +1037,14 @@ window_take_settings_init                    always             desktop      bin
 window_toggle_fullscreen                     always             desktop      bindings sync
 window_toggle_zoom                           always             desktop      bindings sync
 workbench_add_folder                         always             project_host bindings async
+workbench_git_branches                       always             project_host bindings async
+workbench_git_checkout                       trusted            project_host bindings async
+workbench_git_create_worktree                trusted            project_host bindings async
+workbench_import_selected_sessions           trusted            project_host bindings async
 workbench_import_session                     trusted            project_host bindings async
 workbench_remove_project                     always             project_host bindings async
+workbench_scan_all_sessions                  always             project_host bindings async
+workbench_scan_external_sessions             always             project_host bindings async
 workbench_snapshot                           always             project_host bindings async
 workspace_attach                             always             desktop      bindings async
 workspace_create                             always             desktop      bindings async

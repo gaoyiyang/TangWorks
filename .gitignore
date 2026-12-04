@@ -18,6 +18,8 @@ dist-ssr
 # Editor directories and files
 .vscode
 .idea
+.tangworks/
+.openidea/
 .DS_Store
 *.suo
 *.ntvs*

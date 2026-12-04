@@ -8,10 +8,18 @@ overrides:
   mermaid>katex: ^0.18.2
 
 patchedDependencies:
-  '@codemirror/language@6.13.1': 749248c048d621c100ca4d4d8c59c6d826adfaa4913010d11406330a93682a2b
-  '@codemirror/view': bcc394e0b3a7448b934ebb02620609bd95feb4ef66112bc6aad0a23ef0af3589
-  '@lezer/lr': 1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8
-  '@replit/codemirror-vim-core@0.1.0': e502665b2969d19575a5671f9555ed0433a92fb42ae5f92121ef355c04b8f49c
+  '@codemirror/language@6.13.1':
+    hash: 749248c048d621c100ca4d4d8c59c6d826adfaa4913010d11406330a93682a2b
+    path: patches/@codemirror__language@6.13.1.patch
+  '@codemirror/view':
+    hash: bcc394e0b3a7448b934ebb02620609bd95feb4ef66112bc6aad0a23ef0af3589
+    path: patches/@codemirror__view.patch
+  '@lezer/lr':
+    hash: 1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8
+    path: patches/@lezer__lr.patch
+  '@replit/codemirror-vim-core@0.1.0':
+    hash: e502665b2969d19575a5671f9555ed0433a92fb42ae5f92121ef355c04b8f49c
+    path: patches/@replit__codemirror-vim-core@0.1.0.patch
 
 importers:
 
