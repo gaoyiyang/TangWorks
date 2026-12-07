@@ -1,0 +1,85 @@
+name: Build macOS DMG
+
+# 仅手动触发（workflow_dispatch），绝不因 push / PR / tag / 定时任务自动消耗额度。
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "macOS architecture (aarch64 = Apple Silicon M1-M4, x64 = Intel, both)"
+        type: choice
+        default: aarch64
+        options:
+          - aarch64
+          - x64
+          - both
+      fast_build:
+        description: "Fast release build (LTO=off, codegen-units=16 to save runner minutes)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-macos-dmg-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    name: Build DMG (${{ matrix.name }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: aarch64
+            target: aarch64-apple-darwin
+          - name: x64
+            target: x86_64-apple-darwin
+    if: inputs.arch == 'both' || inputs.arch == matrix.name
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-dmg-${{ matrix.target }}-${{ inputs.fast_build }}
+          cache-on-failure: true
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build macOS DMG
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ inputs.fast_build && 'off' || 'thin' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.fast_build && '16' || '1' }}
+        run: pnpm tauri build --bundles dmg --target ${{ matrix.target }}
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TangWorks-macOS-${{ matrix.name }}-dmg
+          path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
