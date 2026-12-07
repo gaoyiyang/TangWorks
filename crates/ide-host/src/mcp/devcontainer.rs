@@ -586,7 +586,7 @@ fn exec() -> Tool {
         &format!(
             "Runs a shell command line in the project's running dev container (`devcontainer exec`: as the \
 configuration's `remoteUser`, with its `remoteEnv`, in the project folder of the container), in a new or reused \
-tab of OpenIDEA's Run tool window, as `run_command` does in the shell of this machine: the user is asked first \
+tab of TangWorks's Run tool window, as `run_command` does in the shell of this machine: the user is asked first \
 (unless the IDE runs tools without confirmation), and the call returns when the command finishes, its output \
 matches `pattern` or `timeout` milliseconds (default {EXEC_TIMEOUT_MS}) pass, with the same result (`state`, \
 `exitCode`, `output`, `waitEnded`…) plus `containerId`; `wait_for_run`, `read_run_output`, `get_run_status`, \

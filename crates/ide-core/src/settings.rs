@@ -658,12 +658,81 @@ pub struct McpServerSettings {
     pub background_idle_minutes: u32,
     /// Background projects loaded at once, 1 to 32; the least recently used one makes room.
     pub background_project_limit: u32,
+    /// Built-in or plugin MCP tool names hidden from `tools/list` and blocked from `tools/call`.
+    /// Defaults to disabling file-read/edit/search/debug/vcs/http/devcontainer/automation tools
+    /// so agents only receive build, problem-check, run, and workspace-root tools by default.
+    #[serde(default = "default_mcp_disabled_tools")]
+    #[specta(type = Vec<String>)]
+    pub disabled_tools: Vec<String>,
 }
 
 /// The default of [`McpServerSettings::port`].
 pub const DEFAULT_MCP_PORT: u16 = 26371;
 /// The default of [`McpServerSettings::address`]: this computer only.
 pub const DEFAULT_MCP_ADDRESS: &str = "127.0.0.1";
+
+/// Built-in IDE MCP tools disabled by default (keeps build, code-check, run, and workspace roots).
+pub const DEFAULT_MCP_DISABLED_TOOLS: &[&str] = &[
+    // 文件读写与目录浏览（AI Agent 自身通常已具备原生读写工具）
+    "read_file",
+    "list_directory_tree",
+    // 文件编辑、格式化与重构
+    "create_new_file",
+    "apply_patch",
+    "reformat_file",
+    "optimize_imports",
+    "rename_refactoring",
+    "open_file_in_editor",
+    // 编辑器当前打开状态
+    "get_all_open_file_paths",
+    "get_current_file",
+    // 文本与文件搜索
+    "search_text",
+    "search_regex",
+    "search_symbol",
+    "search_file",
+    // 符号语义导航
+    "get_symbol_info",
+    "find_references",
+    "get_call_hierarchy",
+    // 调试器（XDebug）
+    "xdebug_get_debugger_status",
+    "xdebug_start_debugger_session",
+    "xdebug_control_session",
+    "xdebug_list_breakpoints",
+    "xdebug_set_breakpoint",
+    "xdebug_remove_breakpoint",
+    "xdebug_run_to_line",
+    "xdebug_get_threads",
+    "xdebug_get_stack",
+    "xdebug_get_frame_values",
+    "xdebug_get_value_by_path",
+    "xdebug_evaluate_expression",
+    "xdebug_set_variable",
+    // Git / VCS
+    "get_repositories",
+    "git_status",
+    "git_diff",
+    // HTTP 客户端
+    "http_list_requests",
+    "http_run_request",
+    // Dev Container
+    "devcontainer_status",
+    "devcontainer_logs",
+    "devcontainer_up",
+    "devcontainer_exec",
+    "devcontainer_stop",
+    // 自动化管理
+    "list_automations",
+    "preview_automation_schedule",
+    "save_automation",
+    "control_automation",
+    "schedule_next_run",
+];
+
+pub fn default_mcp_disabled_tools() -> Vec<String> {
+    DEFAULT_MCP_DISABLED_TOOLS.iter().map(|s| (*s).to_owned()).collect()
+}
 
 impl Default for McpServerSettings {
     fn default() -> Self {
@@ -681,6 +750,7 @@ impl Default for McpServerSettings {
             background_project_paths: Vec::new(),
             background_idle_minutes: 30,
             background_project_limit: 8,
+            disabled_tools: default_mcp_disabled_tools(),
         }
     }
 }

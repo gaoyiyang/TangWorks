@@ -188,20 +188,24 @@ impl Session<'_> {
         let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(LATEST);
         let version = if SUPPORTED.contains(&asked) { asked } else { LATEST };
         let (about, without_project) = match self.project() {
-            Ok(root) => (format!("the project OpenIDEA serves at {}", root.display()), ""),
+            Ok(root) => (format!("the project TangWorks serves at {}", root.display()), ""),
             Err(_) => (
-                "a project open in OpenIDEA or served in the background".to_owned(),
+                "a project open in TangWorks or served in the background".to_owned(),
                 " This connection has no project of its own: pass `projectPath`, a folder inside a project \
-                 OpenIDEA serves, in every call, `get_workspace_roots` included.",
+                 TangWorks serves, in every call, `get_workspace_roots` included.",
             ),
         };
         json!({
             "protocolVersion": version,
             "capabilities": { "tools": { "listChanged": false } },
-            "serverInfo": { "name": "OpenIDEA", "version": env!("CARGO_PKG_VERSION") },
+            "serverInfo": { "name": "tangtools", "version": env!("CARGO_PKG_VERSION") },
             "instructions": format!(
-                "Built-in OpenIDEA tools for {about}: they see the files as the IDE has them and, \
-                 for a project open in a window, its editors. The project's workspace can include other \
+                "Built-in TangWorks IDE tools (`tangtools`) for {about}: they see the files as the IDE has them and, \
+                 for a project open in a window, its editors. When compiling, building, or checking the project \
+                 (Maven, Gradle, Cargo, Go, TypeScript, etc.), prefer TangWorks's `build_project` tool (along with \
+                 `get_project_problems`, `get_file_problems`, and `execute_run_configuration` when available) over \
+                 running raw shell build commands such as `mvn`, `gradle`, `cargo build`, `go build`, or `tsc` \
+                 directly. The project's workspace can include other \
                  projects attached to it, which a session's working directory doesn't show. Before the \
                  first project-related operation in a session, call `get_workspace_roots`: its \
                  `projectRoot` is the project this connection serves and the default base for paths, and \

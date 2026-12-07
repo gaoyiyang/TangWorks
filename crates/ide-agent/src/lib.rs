@@ -1124,6 +1124,136 @@ impl AgentManager {
         Self::with_connector_and_live(paths, runtime, connector, &HashSet::new())
     }
 
+    /// 规范化路径用于跨项目会话匹配（Windows 统一反斜杠并忽略大小写，去掉末尾分隔符）。
+    fn normalized_project_key(path: &Path) -> String {
+        let raw = path.to_string_lossy().replace('\\', "/");
+        let trimmed = raw.trim_end_matches('/');
+        #[cfg(windows)]
+        {
+            trimmed.to_ascii_lowercase()
+        }
+        #[cfg(not(windows))]
+        {
+            trimmed.to_owned()
+        }
+    }
+
+    /// 判断持久化会话是否归属于 `project_root`（支持精确匹配或其子目录/worktree）。
+    fn task_belongs_to_project(task: &AgentTask, project_root: &Path) -> bool {
+        let root_key = Self::normalized_project_key(project_root);
+        if root_key.is_empty() {
+            return false;
+        }
+        let matches = |candidate: &Path| {
+            let key = Self::normalized_project_key(candidate);
+            key == root_key || key.starts_with(&format!("{root_key}/"))
+        };
+        if let Some(pr) = task.project_root.as_ref() {
+            if matches(&pr.0) {
+                return true;
+            }
+        }
+        matches(&task.cwd.0)
+    }
+
+    fn restore_task_from_file(
+        path: PathBuf,
+        shared: &Arc<Shared>,
+        externally_live: &HashSet<String>,
+        filter_project_root: Option<&Path>,
+    ) -> Option<Arc<Task>> {
+        if path.extension().is_none_or(|e| e != "json") {
+            return None;
+        }
+        match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| read_head(&b)) {
+            Ok((mut f, entries)) => {
+                if let Some(root) = filter_project_root {
+                    if !Self::task_belongs_to_project(&f.task, root) {
+                        return None;
+                    }
+                }
+                let is_remote_live = externally_live.contains(&f.task.id);
+                // The agent process did not survive the restart unless another live worker owns it.
+                if !is_remote_live
+                    && matches!(f.task.status, AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting)
+                {
+                    let was_waiting_for_input = f.task.status == AgentStatus::NeedsInput;
+                    let approval_mode = config::approval_fingerprint(&f.task.config);
+                    f.task.status = AgentStatus::Ready;
+                    f.task.error = None;
+                    f.task.unread = true;
+                    f.task.interrupted = Some(Box::new(AgentInterrupted {
+                        reason: InterruptionReason::UnexpectedExit,
+                        at_ms: f.task.updated_ms,
+                        was_waiting_for_input,
+                        approval_mode,
+                        auto_resume_once: false,
+                    }));
+                }
+                if !is_remote_live {
+                    f.task.retry = None;
+                    f.task.background.clear();
+                }
+                // What an archived task's agent offered is only a cache, and a long list
+                // repeated in every archived task: its next session reports its own.
+                if f.task.status == AgentStatus::Archived {
+                    f.task.commands = Vec::new();
+                }
+                Some(Task::restore_saved(f, entries, path, shared.clone()))
+            }
+            Err(e) => {
+                tracing::warn!("skipping agent task {}: {e}", path.display());
+                None
+            }
+        }
+    }
+
+    /// 扫描同一 `data_dir/agents/*` 下的兄弟项目目录，将归属于当前 `project_root` 的会话同步载入：
+    /// 解决在「工作台模式」（宿主项目 A）为项目 B 发起/导入会话后，切到项目 B 的「编辑器模式」看不到会话的问题。
+    fn collect_sibling_project_tasks(
+        shared: &Arc<Shared>,
+        existing_ids: &HashSet<String>,
+        externally_live: &HashSet<String>,
+    ) -> Vec<Arc<Task>> {
+        if shared.paths.project_root.as_os_str().is_empty() {
+            return Vec::new();
+        }
+        let Some(agents_root) = shared.paths.store_dir.parent() else {
+            return Vec::new();
+        };
+        let own_key = Self::normalized_project_key(&shared.paths.store_dir);
+        let mut found = Vec::new();
+        for dir_entry in std::fs::read_dir(agents_root).into_iter().flatten().flatten() {
+            let dir_path = dir_entry.path();
+            if !dir_path.is_dir() || Self::normalized_project_key(&dir_path) == own_key {
+                continue;
+            }
+            // 跳过非会话存储子目录（如 cli 缓存）
+            if dir_path.file_name().and_then(|n| n.to_str()) == Some("cli") {
+                continue;
+            }
+            for file in std::fs::read_dir(&dir_path).into_iter().flatten().flatten() {
+                let path = file.path();
+                if path.extension().is_none_or(|e| e != "json") {
+                    continue;
+                }
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if existing_ids.contains(stem) {
+                        continue;
+                    }
+                }
+                if let Some(task) =
+                    Self::restore_task_from_file(path, shared, externally_live, Some(&shared.paths.project_root))
+                {
+                    if !existing_ids.contains(&task.id) {
+                        found.push(task);
+                    }
+                }
+            }
+        }
+        found
+    }
+
     fn with_connector_and_live(
         paths: AgentPaths,
         runtime: tokio::runtime::Handle,
@@ -1171,55 +1301,78 @@ impl AgentManager {
         shared.paths.catalogs.subscribe(&shared);
         let mut tasks = HashMap::new();
         for file in std::fs::read_dir(&shared.paths.store_dir).into_iter().flatten().flatten() {
-            let path = file.path();
-            if path.extension().is_none_or(|e| e != "json") {
-                continue;
-            }
-            // Only the task's own fields: its conversation is read when something needs it.
-            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| read_head(&b)) {
-                Ok((mut f, entries)) => {
-                    let is_remote_live = externally_live.contains(&f.task.id);
-                    // The agent process did not survive the restart unless another live worker owns it.
-                    if !is_remote_live
-                        && matches!(
-                            f.task.status,
-                            AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting
-                        )
-                    {
-                        let was_waiting_for_input = f.task.status == AgentStatus::NeedsInput;
-                        let approval_mode = config::approval_fingerprint(&f.task.config);
-                        f.task.status = AgentStatus::Ready;
-                        f.task.error = None;
-                        f.task.unread = true;
-                        f.task.interrupted = Some(Box::new(AgentInterrupted {
-                            reason: InterruptionReason::UnexpectedExit,
-                            at_ms: f.task.updated_ms,
-                            was_waiting_for_input,
-                            approval_mode,
-                            auto_resume_once: false,
-                        }));
-                    }
-                    if !is_remote_live {
-                        f.task.retry = None;
-                        f.task.background.clear();
-                    }
-                    // What an archived task's agent offered is only a cache, and a long list
-                    // repeated in every archived task: its next session reports its own.
-                    if f.task.status == AgentStatus::Archived {
-                        f.task.commands = Vec::new();
-                    }
-                    let task = Task::restore_saved(f, entries, path, shared.clone());
-                    tasks.insert(task.id.clone(), task);
-                }
-                Err(e) => tracing::warn!("skipping agent task {}: {e}", path.display()),
+            if let Some(task) = Self::restore_task_from_file(file.path(), &shared, externally_live, None) {
+                tasks.insert(task.id.clone(), task);
             }
         }
+        // 同步扫描兄弟项目目录中归属当前 project_root 的会话（工作台跨项目新建/导入的会话）
+        let existing_ids: HashSet<String> = tasks.keys().cloned().collect();
+        for task in Self::collect_sibling_project_tasks(&shared, &existing_ids, externally_live) {
+            tasks.entry(task.id.clone()).or_insert(task);
+        }
         Self { shared, tasks: RwLock::new(tasks) }
+    }
+
+    /// 增量同步兄弟项目存储目录中新创建的归属当前项目的会话（工作台与编辑器双窗口并发时实时可见）。
+    pub fn sync_sibling_tasks(&self) {
+        let roots = [self.shared.paths.project_root.clone()];
+        self.sync_tasks_for_roots(&roots);
+    }
+
+    /// 增量同步 `data_dir/agents/*` 下归属于任意 `roots` 项目的会话，
+    /// 让工作台模式（纳管多个项目）与各项目的编辑器窗口双向共享同一套会话列表与历史记录。
+    pub fn sync_tasks_for_roots(&self, roots: &[PathBuf]) {
+        if roots.is_empty() {
+            return;
+        }
+        let Some(agents_root) = self.shared.paths.store_dir.parent() else {
+            return;
+        };
+        let existing_ids: HashSet<String> = self.tasks.read().keys().cloned().collect();
+        let externally_live = self.shared.externally_live_tasks.lock().clone();
+        let own_key = Self::normalized_project_key(&self.shared.paths.store_dir);
+        let mut added = Vec::new();
+        for dir_entry in std::fs::read_dir(agents_root).into_iter().flatten().flatten() {
+            let dir_path = dir_entry.path();
+            if !dir_path.is_dir() || Self::normalized_project_key(&dir_path) == own_key {
+                continue;
+            }
+            if dir_path.file_name().and_then(|n| n.to_str()) == Some("cli") {
+                continue;
+            }
+            for file in std::fs::read_dir(&dir_path).into_iter().flatten().flatten() {
+                let path = file.path();
+                if path.extension().is_none_or(|e| e != "json") {
+                    continue;
+                }
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if existing_ids.contains(stem) {
+                        continue;
+                    }
+                }
+                if let Some(task) = Self::restore_task_from_file(path, &self.shared, &externally_live, None) {
+                    if !existing_ids.contains(&task.id) {
+                        let snap = task.state.lock().snapshot();
+                        if roots.iter().any(|r| Self::task_belongs_to_project(&snap, r)) {
+                            added.push(task);
+                        }
+                    }
+                }
+            }
+        }
+        if added.is_empty() {
+            return;
+        }
+        let mut tasks = self.tasks.write();
+        for task in added {
+            tasks.entry(task.id.clone()).or_insert(task);
+        }
     }
 
     /// Routes events to `sink`, replacing only the sink `subscriber` (a view of the project) had;
     /// returns every task.
     pub fn subscribe_as(&self, subscriber: &str, sink: AgentSink) -> Vec<AgentTask> {
+        self.sync_sibling_tasks();
         self.shared.sinks.write().insert(subscriber.to_owned(), sink);
         let mut tasks: Vec<AgentTask> = self.tasks.read().values().map(|t| t.state.lock().snapshot()).collect();
         tasks.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
@@ -1228,6 +1381,7 @@ impl AgentManager {
 
     /// 返回当前窗口 AgentManager 中的全部会话快照（按最近更新时间倒序），供多项目工作台聚合展示。
     pub fn list_tasks(&self) -> Vec<AgentTask> {
+        self.sync_sibling_tasks();
         let mut tasks: Vec<AgentTask> = self.tasks.read().values().map(|t| t.state.lock().snapshot()).collect();
         tasks.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
         tasks
@@ -7076,11 +7230,11 @@ fn proxy_host_port(raw: &str) -> Option<String> {
 fn continuation_prompt_for(reason: InterruptionReason) -> AgentPrompt {
     let cause = match reason {
         InterruptionReason::WindowClose => "the project window was closed",
-        InterruptionReason::Quit => "OpenIDEA quit",
-        InterruptionReason::Restart => "OpenIDEA restarted",
-        InterruptionReason::BackendUpgrade => "the OpenIDEA backend upgraded",
-        InterruptionReason::BackendStop => "the OpenIDEA backend stopped",
-        InterruptionReason::UnexpectedExit => "OpenIDEA exited unexpectedly",
+        InterruptionReason::Quit => "TangWorks quit",
+        InterruptionReason::Restart => "TangWorks restarted",
+        InterruptionReason::BackendUpgrade => "the TangWorks backend upgraded",
+        InterruptionReason::BackendStop => "the TangWorks backend stopped",
+        InterruptionReason::UnexpectedExit => "TangWorks exited unexpectedly",
         InterruptionReason::NetworkTimeout => "the network connection dropped",
         InterruptionReason::CursorCapacity => "Cursor reported a capacity limit",
     };
@@ -7126,7 +7280,7 @@ fn with_details(message: String, data: Option<&Value>) -> String {
 }
 
 pub(crate) fn client_info() -> Value {
-    json!({ "name": "OpenIDEA", "version": env!("CARGO_PKG_VERSION") })
+    json!({ "name": "TangWorks", "version": env!("CARGO_PKG_VERSION") })
 }
 
 /// What the agent said it can do, and whether it takes embedded files.
@@ -7424,8 +7578,8 @@ mod replay_tests;
 #[cfg(test)]
 mod tests;
 
-/// The name agents know the built-in server by (its tools are `mcp__OpenIDEA__…` in Claude Code).
-const BUILTIN_SERVER: &str = "OpenIDEA";
+/// The name agents know the built-in server by (its tools are `mcp__tangtools__…` in Claude Code).
+const BUILTIN_SERVER: &str = "tangtools";
 
 fn stdio_mcp_servers(
     executable: Option<&std::path::Path>,

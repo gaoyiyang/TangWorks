@@ -321,6 +321,8 @@ async fn a_folder_served_in_the_background_answers_initialize_list_and_call() {
     assert!(instructions.contains(inventory.to_str().unwrap()), "{instructions}");
     // Clients that load tool descriptions lazily still learn to establish the workspace first (#5751).
     assert!(instructions.contains("first project-related operation in a session, call `get_workspace_roots`"));
+    // 明确要求智能体优先使用 TangWorks 的 build_project 编译与构建项目
+    assert!(instructions.contains("prefer TangWorks's `build_project` tool"), "{instructions}");
     assert!(!instructions.contains("no project of its own"), "{instructions}");
     let list = rpc_for(&s, &inside, "tools/list", json!({})).await;
     assert_eq!(list["result"]["tools"][0]["description"], format!("Names {}", inventory.display()), "{list}");
@@ -376,7 +378,7 @@ async fn a_folder_that_is_neither_open_nor_served_in_the_background_says_where_t
     let init = rpc_for(&s, &inventory, "initialize", json!({})).await;
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(
-        instructions.contains("pass `projectPath`, a folder inside a project OpenIDEA serves, in every call"),
+        instructions.contains("pass `projectPath`, a folder inside a project TangWorks serves, in every call"),
         "{instructions}"
     );
 }

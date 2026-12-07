@@ -2,7 +2,7 @@
 import type { AgentTask } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { Button, EmptyState, Icon, IconButton, T } from "@/ui";
+import { Button, EmptyState, Icon, IconButton, Spinner, T } from "@/ui";
 import { useEditorShown, useToolWindowShown, type EditorInput } from "@/workbench/contributions";
 import clsx from "clsx";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -56,6 +56,7 @@ function useAgentsWhileShown<T>(shown: boolean, select: (s: ReturnType<typeof us
 function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   // A kept-alive tab stays mounted behind the shown one: it isn't read there, nor searched.
   const shown = useEditorShown();
+  const loaded = useAgents((s) => s.loaded);
   const task = useAgents((s) => s.tasks.get(id));
   const entries = useAgentsWhileShown(shown, (s) => s.entries.get(id));
   const { changes, commits } = useTaskChanges(id);
@@ -123,7 +124,16 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   useLayoutEffect(() => {
     if (session.focusInput) return registerReachableSession(session);
   }, [session]);
-  if (!task) return <EmptyState title="This agent task no longer exists" />;
+  if (!task) {
+    if (!loaded) {
+      return (
+        <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <Spinner size={16} />
+        </div>
+      );
+    }
+    return <EmptyState title="This agent task no longer exists" />;
+  }
   return (
     <div
       ref={sessionRoot}

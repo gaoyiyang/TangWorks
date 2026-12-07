@@ -38,6 +38,8 @@
     minmax(0, var(--wb-right, 316px))
     calc(var(--stripe-icon-button) + var(--stripe-outer-padding, 4px) + var(--island-gap));
   grid-template-rows: minmax(0, 1fr);
+  /* 显式命名 7 个网格区域，确保任意一侧或两侧同时收起（display: none）时中央浮岛与右侧导轨始终锚定在原列 */
+  grid-template-areas: "left-rail left-sidebar left-gap center right-gap right-sidebar right-rail";
   /* 保持背景透明以完整透出外层 .framed 的顶部项目渐变与 --bg-frame，与原生编辑器无缝一致 */
   padding: 0 0 var(--island-gap) 0;
   background: transparent;
@@ -48,6 +50,29 @@
 .island[hidden],
 .resizeGap[hidden] {
   display: none;
+}
+
+/* 使用语义类名与 data 属性直接绑定网格区域，避免 :nth-child 受条件节点或 Portal 干扰导致布局坍塌 */
+.leftRail {
+  grid-area: left-rail;
+}
+.leftSidebar {
+  grid-area: left-sidebar;
+}
+.resizeGap[data-wb-resizer="left"] {
+  grid-area: left-gap;
+}
+.centerIsland {
+  grid-area: center;
+}
+.resizeGap[data-wb-resizer="right"] {
+  grid-area: right-gap;
+}
+.rightSidebar {
+  grid-area: right-sidebar;
+}
+.rightRail {
+  grid-area: right-rail;
 }
 
 /* 左右侧栏与中央浮岛之间的拖宽手柄（对齐 OpenIDEA 原生 GapHandle 交互体验） */
@@ -1406,23 +1431,316 @@
   color: var(--success);
 }
 
+.mcpToolPresets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.toolGroupList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: var(--space-1);
+}
+
+.toolGroupCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.toolGroupHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.toolGroupTitle {
+  font-size: var(--fs-tiny);
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.toolGroupToggle {
+  padding: 1px var(--space-1-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  cursor: pointer;
+}
+
+.toolGroupToggle:hover {
+  color: var(--fg);
+  border-color: var(--border-strong);
+}
+
 .toolList {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);
-  max-height: 260px;
-  overflow-y: auto;
-  padding-right: var(--space-1);
 }
 
 .toolTag {
   padding: 2px var(--space-1-5);
   border-radius: var(--radius-sm, 4px);
-  background: var(--bg-elev);
+  background: var(--bg-app);
   border: 1px solid var(--border);
   color: var(--fg-secondary);
   font-family: var(--font-mono);
   font-size: var(--fs-tiny);
+  cursor: pointer;
+}
+
+.toolTagOn {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--fg);
+}
+
+.toolTagOff {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+
+/* 右上角终端开关按钮（对齐 Codeg 顶栏终端按钮） */
+.topTerminalToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+
+.topTerminalToggle:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+.topTerminalToggleActive {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--accent);
+}
+
+/* 底部可拖拽调高、支持多标签与拆分的终端抽屉 */
+.bottomTerminalResizer {
+  flex: none;
+  height: 4px;
+  cursor: row-resize;
+  background: var(--border);
+  transition: background 120ms ease;
+}
+
+.bottomTerminalResizer:hover {
+  background: var(--accent);
+}
+
+.bottomTerminalDock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+
+.bottomTerminalHeader {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  height: 32px;
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.bottomTerminalTabs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+
+.bottomTerminalActions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-0-5);
+}
+
+.bottomTerminalBody {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 右侧会话详情路径卡 & 提交历史行 */
+.detailPathCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.commitRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.commitMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+}
+
+/* 会话详情中的 Codeg 风格「消息导航」列表（按提问轮次编号，点击平滑滚动跳转） */
+.navSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  flex: 1;
+  min-height: 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+.navSectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-0-5);
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.navSectionTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.navSectionMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--fs-tiny);
+  font-weight: 400;
+  color: var(--fg-muted);
+}
+
+.navTurnList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: var(--space-0-5);
+}
+
+.navTurnRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-1-5) var(--space-1-5);
+  border: none;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--fs-small);
+  text-align: left;
+  cursor: pointer;
+}
+
+.navTurnRow:hover {
+  background: var(--bg-hover);
+}
+
+.navTurnRowActive {
+  font-weight: 500;
+}
+
+.navTurnBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-weight: 600;
+}
+
+.navTurnBadgeActive {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.navTurnTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.navTurnFiles {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+}
+
+.navTurnAge {
+  flex: none;
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+  white-space: nowrap;
 }
 
 .emptyHint {

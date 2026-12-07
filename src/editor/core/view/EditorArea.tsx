@@ -8,6 +8,7 @@ import { useFilePresentations } from "@/ui/filePresentation";
  */
 import {
   Fragment,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -751,13 +752,16 @@ function wrapperForInput(wrappers: ReadonlyMap<string, TextEditorWrapperContribu
  */
 export function WorkbenchEditorTabView({ inputKey }: { inputKey: string }) {
   const ctrl = editorController();
-  const match = useTabs((s) => {
-    for (const [paneId, pane] of Object.entries(s.panes)) {
-      const tab = pane.tabs.find((t) => t.input.key === inputKey);
-      if (tab) return { paneId, tab };
-    }
-    return null;
-  });
+  // 使用 useShallow 保持 { paneId, tab } 快照引用稳定，避免 Zustand v5 / React 19 触发无限重渲染导致被 ErrorBoundary 吞成空白
+  const match = useTabs(
+    useShallow((s) => {
+      for (const [paneId, pane] of Object.entries(s.panes)) {
+        const tab = pane.tabs.find((t) => t.input.key === inputKey);
+        if (tab) return { paneId, tab };
+      }
+      return null;
+    }),
+  );
 
   if (!match) {
     return <EmptyState icon="file" title={tx("Loading preview…")} />;
@@ -826,8 +830,10 @@ export function WorkbenchTabStrip({
   onPromotePreview,
   onCloseKey,
   onCloseKeys,
+  onDetachedKey,
   onNewTask,
   onOpenInEditorWindow,
+  buildTaskMenu,
 }: {
   workbenchKinds: ReadonlySet<string>;
   workbenchFileKeys: ReadonlySet<string>;
@@ -838,8 +844,10 @@ export function WorkbenchTabStrip({
   onPromotePreview: (key: string) => void;
   onCloseKey: (key: string) => void;
   onCloseKeys: (keys: string[]) => void;
+  onDetachedKey?: (key: string) => void;
   onNewTask: () => void;
   onOpenInEditorWindow?: (path: string) => void;
+  buildTaskMenu?: (taskId: string) => MenuItem[];
 }) {
   const ctrl = editorController();
   const tabPrefs = useEditorPrefs().tabs;
@@ -865,6 +873,16 @@ export function WorkbenchTabStrip({
     return builtItems;
   }, [builtItems, transientTab, visibleTabs]);
 
+  const detachTab = useCallback(
+    (targetPaneId: string, tabId: string) => {
+      const tab = useTabs.getState().panes[targetPaneId]?.tabs.find((t) => t.id === tabId);
+      void ctrl.detachTab(targetPaneId, tabId).then((detached) => {
+        if (detached && tab) onDetachedKey?.(tab.input.key);
+      });
+    },
+    [ctrl, onDetachedKey],
+  );
+
   const dnd: TabsDnd = useMemo(
     () => ({
       type: EDITOR_TAB_MIME,
@@ -884,8 +902,13 @@ export function WorkbenchTabStrip({
             : rawTabs.length;
         if (realIndex >= 0) ctrl.moveTab(parsed.paneId, parsed.tabId, paneId, realIndex);
       },
+      // 与 OpenIDEA 编辑器模式保持一致：将标签拖出窗口外时拆分为独立新窗口打开
+      onDropOutside: (raw) => {
+        const parsed = parseTabPayload(raw);
+        if (parsed) detachTab(parsed.paneId, parsed.tabId);
+      },
     }),
-    [ctrl, paneId, rawTabs, visibleTabs],
+    [ctrl, detachTab, paneId, rawTabs, visibleTabs],
   );
 
   const buildTabMenu = (tab: Tab): MenuItem[] => {
@@ -893,6 +916,9 @@ export function WorkbenchTabStrip({
     const key = tab.input.key;
     const isPreview = tab.preview || previewKey === key;
     const path = tab.input.kind === "virtual" ? undefined : tab.input.path;
+    const canDetach =
+      !!useContributions.getState().editorKinds.get(tab.input.kind)?.openInWindow ||
+      (!!tab.input.path && tab.input.kind === "file");
     const otherKeys = visibleTabs.filter((t) => t.input.key !== key).map((t) => t.input.key);
     const allKeys = visibleTabs.map((t) => t.input.key);
     const leftKeys = idx > 0 ? visibleTabs.slice(0, idx).map((t) => t.input.key) : [];
@@ -912,7 +938,18 @@ export function WorkbenchTabStrip({
         run: () => ctrl.togglePin(paneId, tab.id),
       },
       ...(isPreview ? ([{ label: "Keep Tab Open", run: () => onPromotePreview(key) }] as MenuItem[]) : []),
+      ...(canDetach ? ([{ label: "Open in New Window", run: () => detachTab(paneId, tab.id) }] as MenuItem[]) : []),
     ];
+    // 会话标签右键注入 Codeg 风格全量会话操作（重命名、详情、Task Diff、归档、删除等）
+    if (tab.input.kind === "agent-session" && buildTaskMenu) {
+      const taskId = (tab.input.data as { task?: string } | undefined)?.task;
+      if (taskId) {
+        const extra = buildTaskMenu(taskId);
+        if (extra.length > 0) {
+          menu.push({ kind: "separator" }, ...extra);
+        }
+      }
+    }
     if (path) {
       menu.push({ kind: "separator" });
       menu.push({ label: "Copy Path", icon: "copy", run: () => void copyText(path) });

@@ -365,4 +365,28 @@ describe("TangWorksWorkbenchView layout, Editor-style tabs, and CLI removal", ()
     expect(useTangWorksMode.getState().targetProjectRoot).toBe(chatRoot);
     expect(resolveEditorTargetProject(chatRoot)).toBe("D:/work/project/gongzheng");
   });
+
+  it("keeps left rail, center island, and right rail anchored when either or both sidebars collapse", () => {
+    const { container } = render(<TangWorksWorkbenchView />);
+    const grid = container.firstElementChild as HTMLElement;
+    const leftRail = screen.getByRole("navigation", { name: "Workspace navigation" });
+    const rightRail = screen.getByRole("navigation", { name: "Inspector Tabs" });
+    const center = screen.getByLabelText("TangWorks Multi-Agent Workspace");
+    const leftSidebar = screen.getByLabelText("Multi-Project Workspace Tree");
+    const rightSidebar = screen.getByLabelText("Workbench Inspector");
+
+    // 同时收起左侧工作区与右侧检查器
+    fireEvent.click(within(leftRail).getByRole("button", { name: "Workspace" }));
+    fireEvent.click(within(rightRail).getByRole("button", { name: "Session Details" }));
+
+    expect(leftSidebar).toHaveAttribute("hidden");
+    expect(rightSidebar).toHaveAttribute("hidden");
+    expect(center).not.toHaveAttribute("hidden");
+    expect(leftRail).not.toHaveAttribute("hidden");
+    expect(rightRail).not.toHaveAttribute("hidden");
+    expect(grid.style.getPropertyValue("--wb-left")).toBe("0px");
+    expect(grid.style.getPropertyValue("--wb-gap-left")).toBe("0px");
+    expect(grid.style.getPropertyValue("--wb-right")).toBe("0px");
+    expect(grid.style.getPropertyValue("--wb-gap-right")).toBe("0px");
+  });
 });

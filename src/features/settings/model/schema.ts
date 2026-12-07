@@ -9,6 +9,7 @@ import { validateScopes, type NamedScope } from "@/platform/scopes";
 import { validateCMake, validateToolchains, type ToolchainValid } from "@/platform/cmakeSettings";
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";
 import { DEFAULT_IGNORED_NAMES } from "@/platform/ignoredNames";
+import { DEFAULT_MCP_DISABLED_TOOLS } from "@/platform/mcpTools";
 import { validateFileTypeOverrides, validateFileTypes, type FileTypeAssociations } from "@/platform/fileTypes";
 import type { AgentSettings, JsonSchemaMapping, LanguageServerSettings, Settings } from "@/platform/ipc";
 import {
@@ -183,6 +184,8 @@ export interface ValidSettings extends WorkflowSettings {
     backgroundIdleMinutes: number;
     /** Background projects loaded at once. */
     backgroundProjectLimit: number;
+    /** Built-in or plugin MCP tool names hidden from `tools/list` and blocked from `tools/call`. */
+    disabledTools: string[];
   };
 }
 
@@ -342,6 +345,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     backgroundProjectPaths: [],
     backgroundIdleMinutes: 30,
     backgroundProjectLimit: 8,
+    disabledTools: [...DEFAULT_MCP_DISABLED_TOOLS],
   },
   ...DEFAULT_WORKFLOW,
 };
@@ -666,6 +670,9 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         MCP_BACKGROUND_PROJECT_LIMITS,
         true,
       ),
+      disabledTools: Array.isArray(obj(root.mcpServer).disabledTools)
+        ? [...new Set(stringList(obj(root.mcpServer).disabledTools))]
+        : [...d.mcpServer.disabledTools],
     },
     ...validateWorkflow(root),
   };

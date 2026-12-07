@@ -1,0 +1,428 @@
+/**
+ * 1:1 复刻 Codeg 右侧「会话详情」（SessionDetailsTab + SessionDetailsInsights）：
+ *  - 顶部身份区：28px Agent 图标 + 右下角状态圆点、双行粗体标题、Provider · Model 副标题
+ *  - 三栏圆角统计条（竖线分隔）：Git 分支 | 会话 ID（点击复制）| 会话索引/状态
+ *  - 「计划任务」分区：分段式彩色进度条（绿=完成、蓝=进行中、灰=待办）+ 20px 左栏状态图标 + 删除线已完成项
+ *  - 「消息导航」分区：按用户提问轮次编号（1..N，当前轮蓝底白字圆标）、运行中实时耗时、涉及文件数可展开点击预览、点击平滑滚至对应消息
+ *  - 草稿态（未发送首条消息）：展示灰显预览分组与引导提示，不显示宿主项目名或内部路径
+ */
+import { useCallback, useEffect, useMemo, useState } from "react";
+import clsx from "clsx";
+import type { AgentEntry, AgentPlanItem, AgentTask } from "@/bindings";
+import { useTx } from "@/platform/i18n";
+import { basename } from "@/platform/project";
+import { Button, Icon, Spinner, T, copyText } from "@/ui";
+import { fileIconName } from "@/ui/icons";
+import styles from "./SessionDetailsPanel.module.css";
+
+interface MessageNavTurn {
+  key: string;
+  index: number;
+  title: string;
+  timeMs: number | null;
+  doneMs: number | null;
+  files: string[];
+}
+
+function formatAge(ms: number, nowMs: number): string {
+  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+  if (diffSec < 60) return `${diffSec}s`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour}h`;
+  return `${Math.floor(diffHour / 24)}d`;
+}
+
+function formatElapsed(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (min === 0) return `${sec}s`;
+  return `${min}m ${sec}s`;
+}
+
+export interface SessionDetailsPanelProps {
+  task: AgentTask | null;
+  entries: readonly AgentEntry[] | undefined;
+  agentIcon: string;
+  isStandaloneChat: boolean;
+  projectName: string;
+  branch: string | null;
+  onReviewDiff: () => void;
+  onPreviewFile: (path: string) => void;
+}
+
+export function SessionDetailsPanel({
+  task,
+  entries,
+  agentIcon,
+  isStandaloneChat,
+  projectName,
+  branch,
+  onReviewDiff,
+  onPreviewFile,
+}: SessionDetailsPanelProps) {
+  const tx = useTx();
+  const [planOpen, setPlanOpen] = useState(true);
+  const [navOpen, setNavOpen] = useState(true);
+  const [activeTurn, setActiveTurn] = useState<{ taskId: string; index: number } | null>(null);
+  const [expandedFilesTurn, setExpandedFilesTurn] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const isRunning = task?.status === "running" || task?.status === "starting";
+
+  // 运行中时每秒刷新一次计时，实现与 Codeg 一致的实时耗时跳动
+  useEffect(() => {
+    if (!isRunning) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [isRunning]);
+
+  // 提取最新一次 Agent Plan 条目
+  const planItems = useMemo<AgentPlanItem[]>(() => {
+    const list = entries ?? [];
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const e = list[i]!;
+      if (e.type === "plan" && e.items.length > 0) {
+        return e.items;
+      }
+    }
+    return [];
+  }, [entries]);
+
+  const planDoneCount = useMemo(() => planItems.filter((item) => item.status === "completed").length, [planItems]);
+
+  // 按用户提问轮次聚合消息导航及每轮触及的文件列表
+  const turns = useMemo<MessageNavTurn[]>(() => {
+    const list = entries ?? [];
+    const out: MessageNavTurn[] = [];
+    let current: MessageNavTurn | null = null;
+    let fileSet = new Set<string>();
+
+    for (let i = 0; i < list.length; i += 1) {
+      const e = list[i]!;
+      if (e.type === "user") {
+        if (current) current.files = [...fileSet];
+        fileSet = new Set<string>();
+        const firstLine = e.text.trim().split(/\r?\n/)[0]?.trim() || tx("User message");
+        current = {
+          key: `turn-${out.length}-${i}`,
+          index: out.length,
+          title: firstLine,
+          timeMs: e.sentMs ?? null,
+          doneMs: e.doneMs ?? null,
+          files: [],
+        };
+        out.push(current);
+      } else if (e.type === "tool" && current) {
+        for (const loc of e.locations ?? []) {
+          if (loc) fileSet.add(loc);
+        }
+        for (const diff of e.diffs ?? []) {
+          if (diff.path) fileSet.add(diff.path);
+        }
+      }
+    }
+    if (current) current.files = [...fileSet];
+    return out;
+  }, [entries, tx]);
+
+  const jumpToTurn = useCallback(
+    (index: number) => {
+      if (task) setActiveTurn({ taskId: task.id, index });
+      const nodes = document.querySelectorAll<HTMLElement>('[data-message="true"]:not([data-process])');
+      nodes[index]?.scrollIntoView({ behavior: "smooth", block: "start" });
+    },
+    [task],
+  );
+
+  const handleCopySessionId = () => {
+    if (!task) return;
+    void copyText(task.id).then(() => {
+      setCopiedId(true);
+      window.setTimeout(() => setCopiedId(false), 1400);
+    });
+  };
+
+  // 草稿态（新建会话，尚未发送第一条消息）：1:1 对齐 Codeg DraftSessionDetails
+  if (!task) {
+    return (
+      <div className={styles.column}>
+        <div className={styles.identity}>
+          <div className={styles.avatarWrap}>
+            <Icon name="toolwindow-agents" size={26} />
+            <span className={clsx(styles.statusDot, styles.dotIdle)} />
+          </div>
+          <div className={styles.identityText}>
+            <div className={styles.title}>{isStandaloneChat ? tx("Free Chat") : projectName}</div>
+            <div className={styles.subtitle}>{tx("New Conversation")}</div>
+          </div>
+        </div>
+
+        <div className={styles.statsCard}>
+          <div className={styles.statCol}>
+            <span className={styles.statValue}>{isStandaloneChat ? "—" : branch || "—"}</span>
+            <span className={styles.statLabel}>
+              <T>Git Branch</T>
+            </span>
+          </div>
+          <div className={styles.statCol}>
+            <span className={styles.statValue}>—</span>
+            <span className={styles.statLabel}>
+              <T>Session ID</T>
+            </span>
+          </div>
+          <div className={styles.statCol}>
+            <span className={styles.statValue}>{tx("Ready")}</span>
+            <span className={styles.statLabel}>
+              <T>Status</T>
+            </span>
+          </div>
+        </div>
+
+        <div className={styles.divider} />
+        <div className={styles.draftRow}>
+          <span className={styles.sectionIcon}>
+            <Icon name="toolwindow-todo" size={14} />
+          </span>
+          <span>
+            <T>Plan</T>
+          </span>
+        </div>
+        <div className={styles.draftRow}>
+          <span className={styles.sectionIcon}>
+            <Icon name="toolwindow-documentation" size={14} />
+          </span>
+          <span>
+            <T>Message Navigation</T>
+          </span>
+        </div>
+        <p className={styles.draftHint}>
+          <T>Send your first message to see the plan and message navigation here.</T>
+        </p>
+      </div>
+    );
+  }
+
+  const statusDotClass =
+    task.status === "running" || task.status === "starting"
+      ? styles.dotRunning
+      : task.status === "needsInput"
+        ? styles.dotWarning
+        : task.status === "failed"
+          ? styles.dotError
+          : styles.dotReady;
+
+  const selectedTurnIdx =
+    activeTurn && activeTurn.taskId === task.id ? activeTurn.index : Math.max(0, turns.length - 1);
+
+  return (
+    <div className={styles.column}>
+      {/* 顶部会话身份信息（无外框，大图标 + 右下角状态圆点 + 粗体双行标题） */}
+      <div className={styles.identity}>
+        <div className={styles.avatarWrap}>
+          <Icon name={agentIcon} size={26} />
+          <span className={clsx(styles.statusDot, statusDotClass)} />
+        </div>
+        <div className={styles.identityText}>
+          <div className={styles.title} title={task.title}>
+            {task.title}
+          </div>
+          <div className={styles.subtitle}>
+            {task.provider}
+            {task.model ? ` · ${task.model}` : ""}
+          </div>
+        </div>
+      </div>
+
+      {/* 三栏统计卡片（竖线分隔：Git 分支 | 会话 ID | 会话状态） */}
+      <div className={styles.statsCard}>
+        <div className={styles.statCol} title={isStandaloneChat ? undefined : branch || undefined}>
+          <span className={styles.statValue}>{isStandaloneChat ? "—" : branch || "—"}</span>
+          <span className={styles.statLabel}>
+            <T>Git Branch</T>
+          </span>
+        </div>
+        <button
+          type="button"
+          className={clsx(styles.statCol, styles.statColBtn)}
+          title={tx("Copy Session ID")}
+          onClick={handleCopySessionId}
+        >
+          <span className={styles.statValue}>{copiedId ? tx("Copied") : task.id.slice(0, 8)}</span>
+          <span className={styles.statLabel}>
+            <T>Session ID</T>
+          </span>
+        </button>
+        <div className={styles.statCol}>
+          <span className={styles.statValue}>{task.status}</span>
+          <span className={styles.statLabel}>
+            <T>Status</T>
+          </span>
+        </div>
+      </div>
+
+      {/* 计划任务分区（仅当会话存在 Plan 条目时显示，完全对齐 Codeg PlanSection + PlanProgress） */}
+      {planItems.length > 0 && (
+        <section className={styles.section}>
+          <button
+            type="button"
+            className={styles.sectionHeader}
+            aria-expanded={planOpen}
+            onClick={() => setPlanOpen((v) => !v)}
+          >
+            <span className={styles.sectionIcon}>
+              <Icon name="toolwindow-todo" size={14} />
+            </span>
+            <span className={styles.sectionTitle}>
+              <T>Plan</T>
+            </span>
+            <span className={styles.sectionSummary}>
+              {planDoneCount}/{planItems.length}
+            </span>
+            <Icon name={planOpen ? "chevron-down" : "chevron-right"} size={12} />
+          </button>
+
+          <div className={styles.planProgress} aria-hidden="true">
+            {planItems.map((item) => (
+              <span
+                key={`seg-${item.status}-${item.content}`}
+                className={clsx(
+                  styles.planSegment,
+                  item.status === "completed"
+                    ? styles.planSegmentDone
+                    : item.status === "in_progress"
+                      ? styles.planSegmentActive
+                      : styles.planSegmentPending,
+                )}
+              />
+            ))}
+          </div>
+
+          {planOpen && (
+            <div className={styles.planList}>
+              {planItems.map((item) => {
+                const done = item.status === "completed";
+                const inProgress = item.status === "in_progress";
+                return (
+                  <div key={`row-${item.status}-${item.content}`} className={styles.planRow}>
+                    <span className={styles.sectionIcon}>
+                      {done ? (
+                        <span className={styles.planCheckDone}>✓</span>
+                      ) : inProgress ? (
+                        isRunning ? (
+                          <Spinner size={12} />
+                        ) : (
+                          <span className={styles.planDotActive} />
+                        )
+                      ) : (
+                        <span className={styles.planCirclePending} />
+                      )}
+                    </span>
+                    <span className={clsx(styles.planText, done && styles.planTextDone)}>{item.content}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 任务 Diff 快捷入口（紧凑单行，不喧宾夺主） */}
+      <div className={styles.diffRow}>
+        <Button size="small" onClick={onReviewDiff}>
+          <T>Review Diff</T>
+        </Button>
+      </div>
+
+      {/* 消息导航分区（1:1 对齐 Codeg MessageNavSection） */}
+      <section className={styles.section}>
+        <button
+          type="button"
+          className={styles.sectionHeader}
+          aria-expanded={navOpen}
+          onClick={() => setNavOpen((v) => !v)}
+        >
+          <span className={styles.sectionIcon}>
+            <Icon name="toolwindow-documentation" size={14} />
+          </span>
+          <span className={styles.sectionTitle}>
+            <T>Message Navigation</T>
+          </span>
+          <span className={styles.sectionSummary}>{tx("{n} messages").replace("{n}", String(turns.length))}</span>
+          <Icon name={navOpen ? "chevron-down" : "chevron-right"} size={12} />
+        </button>
+
+        {navOpen && (
+          <div className={styles.navList}>
+            {turns.length === 0 ? (
+              <div className={styles.emptyHint}>
+                <T>No messages yet.</T>
+              </div>
+            ) : (
+              turns.map((turn) => {
+                const isCurrent = turn.index === selectedTurnIdx;
+                const isLastRunning = isRunning && turn.index === turns.length - 1;
+                const filesExpanded = expandedFilesTurn === turn.key;
+                return (
+                  <div key={turn.key} className={styles.navTurnBlock}>
+                    <div className={styles.navTurnRow}>
+                      <button
+                        type="button"
+                        className={styles.navTurnMain}
+                        title={turn.title}
+                        onClick={() => jumpToTurn(turn.index)}
+                      >
+                        <span className={clsx(styles.navBadge, isCurrent && styles.navBadgeActive)}>
+                          {turn.index + 1}
+                        </span>
+                        <span className={clsx(styles.navTitle, isCurrent && styles.navTitleActive)}>{turn.title}</span>
+                      </button>
+                      {isLastRunning && turn.timeMs != null ? (
+                        <span className={styles.navRunningMeta}>
+                          <span className={styles.navRunningDot} />
+                          <span>{formatElapsed(nowMs - turn.timeMs)}</span>
+                        </span>
+                      ) : turn.files.length > 0 ? (
+                        <button
+                          type="button"
+                          className={styles.navFilesBtn}
+                          title={tx("Touched files")}
+                          onClick={() => setExpandedFilesTurn(filesExpanded ? null : turn.key)}
+                        >
+                          <Icon name="file-text" size={12} />
+                          <span>{turn.files.length}</span>
+                          <Icon name={filesExpanded ? "chevron-down" : "chevron-right"} size={10} />
+                        </button>
+                      ) : turn.timeMs != null ? (
+                        <span className={styles.navAge}>{formatAge(turn.timeMs, nowMs)}</span>
+                      ) : null}
+                    </div>
+                    {filesExpanded && turn.files.length > 0 && (
+                      <div className={styles.navFileSublist}>
+                        {turn.files.map((filePath) => (
+                          <button
+                            key={filePath}
+                            type="button"
+                            className={styles.navFileItem}
+                            title={filePath}
+                            onClick={() => onPreviewFile(filePath)}
+                          >
+                            <Icon name={fileIconName(basename(filePath), filePath)} size={12} />
+                            <span className={styles.navFileName}>{basename(filePath)}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

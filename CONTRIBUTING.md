@@ -1,4 +1,4 @@
-# Contributing to OpenIDEA
+# Contributing to TangWorks
 
 These rules apply to everyone, and to any coding agent working on their behalf.
 Project layout, coding rules, commands, checks and the evidence a PR needs are in [AGENTS.md](AGENTS.md).

@@ -1391,10 +1391,15 @@ export const commands = {
 	mcpRespond: (id: number, allow: boolean, error: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("mcp_respond", { id, allow, error })),
 	/**  Like `mcp_respond`, with a value for requests that ask for one (the started debug session id). */
 	mcpRespondWith: (id: number, allow: boolean, error: string | null, value: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("mcp_respond_with", { id, allow, error, value })),
+	/**
+	 *  Lists every built-in and plugin-contributed IDE MCP tool for `window` regardless of
+	 *  `mcpServer.disabledTools`, so management UIs can toggle individual tools on and off.
+	 */
+	mcpServerAllTools: () => typedError<McpProbeResult, IdeError>(__TAURI_INVOKE("mcp_server_all_tools")),
 	mcpServerStatus: () => typedError<McpServerStatus, IdeError>(__TAURI_INVOKE("mcp_server_status")),
 	/**
-	 *  Lists the tools advertised by OpenIDEA's built-in MCP server (core IDE tools plus
-	 *  enabled plugin-contributed `mcpTools`) for the window's project.
+	 *  Lists the tools advertised by TangWorks's built-in MCP server (core IDE tools plus
+	 *  enabled plugin-contributed `mcpTools`) for the window's project, excluding disabled tools.
 	 */
 	mcpServerTools: () => typedError<McpProbeResult, IdeError>(__TAURI_INVOKE("mcp_server_tools")),
 	mcpSetFocusedEditor: (editor: {
@@ -2859,6 +2864,8 @@ export const commands = {
 	 */
 	windowBeginPrompt: () => __TAURI_INVOKE<boolean>("window_begin_prompt"),
 	windowCloseContext: () => __TAURI_INVOKE<CloseContext>("window_close_context"),
+	/**  关闭全局唯一桌面宠物窗口 */
+	windowCloseTangworksPet: () => typedError<null, IdeError>(__TAURI_INVOKE("window_close_tangworks_pet")),
 	/**  Release the opening window's reservation after navigation or cancellation. */
 	windowCompleteLaunch: () => typedError<null, IdeError>(__TAURI_INVOKE("window_complete_launch")),
 	/**  Focuses the next / previous window (⌘` / ⇧⌘`). */
@@ -2967,6 +2974,8 @@ export const commands = {
 	windowOpenSettings: (page: string | null, newProjects: boolean, background: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_settings", { page, newProjects, background })),
 	/**  打开指定项目的编辑器窗口：若该项目已在非工作台的编辑器窗口打开则直接聚焦复用，否则弹出新编辑器窗口 */
 	windowOpenTangworksEditor: (path: string | null, files: string[]) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_tangworks_editor", { path, files })),
+	/**  打开或复用全局唯一的透明置顶桌面宠物窗口（仅保留一个实例，可在整个桌面自由拖拽） */
+	windowOpenTangworksPet: (width: number | null, height: number | null, x: number | null, y: number | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_tangworks_pet", { width, height, x, y })),
 	/**  打开或聚焦全局唯一的锐唐阁工作台窗口 */
 	windowOpenTangworksWorkbench: (project: string | null) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_tangworks_workbench", { project })),
 	/**
@@ -3038,7 +3047,10 @@ export const commands = {
 	workbenchGitCreateWorktree: (repoPath: string, targetDir: string, base: string, newBranch: string | null) => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_git_create_worktree", { repoPath, targetDir, base, newBranch })),
 	/**  查询工作台任意纳管目录的 Git 未提交变更列表（用于工作台右侧会话详情与项目树文件着色，不限于主窗口项目） */
 	workbenchGitStatus: (path: string) => typedError<FileStatus[], IdeError>(__TAURI_INVOKE("workbench_git_status", { path })),
-	/**  批量导入所选会话（对齐 Codeg `import_selected_sessions`：若目标目录尚未加入工作台则自动添加，同时同步写入本地 SQLite） */
+	/**
+	 *  批量导入所选会话（对齐 Codeg `import_selected_sessions`：严格仅导入用户勾选的条目，
+	 *  若目标目录尚未加入工作台则按需添加，不再顺带扫盘把同目录未选中的外部会话写入侧边栏索引库）
+	 */
 	workbenchImportSelectedSessions: (selections: ImportSessionSelection[]) => typedError<ImportSelectedResult, IdeError>(__TAURI_INVOKE("workbench_import_selected_sessions", { selections })),
 	/**  从任意工作台项目或 Git Worktree 导入一条磁盘上的外部 CLI 会话，并在当前工作台窗口直接打开继续对话 */
 	workbenchImportSession: (provider: string, sessionId: string, projectRoot: string) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("workbench_import_session", { provider, sessionId, projectRoot })),
@@ -13095,6 +13107,12 @@ export type McpServerSettings_Deserialize = {
 	backgroundIdleMinutes?: number,
 	/**  Background projects loaded at once, 1 to 32; the least recently used one makes room. */
 	backgroundProjectLimit?: number,
+	/**
+	 *  Built-in or plugin MCP tool names hidden from `tools/list` and blocked from `tools/call`.
+	 *  Defaults to disabling file-read/edit/search/debug/vcs/http/devcontainer/automation tools
+	 *  so agents only receive build, problem-check, run, and workspace-root tools by default.
+	 */
+	disabledTools?: string[],
 };
 
 /**  Agents › MCP Server: agents use the IDE's built-in tools. */
@@ -13144,6 +13162,12 @@ export type McpServerSettings_Serialize = {
 	backgroundIdleMinutes: number,
 	/**  Background projects loaded at once, 1 to 32; the least recently used one makes room. */
 	backgroundProjectLimit: number,
+	/**
+	 *  Built-in or plugin MCP tool names hidden from `tools/list` and blocked from `tools/call`.
+	 *  Defaults to disabling file-read/edit/search/debug/vcs/http/devcontainer/automation tools
+	 *  so agents only receive build, problem-check, run, and workspace-root tools by default.
+	 */
+	disabledTools: string[],
 };
 
 /**  What Settings › Agents › IDE MCP Server shows. */

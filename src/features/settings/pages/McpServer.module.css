@@ -68,3 +68,85 @@
 .off {
   opacity: 0.5;
 }
+
+.toolManager {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+}
+.toolToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.toolGroups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 360px;
+  overflow-y: auto;
+  padding: var(--space-2);
+  border-radius: var(--radius-small);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.toolGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.toolGroup + .toolGroup {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+.toolGroupHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.toolGroupTitle {
+  font-size: var(--fs-small);
+  font-weight: 500;
+  color: var(--fg-strong);
+}
+.toolGroupToggle {
+  padding: 2px var(--space-1-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+  cursor: pointer;
+}
+.toolGroupToggle:hover {
+  color: var(--fg-strong);
+  border-color: var(--border-strong);
+}
+.toolChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.toolChip {
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-small);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny);
+  cursor: pointer;
+}
+.toolChipOn {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--fg-strong);
+}
+.toolChipOff {
+  background: transparent;
+  color: var(--fg-subtle);
+  opacity: 0.65;
+  text-decoration: line-through;
+}

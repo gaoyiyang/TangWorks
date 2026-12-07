@@ -1,8 +1,14 @@
 /** Built-in MCP server status and client configurations. */
 import clsx from "clsx";
-import { useEffect, useState } from "react";
-import { commands, call, isTauri, onIdeEvent, type McpServerStatus } from "@/platform/ipc";
+import { useEffect, useMemo, useState } from "react";
+import { commands, call, isTauri, onIdeEvent, type McpProbeResult, type McpServerStatus } from "@/platform/ipc";
 import { backgroundProjectState, unloadBackgroundProject, useBackgroundProjects } from "@/platform/mcpBackground";
+import {
+  DEFAULT_MCP_DISABLED_TOOLS,
+  groupMcpTools,
+  toggleMcpCategoryDisabled,
+  toggleMcpToolDisabled,
+} from "@/platform/mcpTools";
 import { basename, useProject } from "@/platform/project";
 import { WORKFLOW_LIMITS } from "@/platform/workflowSettings";
 import { useTx } from "@/platform/i18n";
@@ -26,14 +32,14 @@ import styles from "./McpServer.module.css";
 export function httpConfig(status: McpServerStatus): string | null {
   if (!status.url || !status.token) return null;
   const server = { type: "http", url: status.url, headers: { Authorization: `Bearer ${status.token}` } };
-  return JSON.stringify({ mcpServers: { openidea: server } }, null, 2);
+  return JSON.stringify({ mcpServers: { tangtools: server } }, null, 2);
 }
 
-/** The same through the stdio bridge: no token, works for as long as OpenIDEA runs. */
+/** The same through the stdio bridge: no token, works for as long as TangWorks runs. */
 export function stdioConfig(status: McpServerStatus): string | null {
   const [command, ...args] = status.stdioCommand;
   if (!command) return null;
-  return JSON.stringify({ mcpServers: { openidea: { type: "stdio", command, args } } }, null, 2);
+  return JSON.stringify({ mcpServers: { tangtools: { type: "stdio", command, args } } }, null, 2);
 }
 
 function useStatus(): [McpServerStatus | null, () => void] {
@@ -285,6 +291,111 @@ const BACKGROUND_MODE_LABELS: Record<(typeof MCP_BACKGROUND_MODES)[number], stri
 };
 const BACKGROUND_MODES = MCP_BACKGROUND_MODES.map((value) => ({ value, label: BACKGROUND_MODE_LABELS[value] }));
 
+/** 设置页中的内置 IDE MCP 工具管理器：按分类展示并支持逐个/按组开关与一键精简默认。 */
+function McpExposedTools() {
+  const tx = useTx();
+  const [disabledTools, setDisabledTools] = useSetting<string[]>("mcpServer.disabledTools");
+  const [catalog, setCatalog] = useState<McpProbeResult["tools"]>([]);
+  const [filter, setFilter] = useState("");
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    const allToolsCmd = (commands as Partial<{ mcpServerAllTools: typeof commands.mcpServerTools }>).mcpServerAllTools;
+    const fetchAll =
+      typeof allToolsCmd === "function" ? () => call(allToolsCmd()) : () => call(commands.mcpServerTools());
+    void fetchAll().then(
+      (res) => {
+        if (alive) setCatalog(res.tools ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const disabledSet = useMemo(() => new Set(disabledTools), [disabledTools]);
+  const groups = useMemo(() => groupMcpTools(catalog, disabledSet, filter), [catalog, disabledSet, filter]);
+  const enabledCount = useMemo(
+    () => catalog.filter((tool) => !disabledSet.has(tool.name)).length,
+    [catalog, disabledSet],
+  );
+
+  return (
+    <div className={styles.toolManager}>
+      <div className={styles.toolToolbar}>
+        <span className={styles.status}>
+          {tx("Enabled")}: {enabledCount}/{catalog.length}
+        </span>
+        <div className={styles.buttons}>
+          <Button size="small" onClick={() => setDisabledTools([...DEFAULT_MCP_DISABLED_TOOLS])}>
+            <T>Recommended Default</T>
+          </Button>
+          <Button size="small" onClick={() => setDisabledTools([])}>
+            <T>Enable All</T>
+          </Button>
+          <Button size="small" onClick={() => setDisabledTools(catalog.map((t) => t.name).sort())}>
+            <T>Disable All</T>
+          </Button>
+        </div>
+      </div>
+      <Input
+        type="search"
+        value={filter}
+        onChange={(e) => setFilter(e.target.value)}
+        placeholder={tx("Filter IDE MCP tools…")}
+        aria-label={tx("Filter IDE MCP tools…")}
+      />
+      <div className={styles.toolGroups}>
+        {groups.map((group) => {
+          const allEnabled = group.enabledCount === group.tools.length;
+          return (
+            <div key={group.id} className={styles.toolGroup}>
+              <div className={styles.toolGroupHeader}>
+                <span className={styles.toolGroupTitle}>
+                  {tx(group.label)} ({group.enabledCount}/{group.tools.length})
+                </span>
+                <button
+                  type="button"
+                  className={styles.toolGroupToggle}
+                  onClick={() =>
+                    setDisabledTools(
+                      toggleMcpCategoryDisabled(
+                        disabledTools,
+                        group.tools.map((t) => t.name),
+                      ),
+                    )
+                  }
+                >
+                  {allEnabled ? <T>Disable Group</T> : <T>Enable Group</T>}
+                </button>
+              </div>
+              <div className={styles.toolChips}>
+                {group.tools.map((tool) => {
+                  const enabled = !disabledSet.has(tool.name);
+                  return (
+                    <button
+                      key={tool.name}
+                      type="button"
+                      aria-pressed={enabled}
+                      title={tool.description ?? tool.name}
+                      className={clsx(styles.toolChip, enabled ? styles.toolChipOn : styles.toolChipOff)}
+                      onClick={() => setDisabledTools(toggleMcpToolDisabled(disabledTools, tool.name))}
+                    >
+                      {tool.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export const MCP_SERVER_PAGE: PageSpec = {
   id: "agents.mcpServer",
   title: "IDE MCP Server",
@@ -327,6 +438,17 @@ export const MCP_SERVER_PAGE: PageSpec = {
           label: "Endpoint",
           keywords: ["Copy HTTP Config", "Copy Stdio Config", "Client configuration", "Status"],
           component: McpServerEndpoint,
+        },
+      ],
+    },
+    {
+      title: "Exposed Tools",
+      options: [
+        {
+          kind: "custom",
+          label: "Built-in IDE MCP Tools",
+          keywords: ["build_project", "check_files", "run_command", "read_file", "disabledTools"],
+          component: McpExposedTools,
         },
       ],
     },

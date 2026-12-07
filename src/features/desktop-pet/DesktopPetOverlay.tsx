@@ -15,12 +15,14 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import clsx from "clsx";
+import { invoke } from "@tauri-apps/api/core";
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { Icon, T, showContextMenu } from "@/ui";
 import { useAgents } from "@/features/agents/store";
 import { sumStateDurations, type PetState } from "./animation";
+import { petWindowDimensions } from "./DesktopPetWindow";
 import { PetSprite } from "./PetSprite";
 import { useDesktopPet } from "./store";
 import styles from "./DesktopPet.module.css";
@@ -38,12 +40,47 @@ export function DesktopPetOverlay() {
   const scale = useDesktopPet((s) => s.scale);
   const right = useDesktopPet((s) => s.right);
   const bottom = useDesktopPet((s) => s.bottom);
+  const screenX = useDesktopPet((s) => s.screenX);
+  const screenY = useDesktopPet((s) => s.screenY);
   const showBubble = useDesktopPet((s) => s.showBubble);
   const setPosition = useDesktopPet((s) => s.setPosition);
   const setScale = useDesktopPet((s) => s.setScale);
   const setEnabled = useDesktopPet((s) => s.setEnabled);
   const setActivePetId = useDesktopPet((s) => s.setActivePetId);
   const resetPosition = useDesktopPet((s) => s.resetPosition);
+
+  const desktop = isTauri();
+
+  // 桌面端：由全局唯一透明置顶窗口 (`tangworks-pet`) 承载桌宠，可在整个桌面任意拖拽；
+  // 任意 IDE 窗口内不再重复渲染窗口内浮层，确保全局只存在 1 只桌宠。Web 模式保留页内悬浮层。
+  useEffect(() => {
+    if (!desktop) return;
+    if (!enabled) {
+      void invoke("window_close_tangworks_pet").catch(() => {});
+      return;
+    }
+    let alive = true;
+    void (async () => {
+      let targetId = activePetId;
+      if (!targetId) {
+        const list = await call(commands.petList()).catch(() => []);
+        if (!alive || list.length === 0) return;
+        targetId = list[0]!.id;
+        setActivePetId(targetId);
+      }
+      if (!alive) return;
+      const { width, height } = petWindowDimensions(scale);
+      await invoke("window_open_tangworks_pet", {
+        width,
+        height,
+        x: screenX,
+        y: screenY,
+      }).catch((err) => console.warn("[DesktopPet] failed to open global pet window:", err));
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [desktop, enabled, activePetId, scale, screenX, screenY, setActivePetId]);
 
   const tasksMap = useAgents((s) => s.tasks);
 
@@ -57,9 +94,9 @@ export function DesktopPetOverlay() {
   const draggingRef = useRef(false);
   const prevBusyIdsRef = useRef<Set<string>>(new Set());
 
-  // 加载真实精灵图宠物（~/.tangworks/pets / ~/.codeg/pets / ~/.codex/pets），若未指定则自动选用已安装的第一个
+  // 加载真实精灵图宠物（仅 Web 模式页内浮层需要，桌面端由独立全局窗口加载）
   useEffect(() => {
-    if (!enabled || !isTauri()) {
+    if (desktop || !enabled) {
       queueMicrotask(() => setSpriteUrl(null));
       return;
     }
@@ -282,7 +319,8 @@ export function DesktopPetOverlay() {
     ]);
   };
 
-  if (!enabled || !spriteUrl) return null;
+  // 桌面端由独立全局透明悬浮窗 (`tangworks-pet`) 渲染，IDE 窗口内不再渲染页内浮层
+  if (desktop || !enabled || !spriteUrl) return null;
 
   const badgeCount = waitingTasks.length + runningTasks.length;
   const bubbleText =
