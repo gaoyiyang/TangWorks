@@ -53,16 +53,23 @@ const PATH = /^(?:\.\/)?([\w.@-]+(?:\/[\w.@-]+)*\.[A-Za-z][A-Za-z0-9]*)(?::(\d+)
 /** Explicit Markdown links can also name files with spaces or non-ASCII names. */
 export function fileHref(href: string, cwd: string): PathLink | null {
   if (!href || href.startsWith("#")) return null;
+  // 兼容主流智能体输出的本地 `file:///` 或 `file://localhost/` 链接，同时严格拒绝远端主机（如 `file://evil/...`）
+  let raw = href;
+  if (/^file:\/\//i.test(raw)) {
+    const local = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(raw);
+    if (!local?.[1]) return null;
+    raw = local[1];
+  }
   let decoded: string;
   try {
-    decoded = decodeURIComponent(href);
+    decoded = decodeURIComponent(raw);
   } catch {
     return null;
   }
   decoded = decoded.replace(/^\/(?=[a-z]:[\\/])/i, "");
   const windows = /^[a-z]:[\\/]/i.test(decoded);
   if (!windows && /^[a-z][a-z\d+.-]*:/i.test(decoded)) return null;
-  const match = /^(.*?)(?::(\d+)(?::(\d+))?|#L(\d+))?$/.exec(decoded);
+  const match = /^(.*?)(?::(\d+)(?::(\d+))?|#L(\d+)(?:-L?\d+)?)?$/.exec(decoded);
   if (!match?.[1] || [...decoded].some((char) => char.charCodeAt(0) < 32)) return null;
   const path = windows
     ? match[1].replace(/\\/g, "/")

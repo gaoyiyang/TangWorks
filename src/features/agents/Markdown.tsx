@@ -15,6 +15,7 @@ import { mathExtension } from "@/editor/lsp/markdownMath";
 import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import { iconNode } from "@/ui/iconNode";
 import { tx } from "@/platform/i18n";
+import { revealInFileManager } from "@/platform/fileManager";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
 import { copyText } from "@/ui";
@@ -59,9 +60,12 @@ function purify(): ReturnType<typeof DOMPurify> {
   p.addHook("uponSanitizeAttribute", (node, data) => {
     if (data.attrName === "alt" || data.attrName === "title") return;
     if (data.attrName === "href" && node.tagName === "A") {
-      // A drive letter looks like a URL scheme to DOMPurify. Keep only validated local paths.
+      // A drive letter or local `file:///` URL looks like an unknown/disallowed scheme to DOMPurify.
+      // Keep only validated local paths (network shares and other schemes remain stripped).
       const link = fileHref(data.attrValue, "");
-      if (link && /^[a-z]:\//i.test(link.path)) data.forceKeepAttr = true;
+      if (link && (/^[a-z]:\//i.test(link.path) || /^file:\/\/(?:localhost)?\//i.test(data.attrValue))) {
+        data.forceKeepAttr = true;
+      }
       return;
     }
     if (namesHost(data.attrValue)) data.keepAttr = false;
@@ -178,7 +182,14 @@ function wrapLooseText(li: Element) {
   flush();
 }
 
+/** 安装包、可执行文件或压缩包等非文本二进制产物：点击时在系统文件管理器中定位，而非在文本编辑器中打开。 */
+const REVEAL_IN_FILE_MANAGER_EXT = /\.(?:exe|msi|dmg|pkg|appimage|deb|rpm|zip|7z|rar|tar|gz|tgz)$/i;
+
 export function openPathLink(link: PathLink) {
+  if (REVEAL_IN_FILE_MANAGER_EXT.test(link.path)) {
+    void revealInFileManager(link.path);
+    return;
+  }
   const selection = link.line === undefined ? undefined : { line: link.line, col: link.col ?? 0 };
   void editorService().openFile(link.path, { selection, focus: true });
 }
