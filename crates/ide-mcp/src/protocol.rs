@@ -205,7 +205,9 @@ impl Session<'_> {
                  (Maven, Gradle, Cargo, Go, TypeScript, etc.), prefer TangWorks's `build_project` tool (along with \
                  `get_project_problems`, `get_file_problems`, and `execute_run_configuration` when available) over \
                  running raw shell build commands such as `mvn`, `gradle`, `cargo build`, `go build`, or `tsc` \
-                 directly. The project's workspace can include other \
+                 directly. When the user pastes or references a TangWorks session ID (full ID or short prefix copied \
+                 from the sidebar or Session Details), call `get_agent_session` with that `sessionId` to read its \
+                 metadata, modified files, and conversation history. The project's workspace can include other \
                  projects attached to it, which a session's working directory doesn't show. Before the \
                  first project-related operation in a session, call `get_workspace_roots`: its \
                  `projectRoot` is the project this connection serves and the default base for paths, and \

@@ -1,5 +1,6 @@
 import type { AgentEntry, AgentImage } from "@/bindings";
 import { useTx } from "@/platform/i18n";
+import { canRevealInFileManager, revealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
 import { isImeKey } from "@/platform/ime";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isMacHost } from "@/platform/keymap";
@@ -19,7 +20,8 @@ import { messageTokens, parseMention } from "../composerModel";
 import { prependImagePrompt } from "../composerImages";
 import { formatDuration, formatSentAt, userMessageText } from "../conversation";
 import { isSignInErrorMessage, useAgentErrorText } from "../loginHint";
-import { isBusy, recoveryDividerLabel, type ReplyTimes, type ReplyTurn } from "../model";
+import { openPathLink } from "../Markdown";
+import { isBusy, recoveryDividerLabel, type ReplyTimes, type ReplyTurn, type TurnFileChange } from "../model";
 import { useRevealedText } from "../reveal";
 import {
   composerDraft,
@@ -32,6 +34,7 @@ import {
   updateComposer,
   useAgents,
 } from "../store";
+import { openChangeDiff } from "./ChangesTab";
 import { PermissionLine, QuestionForm, type QuestionAnswer } from "./QuestionForm";
 import { providerName, type RowTask, samePropsExcept, type UserEntry } from "./shared";
 import { SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
@@ -57,6 +60,94 @@ function MessageTime({
   );
 }
 
+/** 将文件绝对路径转为相对当前任务目录的父目录短路径，便于卡片中展示位置。 */
+function relativeParentDir(filePath: string, cwd: string): string {
+  const normFile = filePath.replace(/\\/g, "/");
+  const normCwd = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+  let rel = normFile;
+  if (normCwd && normFile.toLowerCase().startsWith(`${normCwd.toLowerCase()}/`)) {
+    rel = normFile.slice(normCwd.length + 1);
+  }
+  const slash = rel.lastIndexOf("/");
+  return slash > 0 ? rel.slice(0, slash) : "";
+}
+
+/**
+ * 参考 Codeg `ReplyArtifacts`：在每轮已完成的 Agent 回复底部汇总展示本轮修改/新增/删除的文件，
+ * 支持一键打开文件预览、查看任务 Diff 以及在系统文件管理器中定位。
+ */
+function TurnFileChanges({ task, files }: { task: RowTask; files: readonly TurnFileChange[] }) {
+  const tx = useTx();
+  const [open, setOpen] = useState(true);
+  const canReveal = canRevealInFileManager();
+  const totalAdded = files.reduce((sum, f) => sum + f.added, 0);
+  const totalRemoved = files.reduce((sum, f) => sum + f.removed, 0);
+
+  return (
+    <div className={styles.turnFilesCard}>
+      <button type="button" className={styles.turnFilesHeader} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
+        <Icon name="edit" size={12} />
+        <span className={styles.turnFilesTitle}>
+          <T>Files changed</T> ({files.length})
+        </span>
+        {(!open || files.length > 1) && (totalAdded > 0 || totalRemoved > 0) && (
+          <span className={styles.turnFileStats}>
+            {totalAdded > 0 && <span className={styles.added}>+{totalAdded}</span>}
+            {totalRemoved > 0 && <span className={styles.removed}>−{totalRemoved}</span>}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div className={styles.turnFilesList}>
+          {files.map((file) => {
+            const name = basename(file.path);
+            const dir = relativeParentDir(file.path, task.cwd);
+            const deleted = file.kind === "deleted";
+            return (
+              <div key={file.path} className={styles.turnFileRow}>
+                <button
+                  type="button"
+                  className={styles.turnFileMain}
+                  disabled={deleted}
+                  title={file.path}
+                  onClick={() => openPathLink({ path: file.path })}
+                >
+                  <Icon name={fileIconName(name, file.path)} size={13} />
+                  <span className={clsx(styles.turnFileName, deleted && styles.turnFileDeleted)}>{name}</span>
+                  {dir && <span className={styles.turnFileDir}>{dir}</span>}
+                </button>
+                {(file.added > 0 || file.removed > 0) && (
+                  <span className={styles.turnFileStats}>
+                    {file.added > 0 && <span className={styles.added}>+{file.added}</span>}
+                    {file.removed > 0 && <span className={styles.removed}>−{file.removed}</span>}
+                  </span>
+                )}
+                <div className={styles.turnFileActions}>
+                  <IconButton
+                    icon="diff"
+                    size="small"
+                    title={tx("Review Diff")}
+                    onClick={() => void openChangeDiff(task, file.path)}
+                  />
+                  {canReveal && !deleted && (
+                    <IconButton
+                      icon="folder"
+                      size="small"
+                      title={revealInFileManagerLabel()}
+                      onClick={() => void revealInFileManager(file.path)}
+                    />
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Memoized: the earlier entries rendered behind a reopened conversation leave the rest alone. */
 function AgentMessage({
   task,
@@ -64,6 +155,7 @@ function AgentMessage({
   turnCount,
   reply,
   time,
+  changedFiles,
   working,
   onDiagramDrawn,
 }: {
@@ -72,6 +164,7 @@ function AgentMessage({
   turnCount: number;
   reply?: ReplyTurn;
   time?: ReplyTimes | null;
+  changedFiles?: readonly TurnFileChange[];
   /** The reply streams: its text is revealed at a pace. */
   working: boolean;
   onDiagramDrawn: () => void;
@@ -82,6 +175,7 @@ function AgentMessage({
   useLayoutEffect(() => {
     if (working) onDiagramDrawn();
   }, [shown, working, onDiagramDrawn]);
+  const turnFinished = !!reply && !(isBusy(task.status) && reply.turn === turnCount - 1);
   return (
     <div className={styles.agentMessage}>
       <div className={styles.agentCard}>
@@ -95,8 +189,10 @@ function AgentMessage({
           actions={false}
         />
       </div>
+      {/* 每轮对话结束后，紧贴操作栏上方展示本轮修改的文件卡片（参考 Codeg ReplyArtifacts） */}
+      {turnFinished && changedFiles && changedFiles.length > 0 && <TurnFileChanges task={task} files={changedFiles} />}
       {/* Only a turn's final reply carries its time and actions, once the turn has ended. */}
-      {reply && !(isBusy(task.status) && reply.turn === turnCount - 1) && (
+      {turnFinished && (
         <div className={styles.messageFooter}>
           <MessageTime sentMs={time?.sentMs ?? null} doneMs={time?.doneMs ?? null} at="done" />
           <ReplyActions text={text} task={task} reply={reply} turnCount={turnCount} />
@@ -115,6 +211,8 @@ interface EntryProps {
   reply?: ReplyTurn;
   /** When the turn this reply answered was asked and finished. */
   time?: ReplyTimes | null;
+  /** 本轮修改/新增/删除的文件列表，仅绑定在每轮最后一条回复上。 */
+  changedFiles?: readonly TurnFileChange[];
   /** How long a finished thought took. */
   thoughtMs?: number | null;
   working: boolean;
@@ -131,6 +229,7 @@ function EntryView({
   turnCount,
   reply,
   time,
+  changedFiles,
   thoughtMs,
   working,
   drafts,
@@ -148,6 +247,7 @@ function EntryView({
           turnCount={turnCount}
           reply={reply}
           time={time}
+          changedFiles={changedFiles}
           working={working}
           onDiagramDrawn={onDiagramDrawn}
         />
@@ -250,6 +350,17 @@ export const Entry = memo(
         a.reply.prompt === b.reply.prompt),
     time: (a, b) =>
       a.time === b.time || (!!a.time && !!b.time && a.time.sentMs === b.time.sentMs && a.time.doneMs === b.time.doneMs),
+    changedFiles: (a, b) => {
+      if (a.changedFiles === b.changedFiles) return true;
+      if (!a.changedFiles || !b.changedFiles || a.changedFiles.length !== b.changedFiles.length) return false;
+      return a.changedFiles.every(
+        (f, i) =>
+          f.path === b.changedFiles![i]!.path &&
+          f.added === b.changedFiles![i]!.added &&
+          f.removed === b.changedFiles![i]!.removed &&
+          f.kind === b.changedFiles![i]!.kind,
+      );
+    },
   }),
 );
 

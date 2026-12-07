@@ -389,4 +389,23 @@ describe("TangWorksWorkbenchView layout, Editor-style tabs, and CLI removal", ()
     expect(grid.style.getPropertyValue("--wb-right")).toBe("0px");
     expect(grid.style.getPropertyValue("--wb-gap-right")).toBe("0px");
   });
+
+  it("reorders sidebar projects cleanly before and after target project", () => {
+    useWorkbenchGroups.setState({ projectOrder: [] });
+    const visible = ["D:/work/project/Alpha", "D:/work/project/Beta", "D:/work/project/Gamma"];
+
+    useWorkbenchGroups.getState().reorderProjects("D:/work/project/Gamma", "D:/work/project/Alpha", "before", visible);
+    expect(useWorkbenchGroups.getState().projectOrder).toEqual([
+      "d:/work/project/gamma",
+      "d:/work/project/alpha",
+      "d:/work/project/beta",
+    ]);
+
+    useWorkbenchGroups.getState().reorderProjects("D:/work/project/Gamma", "D:/work/project/Beta", "after", visible);
+    expect(useWorkbenchGroups.getState().projectOrder).toEqual([
+      "d:/work/project/alpha",
+      "d:/work/project/beta",
+      "d:/work/project/gamma",
+    ]);
+  });
 });

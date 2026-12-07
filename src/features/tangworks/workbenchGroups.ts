@@ -35,6 +35,8 @@ interface StoredWorkbenchState {
   groups: WorkbenchCustomGroup[];
   /** key: 规范化项目路径 -> value: custom group id */
   assignments: Record<string, string>;
+  /** 左侧文件夹/项目的自定义拖拽顺序（规范化项目路径列表） */
+  projectOrder: string[];
   /** key: 规范化项目路径 -> value: 已在左侧引入显示的 worktree 规范化路径集合 */
   pinnedWorktrees: Record<string, string[]>;
   /** 用户从左侧显式移除的工作树规范化路径（不再自动重新弹出，直到手动切换引入） */
@@ -95,6 +97,7 @@ function defaultState(): StoredWorkbenchState {
   return {
     groups: [],
     assignments: {},
+    projectOrder: [],
     pinnedWorktrees: {},
     dismissedWorktrees: [],
     hiddenProjects: [],
@@ -127,6 +130,9 @@ function loadStored(): StoredWorkbenchState {
     return {
       groups: Array.isArray(parsed.groups) ? parsed.groups.filter((g) => g && g.id && g.name) : [],
       assignments: parsed.assignments && typeof parsed.assignments === "object" ? parsed.assignments : {},
+      projectOrder: Array.isArray(parsed.projectOrder)
+        ? parsed.projectOrder.filter((x): x is string => typeof x === "string" && x.length > 0)
+        : [],
       pinnedWorktrees:
         parsed.pinnedWorktrees && typeof parsed.pinnedWorktrees === "object" ? parsed.pinnedWorktrees : {},
       dismissedWorktrees: Array.isArray(parsed.dismissedWorktrees) ? parsed.dismissedWorktrees : [],
@@ -191,6 +197,13 @@ interface WorkbenchGroupsStore extends StoredWorkbenchState {
   renameGroup: (id: string, name: string) => void;
   deleteGroup: (id: string) => void;
   reorderGroups: (fromId: string, toId: string) => void;
+  /** 拖拽排序左侧项目文件夹（支持插入到目标项目之前或之后，并持久化顺序） */
+  reorderProjects: (
+    fromPath: string,
+    toPath: string,
+    place: "before" | "after",
+    visiblePaths: readonly string[],
+  ) => void;
   assignProject: (projectPath: string, groupId: string | null) => void;
   /** 引入/固定指定工作树到左侧项目树下（切换分支或新建工作树时调用） */
   pinWorktree: (projectPath: string, worktreePath: string) => void;
@@ -238,6 +251,7 @@ function extractStored(s: WorkbenchGroupsStore): StoredWorkbenchState {
   return {
     groups: s.groups,
     assignments: s.assignments,
+    projectOrder: s.projectOrder,
     pinnedWorktrees: s.pinnedWorktrees,
     dismissedWorktrees: s.dismissedWorktrees,
     hiddenProjects: s.hiddenProjects,
@@ -315,6 +329,40 @@ export const useWorkbenchGroups = create<WorkbenchGroupsStore>((set) => ({
       const [moved] = next.splice(fromIdx, 1);
       if (moved) next.splice(toIdx, 0, moved);
       return persist({ ...extractStored(s), groups: next });
+    });
+  },
+
+  reorderProjects: (fromPath, toPath, place, visiblePaths) => {
+    const fromKey = normWorkbenchPath(fromPath);
+    const toKey = normWorkbenchPath(toPath);
+    if (!fromKey || !toKey || fromKey === toKey) return;
+    set((s) => {
+      // 以当前持久化顺序 + 当前可见项目顺序构建完整不重复列表，确保未记录的新项目也参与稳定排序
+      const order: string[] = [];
+      const seen = new Set<string>();
+      for (const p of s.projectOrder) {
+        const k = normWorkbenchPath(p);
+        if (k && !seen.has(k)) {
+          seen.add(k);
+          order.push(k);
+        }
+      }
+      for (const p of visiblePaths) {
+        const k = normWorkbenchPath(p);
+        if (k && !seen.has(k)) {
+          seen.add(k);
+          order.push(k);
+        }
+      }
+      if (!seen.has(fromKey)) order.push(fromKey);
+      if (!seen.has(toKey)) order.push(toKey);
+      const fromIdx = order.indexOf(fromKey);
+      if (fromIdx < 0) return s;
+      order.splice(fromIdx, 1);
+      const targetIdx = order.indexOf(toKey);
+      if (targetIdx < 0) return s;
+      order.splice(place === "after" ? targetIdx + 1 : targetIdx, 0, fromKey);
+      return persist({ ...extractStored(s), projectOrder: order });
     });
   },
 

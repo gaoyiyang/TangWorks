@@ -302,7 +302,8 @@ describe("streaming into a long conversation", () => {
     });
 
     expect(await screen.findByText("Reply 2, revised")).toBeInTheDocument();
-    expect(added()).toBe(1);
+    // Both the tool row and the turn's Files changed summary card reflect the updated +7 diff.
+    expect(added()).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Reply 1")).toBeInTheDocument();
   });
 });

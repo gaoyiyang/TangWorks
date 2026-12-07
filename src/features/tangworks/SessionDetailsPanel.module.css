@@ -426,9 +426,34 @@
 }
 
 .navFileName {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.navFileDeleted {
+  text-decoration: line-through;
+  color: var(--fg-muted);
+}
+
+.navFileStats {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+}
+
+.statAdded {
+  color: var(--git-added, var(--success));
+}
+
+.statRemoved {
+  color: var(--git-deleted, var(--danger));
 }
 
 /* 草稿态灰显占位 */

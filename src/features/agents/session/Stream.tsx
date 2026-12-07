@@ -33,6 +33,7 @@ import {
   entriesKey,
   isBusy,
   providerIcon,
+  replyFileChanges,
   replyTimes,
   replyTurns,
   subagentWorking,
@@ -728,6 +729,10 @@ export function Stream({
   const turns = useMemo(() => (entries && !subagent ? turnNumbers(entries) : null), [entries, subagent]);
   const replies = useMemo(() => (entries && !subagent ? replyTurns(entries) : null), [entries, subagent]);
   const times = useMemo(() => (entries && !subagent ? replyTimes(entries) : null), [entries, subagent]);
+  const turnFiles = useMemo(
+    () => (entries && !subagent ? replyFileChanges(entries, task.cwd) : null),
+    [entries, subagent, task.cwd],
+  );
   const thinking = useMemo(() => (entries ? thoughtDurations(entries) : null), [entries]);
   const busy = subagent ? subagentWorking(subagent.status) : isBusy(task.status);
   const rowTask = useRowTask(task);
@@ -760,6 +765,7 @@ export function Stream({
         turnCount={turns?.size ?? 0}
         reply={replies?.get(row.index)}
         time={times?.get(row.index) ?? null}
+        changedFiles={turnFiles?.get(row.index)}
         thoughtMs={thinking?.get(row.index) ?? null}
         working={row.index === lastIndex && busy}
         drafts={drafts}
@@ -767,7 +773,7 @@ export function Stream({
         onDiagramDrawn={onDiagramDrawn}
       />
     ),
-    [rowTask, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, onDiagramDrawn],
+    [rowTask, turns, replies, times, turnFiles, thinking, lastIndex, busy, drafts, onOpenSubagent, onDiagramDrawn],
   );
   const renderConversationRow = useCallback(
     (row: ConversationRow): ReactNode =>

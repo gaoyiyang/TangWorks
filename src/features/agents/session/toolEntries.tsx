@@ -10,7 +10,7 @@ import styles from "../Session.module.css";
 import { useAgentSettings } from "../agentSettings";
 import { formatDuration } from "../conversation";
 import { Markdown, openPathLink } from "../Markdown";
-import { subagentTitle, subagentWorking, type SubagentEntry } from "../model";
+import { normalizeAgentFilePath, subagentTitle, subagentWorking, type SubagentEntry } from "../model";
 import { useRevealedText } from "../reveal";
 import { toolDuration, toolRun } from "../timeline";
 import { cancelTask } from "../store";
@@ -18,9 +18,6 @@ import { openChangeDiff } from "./ChangesTab";
 import { Fold } from "./Folds";
 import { liveTool } from "./conversationRows";
 import { commandTitle, type RowTask, shortTitle, useNow } from "./shared";
-
-/** A location as the agent reported it: absolute on any platform, or relative to the task's folder. */
-const isAbsolute = (path: string) => path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
 
 const TOOL_ICONS: Record<string, string> = {
   read: "file",
@@ -146,7 +143,7 @@ export const ToolEntry = memo(function ToolEntry({
   const links = named.filter((n) => !n.span).map((n) => n.path);
   const openLocation = (path: string) =>
     openPathLink({
-      path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
+      path: normalizeAgentFilePath(path, task.cwd),
     });
   const head = (
     <>

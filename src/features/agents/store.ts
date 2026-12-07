@@ -35,6 +35,7 @@ import { isRemoteWindow, projectLocation } from "@/platform/remote";
 import { defaultTaskProject } from "./project";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
 import { editorService, notifications, notifyTabTitlesChanged, toolWindowService } from "@/workbench/contributions";
+import { useTangWorksMode } from "@/workbench/tangworksMode";
 import { tx } from "@/platform/i18n";
 import { confirm, showError } from "@/workbench/messages";
 import {
@@ -821,11 +822,29 @@ export function disconnect() {
   });
 }
 
+/** 判断跨窗口广播过来的任务是否归属于当前编辑器窗口打开的项目根目录。 */
+function taskBelongsToEditorRoot(task: AgentTask, projectRoot: string): boolean {
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const root = norm(projectRoot);
+  if (!root) return true;
+  const matches = (raw: string | null | undefined) => {
+    if (!raw) return false;
+    const n = norm(raw);
+    return n === root || n.startsWith(`${root}/`);
+  };
+  return matches(task.projectRoot) || matches(task.cwd);
+}
+
 function onEvent(e: AgentEvent) {
   const s = useAgents.getState();
   switch (e.type) {
     case "task": {
       const prev = s.tasks.get(e.task.id);
+      // 编辑器窗口仅接收当前项目的跨窗口实时同步任务，避免把其他项目的会话混进当前编辑器侧栏
+      if (!prev && useTangWorksMode.getState().mode === "editor") {
+        const root = useProject.getState().project?.root;
+        if (root && !taskBelongsToEditorRoot(e.task, root)) break;
+      }
       useAgents.setState({ tasks: new Map(s.tasks).set(e.task.id, e.task) });
       if (
         prev &&

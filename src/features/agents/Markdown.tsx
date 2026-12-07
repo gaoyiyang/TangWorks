@@ -23,6 +23,7 @@ import { editorService, type DeclarationChoice } from "@/workbench/contributions
 import { hasMermaid, renderMermaidIn } from "@/features/viewers/markdown/mermaid";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { fileHref, pathLink, symbolRef, type PathLink, type SymbolRef } from "./conversation";
+import { normalizeAgentFilePath } from "./model";
 import { loadImages, type MessageImages } from "./markdownImages";
 import { fileExists } from "./ReferenceChip";
 import { inTaskFolder, lookupSymbols, symbolTargets } from "./symbolLinks";
@@ -186,12 +187,13 @@ function wrapLooseText(li: Element) {
 const REVEAL_IN_FILE_MANAGER_EXT = /\.(?:exe|msi|dmg|pkg|appimage|deb|rpm|zip|7z|rar|tar|gz|tgz)$/i;
 
 export function openPathLink(link: PathLink) {
-  if (REVEAL_IN_FILE_MANAGER_EXT.test(link.path)) {
-    void revealInFileManager(link.path);
+  const path = normalizeAgentFilePath(link.path);
+  if (REVEAL_IN_FILE_MANAGER_EXT.test(path)) {
+    void revealInFileManager(path);
     return;
   }
   const selection = link.line === undefined ? undefined : { line: link.line, col: link.col ?? 0 };
-  void editorService().openFile(link.path, { selection, focus: true });
+  void editorService().openFile(path, { selection, focus: true });
 }
 
 /** The symbol each inline code span names. */

@@ -41,7 +41,7 @@ export const MCP_TOOL_CATEGORIES: readonly McpToolCategorySpec[] = [
   {
     id: "workspace",
     label: "Workspace",
-    tools: ["get_workspace_roots"],
+    tools: ["get_workspace_roots", "get_agent_session"],
   },
   {
     id: "files",

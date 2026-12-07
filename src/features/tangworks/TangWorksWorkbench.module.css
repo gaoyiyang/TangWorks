@@ -427,6 +427,88 @@
   background: var(--bg-selected);
 }
 
+/* 左侧项目文件夹拖拽排序时的上方/下方插入指示线 */
+.dropInsertBefore {
+  position: relative;
+}
+.dropInsertBefore::before {
+  content: "";
+  position: absolute;
+  left: var(--space-1);
+  right: var(--space-1);
+  top: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.dropInsertAfter {
+  position: relative;
+}
+.dropInsertAfter::after {
+  content: "";
+  position: absolute;
+  left: var(--space-1);
+  right: var(--space-1);
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* 底层会话正在进行时冒泡到父级分组 / 项目 / 工作树行的柔和脉冲高亮与动态气泡 */
+.runningParentRow {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+
+.runningBubble {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.runningPulseDot {
+  position: relative;
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.runningPulseDot::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  animation: tangworksRunningPulse 1.4s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+}
+
+@keyframes tangworksRunningPulse {
+  0% {
+    transform: scale(0.8);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
 .groupRow {
   display: flex;
   align-items: center;

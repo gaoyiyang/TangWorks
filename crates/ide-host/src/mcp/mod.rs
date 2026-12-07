@@ -17,6 +17,7 @@ mod page;
 pub mod reports;
 mod search;
 pub mod service;
+mod sessions;
 mod symbols;
 mod tool;
 
@@ -59,6 +60,7 @@ fn tools(local_desktop: bool) -> Vec<tool::Tool> {
         tools.extend(devcontainer::tools());
     }
     tools.extend(automations::tools());
+    tools.extend(sessions::tools());
     tools
 }
 

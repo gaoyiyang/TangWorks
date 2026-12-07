@@ -15,13 +15,50 @@ import { Button, Icon, Spinner, T, copyText } from "@/ui";
 import { fileIconName } from "@/ui/icons";
 import styles from "./SessionDetailsPanel.module.css";
 
+interface TurnChangedFile {
+  path: string;
+  added: number;
+  removed: number;
+  kind: "added" | "modified" | "deleted";
+}
+
 interface MessageNavTurn {
   key: string;
   index: number;
   title: string;
   timeMs: number | null;
   doneMs: number | null;
-  files: string[];
+  files: TurnChangedFile[];
+  added: number;
+  removed: number;
+}
+
+/** 规范化工具上报路径并解析相对路径，避免 Windows 前导斜杠 `/D:/...` 触发 `os error 123`。 */
+function normalizeTurnPath(raw: string, cwd?: string): string {
+  let s = raw.trim();
+  if (!s) return s;
+  if (/^file:\/\//i.test(s)) {
+    const local = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(s);
+    if (local?.[1]) {
+      try {
+        s = decodeURIComponent(local[1]);
+      } catch {
+        s = local[1];
+      }
+    }
+  }
+  s = s.replace(/^\/+(?=[A-Za-z]:[\\/])/, "");
+  if (/^[A-Za-z]:[\\/]/.test(s)) return s.replace(/\\/g, "/");
+  if (s.startsWith("/") || s.startsWith("\\\\")) return s;
+  if (cwd) {
+    const base = cwd
+      .trim()
+      .replace(/^\/+(?=[A-Za-z]:[\\/])/, "")
+      .replace(/\\/g, "/")
+      .replace(/\/+$/, "");
+    if (base) return `${base}/${s.replace(/\\/g, "/").replace(/^\.\//, "")}`;
+  }
+  return s.replace(/\\/g, "/");
 }
 
 function formatAge(ms: number, nowMs: number): string {
@@ -67,7 +104,8 @@ export function SessionDetailsPanel({
   const [planOpen, setPlanOpen] = useState(true);
   const [navOpen, setNavOpen] = useState(true);
   const [activeTurn, setActiveTurn] = useState<{ taskId: string; index: number } | null>(null);
-  const [expandedFilesTurn, setExpandedFilesTurn] = useState<string | null>(null);
+  // 对齐 Codeg MessageNavList：默认自动展开最近一轮有修改文件的对话，点击其他轮或折叠箭头时再切换
+  const [chosenFilesTurn, setChosenFilesTurn] = useState<{ taskId: string; key: string | null } | null>(null);
   const [copiedId, setCopiedId] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -94,44 +132,106 @@ export function SessionDetailsPanel({
 
   const planDoneCount = useMemo(() => planItems.filter((item) => item.status === "completed").length, [planItems]);
 
-  // 按用户提问轮次聚合消息导航及每轮触及的文件列表
+  // 按用户提问轮次聚合消息导航及每轮实际修改/新增/删除的文件列表（对齐 Codeg MessageNavList）
   const turns = useMemo<MessageNavTurn[]>(() => {
     const list = entries ?? [];
+    const cwd = task?.cwd;
     const out: MessageNavTurn[] = [];
     let current: MessageNavTurn | null = null;
-    let fileSet = new Set<string>();
+    let fileMap = new Map<string, TurnChangedFile>();
+
+    const finalize = (turn: MessageNavTurn | null) => {
+      if (!turn) return;
+      const files = [...fileMap.values()];
+      turn.files = files;
+      turn.added = files.reduce((s, f) => s + f.added, 0);
+      turn.removed = files.reduce((s, f) => s + f.removed, 0);
+    };
+
+    const record = (rawPath: string, added: number, removed: number, kind: TurnChangedFile["kind"]) => {
+      const path = normalizeTurnPath(rawPath, cwd);
+      if (!path) return;
+      const key = /^[A-Za-z]:\//.test(path) ? path.toLowerCase() : path;
+      const prev = fileMap.get(key);
+      if (!prev) {
+        fileMap.set(key, { path, added, removed, kind });
+      } else {
+        prev.added += added;
+        prev.removed += removed;
+        if (kind === "deleted") prev.kind = "deleted";
+      }
+    };
 
     for (let i = 0; i < list.length; i += 1) {
       const e = list[i]!;
       if (e.type === "user") {
-        if (current) current.files = [...fileSet];
-        fileSet = new Set<string>();
-        const firstLine = e.text.trim().split(/\r?\n/)[0]?.trim() || tx("User message");
-        current = {
-          key: `turn-${out.length}-${i}`,
-          index: out.length,
-          title: firstLine,
-          timeMs: e.sentMs ?? null,
-          doneMs: e.doneMs ?? null,
-          files: [],
-        };
-        out.push(current);
-      } else if (e.type === "tool" && current) {
-        for (const loc of e.locations ?? []) {
-          if (loc) fileSet.add(loc);
+        if (!e.steered) {
+          finalize(current);
+          fileMap = new Map();
+          const firstLine = e.text.trim().split(/\r?\n/)[0]?.trim() || tx("User message");
+          current = {
+            key: `turn-${out.length}-${i}`,
+            index: out.length,
+            title: firstLine,
+            timeMs: e.sentMs ?? null,
+            doneMs: e.doneMs ?? null,
+            files: [],
+            added: 0,
+            removed: 0,
+          };
+          out.push(current);
         }
+      } else if (e.type === "tool" && current) {
+        const isDelete = e.kind === "delete";
+        const isWriteLike = e.kind === "edit" || e.kind === "delete" || e.kind === "move";
+        const seenInTool = new Set<string>();
         for (const diff of e.diffs ?? []) {
-          if (diff.path) fileSet.add(diff.path);
+          if (!diff.path) continue;
+          const norm = normalizeTurnPath(diff.path, cwd);
+          seenInTool.add(/^[A-Za-z]:\//.test(norm) ? norm.toLowerCase() : norm);
+          const kind: TurnChangedFile["kind"] = isDelete
+            ? "deleted"
+            : diff.removed === 0 && diff.added > 0 && /write|create|new/i.test(e.title)
+              ? "added"
+              : "modified";
+          record(diff.path, diff.added ?? 0, diff.removed ?? 0, kind);
+        }
+        if (isWriteLike) {
+          for (const loc of e.locations ?? []) {
+            if (!loc) continue;
+            const norm = normalizeTurnPath(loc, cwd);
+            const key = /^[A-Za-z]:\//.test(norm) ? norm.toLowerCase() : norm;
+            if (seenInTool.has(key)) continue;
+            const kind: TurnChangedFile["kind"] = isDelete
+              ? "deleted"
+              : /write|create|new/i.test(e.title)
+                ? "added"
+                : "modified";
+            record(loc, 0, 0, kind);
+          }
         }
       }
     }
-    if (current) current.files = [...fileSet];
+    finalize(current);
     return out;
-  }, [entries, tx]);
+  }, [entries, task?.cwd, tx]);
+
+  // 默认自动展开最近一轮有修改文件的对话（对齐 Codeg `chosen ? chosen.turnId : lastTurnId`）
+  const defaultExpandedFilesTurn = useMemo(() => {
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      if (turns[i]!.files.length > 0) return turns[i]!.key;
+    }
+    return null;
+  }, [turns]);
+  const expandedFilesTurn =
+    chosenFilesTurn && chosenFilesTurn.taskId === task?.id ? chosenFilesTurn.key : defaultExpandedFilesTurn;
 
   const jumpToTurn = useCallback(
-    (index: number) => {
-      if (task) setActiveTurn({ taskId: task.id, index });
+    (index: number, turnKey?: string) => {
+      if (task) {
+        setActiveTurn({ taskId: task.id, index });
+        if (turnKey) setChosenFilesTurn({ taskId: task.id, key: turnKey });
+      }
       const nodes = document.querySelectorAll<HTMLElement>('[data-message="true"]:not([data-process])');
       nodes[index]?.scrollIntoView({ behavior: "smooth", block: "start" });
     },
@@ -373,7 +473,7 @@ export function SessionDetailsPanel({
                         type="button"
                         className={styles.navTurnMain}
                         title={turn.title}
-                        onClick={() => jumpToTurn(turn.index)}
+                        onClick={() => jumpToTurn(turn.index, turn.files.length > 0 ? turn.key : undefined)}
                       >
                         <span className={clsx(styles.navBadge, isCurrent && styles.navBadgeActive)}>
                           {turn.index + 1}
@@ -389,9 +489,11 @@ export function SessionDetailsPanel({
                         <button
                           type="button"
                           className={styles.navFilesBtn}
-                          title={tx("Touched files")}
-                          onClick={() => setExpandedFilesTurn(filesExpanded ? null : turn.key)}
+                          title={tx("Files changed")}
+                          onClick={() => setChosenFilesTurn({ taskId: task.id, key: filesExpanded ? null : turn.key })}
                         >
+                          {turn.added > 0 && <span className={styles.statAdded}>+{turn.added}</span>}
+                          {turn.removed > 0 && <span className={styles.statRemoved}>−{turn.removed}</span>}
                           <Icon name="file-text" size={12} />
                           <span>{turn.files.length}</span>
                           <Icon name={filesExpanded ? "chevron-down" : "chevron-right"} size={10} />
@@ -402,16 +504,27 @@ export function SessionDetailsPanel({
                     </div>
                     {filesExpanded && turn.files.length > 0 && (
                       <div className={styles.navFileSublist}>
-                        {turn.files.map((filePath) => (
+                        {turn.files.map((file) => (
                           <button
-                            key={filePath}
+                            key={file.path}
                             type="button"
                             className={styles.navFileItem}
-                            title={filePath}
-                            onClick={() => onPreviewFile(filePath)}
+                            disabled={file.kind === "deleted"}
+                            title={file.path}
+                            onClick={() => onPreviewFile(file.path)}
                           >
-                            <Icon name={fileIconName(basename(filePath), filePath)} size={12} />
-                            <span className={styles.navFileName}>{basename(filePath)}</span>
+                            <Icon name={fileIconName(basename(file.path), file.path)} size={12} />
+                            <span
+                              className={clsx(styles.navFileName, file.kind === "deleted" && styles.navFileDeleted)}
+                            >
+                              {basename(file.path)}
+                            </span>
+                            {(file.added > 0 || file.removed > 0) && (
+                              <span className={styles.navFileStats}>
+                                {file.added > 0 && <span className={styles.statAdded}>+{file.added}</span>}
+                                {file.removed > 0 && <span className={styles.statRemoved}>−{file.removed}</span>}
+                              </span>
+                            )}
                           </button>
                         ))}
                       </div>

@@ -2425,3 +2425,115 @@
   width: 100%;
   justify-content: center;
 }
+
+/* 每轮对话结束后的修改文件汇总卡片（参考 Codeg ReplyArtifacts） */
+.turnFilesCard {
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--space-1-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-medium, 8px);
+  background: var(--bg-elev);
+  overflow: hidden;
+}
+.turnFilesHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+  padding: var(--space-1-5) var(--space-2);
+  border: 0;
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.turnFilesHeader:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+.turnFilesTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.turnFilesList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: var(--space-1) var(--space-1-5) var(--space-1-5);
+  border-top: 1px solid var(--border);
+}
+.turnFileRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  padding: 2px var(--space-1);
+  border-radius: var(--radius-small);
+}
+.turnFileRow:hover {
+  background: var(--bg-hover);
+}
+.turnFileMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--fs-small);
+  text-align: left;
+  cursor: pointer;
+}
+.turnFileMain:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+.turnFileName {
+  flex: none;
+  font-weight: 500;
+  color: var(--fg-strong);
+}
+.turnFileDeleted {
+  text-decoration: line-through;
+  color: var(--fg-muted);
+}
+.turnFileDir {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+}
+.turnFileStats {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+}
+.turnFileActions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0.7;
+}
+.turnFileRow:hover .turnFileActions,
+.turnFileRow:focus-within .turnFileActions {
+  opacity: 1;
+}

@@ -10,19 +10,70 @@ use ide_agent::{
     AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryEntryPolicy,
     AgentMemoryMode, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog,
     AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider, AgentProviderMemoryPolicy,
-    AgentQueued, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode,
-    AutomationRun, AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus,
-    CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
-    InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult, McpScope,
-    McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput, RemoteSkillBrowseResult,
-    RemoteSkillPreview, SaveAutomationInput, SessionSchedule, SkillsPolicy,
+    AgentQueued, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentStatus, AgentTask,
+    AutoMemoryMode, AutomationRun, AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace,
+    CopilotAuthStatus, CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession,
+    InstallAgentPluginRequest, InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource,
+    McpImportSelection, McpProbeResult, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask,
+    PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionSchedule,
+    SkillsPolicy,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
 use ide_core::{IdeError, IdeEvent, IdeResult, IpcPath, RequestId, SharedSink, TaskId};
 use ide_tools::InstallEvent;
-use std::collections::HashSet;
-use std::sync::{LazyLock, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex};
+
+/// 跨窗口实时同步订阅表：`subscriber -> (owner_window, peer_sink)`。
+/// 当工作台窗口与编辑器窗口同时打开同一个项目的会话时，双向实时转发流式输出事件，实现两边同步输出。
+static PEER_SUBSCRIBERS: LazyLock<Mutex<HashMap<String, (String, ide_agent::AgentSink)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn is_task_busy_status(status: AgentStatus) -> bool {
+    matches!(status, AgentStatus::Running | AgentStatus::Starting | AgentStatus::NeedsInput)
+}
+
+fn task_is_fresher(candidate: &AgentTask, existing: &AgentTask) -> bool {
+    let c_busy = is_task_busy_status(candidate.status);
+    let e_busy = is_task_busy_status(existing.status);
+    if c_busy != e_busy {
+        return c_busy;
+    }
+    candidate.updated_ms > existing.updated_ms
+}
+
+fn norm_cmp_path(p: &str) -> String {
+    p.replace('\\', "/").trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn task_matches_project_root(task: &AgentTask, root: &Path) -> bool {
+    let root_norm = norm_cmp_path(&root.to_string_lossy());
+    if root_norm.is_empty() {
+        return false;
+    }
+    let matches_str = |raw: &str| {
+        let n = norm_cmp_path(raw);
+        n == root_norm || n.starts_with(&format!("{root_norm}/"))
+    };
+    task.project_root.as_deref().is_some_and(|p| matches_str(&p.to_string_lossy()))
+        || matches_str(&task.cwd.0.to_string_lossy())
+}
+
+fn is_workbench_chat_root(root: &Path) -> bool {
+    root.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("tangworks-chats"))
+}
+
+fn make_peer_sink(sink: ide_agent::AgentSink) -> ide_agent::AgentSink {
+    Arc::new(move |event: AgentEvent| {
+        // 系统通知 / 提示音只由任务所属主窗口触发，避免双窗口重复弹窗
+        if matches!(event, AgentEvent::Attention { .. }) {
+            return;
+        }
+        sink(event);
+    })
+}
 
 /// Streams the project's agent events to `subscriber`, one of the project's windows (a remote
 /// host sees them all as one `window`); returns every task.
@@ -33,16 +84,19 @@ pub fn agent_subscribe(
     on_event: Channel<AgentEvent>,
     subscriber: String,
 ) -> IdeResult<Vec<AgentTask>> {
-    let sink: ide_agent::AgentSink = std::sync::Arc::new(move |e| {
+    let sink: ide_agent::AgentSink = Arc::new(move |e| {
         let _ = on_event.send(e);
     });
+    let peer_sink = make_peer_sink(sink.clone());
+    let peer_sub_key = format!("__peer_{subscriber}");
     let scope = crate::automations::AutomationTaskScope::for_window(host, window);
-    let mut by_id: std::collections::HashMap<String, AgentTask> = std::collections::HashMap::new();
-    match host.project(window) {
+    let mut by_id: HashMap<String, AgentTask> = HashMap::new();
+    let own_proj = match host.project(window) {
         Ok(proj) => {
             for t in proj.agents.subscribe_as(&subscriber, sink.clone()) {
                 by_id.insert(t.id.clone(), t);
             }
+            proj
         }
         Err(e) => {
             // Without an open project, `scope.allowed_roots` is empty (no wildcard!) so ONLY
@@ -58,7 +112,40 @@ pub fn agent_subscribe(
             list.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
             return Ok(list);
         }
+    };
+
+    // 1. 将当前窗口订阅到宿主机中所有其他已打开项目的 AgentManager（让工作台 ↔ 编辑器双向实时流式同步）
+    let accept_all_peers = is_workbench_chat_root(&own_proj.root);
+    for other in host.projects() {
+        if Arc::ptr_eq(&other.agents, &own_proj.agents) {
+            continue;
+        }
+        for t in other.agents.subscribe_as(&peer_sub_key, peer_sink.clone()) {
+            if !accept_all_peers && !by_id.contains_key(&t.id) && !task_matches_project_root(&t, &own_proj.root) {
+                continue;
+            }
+            match by_id.get(&t.id) {
+                Some(existing) if !task_is_fresher(&t, existing) => {}
+                _ => {
+                    by_id.insert(t.id.clone(), t);
+                }
+            }
+        }
     }
+
+    // 2. 记录当前窗口到全局 peer 订阅表，并把之前已打开的其他窗口也反向挂到本窗口的 AgentManager 上
+    let existing_peers: Vec<(String, ide_agent::AgentSink)> = {
+        let mut reg = PEER_SUBSCRIBERS.lock().unwrap_or_else(|e| e.into_inner());
+        reg.insert(subscriber.clone(), (window.to_owned(), peer_sink));
+        reg.iter()
+            .filter(|(sub_id, (owner_win, _))| *sub_id != &subscriber && owner_win != window)
+            .map(|(sub_id, (_, ps))| (format!("__peer_{sub_id}"), ps.clone()))
+            .collect()
+    };
+    for (other_key, other_sink) in existing_peers {
+        let _ = own_proj.agents.subscribe_as(&other_key, other_sink);
+    }
+
     for extra in host.automations.subscribe_window_extras(host, &scope, &subscriber, sink) {
         by_id.insert(extra.id.clone(), extra);
     }
@@ -71,6 +158,13 @@ pub fn agent_subscribe(
 #[command(trust = always)]
 pub fn agent_unsubscribe(host: &Host, window: &str, subscriber: String) -> IdeResult<()> {
     host.automations.unsubscribe_window_extras(&subscriber);
+    if let Ok(mut reg) = PEER_SUBSCRIBERS.lock() {
+        reg.remove(&subscriber);
+    }
+    let peer_sub_key = format!("__peer_{subscriber}");
+    for proj in host.projects() {
+        proj.agents.unsubscribe(&peer_sub_key);
+    }
     if let Ok(proj) = host.project(window) {
         proj.agents.unsubscribe(&subscriber);
     }
@@ -471,6 +565,27 @@ pub async fn agent_entries(
     task: String,
     subagent: Option<String>,
 ) -> IdeResult<Vec<AgentEntry>> {
+    // 优先从正在运行该会话（或内存记录更新）的窗口 AgentManager 读取完整实时历史，
+    // 防止编辑器窗口在工作台正在流式输出时读到自己本地旧的磁盘快照。
+    let mut best_agents: Option<(Arc<ide_agent::AgentManager>, AgentTask)> = None;
+    for proj in host.projects() {
+        if let Some(snap) = proj.agents.task_snapshot(&task) {
+            let replace = match &best_agents {
+                None => true,
+                Some((_, prev)) => task_is_fresher(&snap, prev),
+            };
+            if replace {
+                best_agents = Some((proj.agents.clone(), snap));
+            }
+        }
+    }
+    if let Some((agents, _)) = best_agents {
+        let task_id = task.clone();
+        let sub = subagent.clone();
+        if let Ok(entries) = blocking(move || agents.entries(&task_id, sub)).await {
+            return Ok(entries);
+        }
+    }
     host.automations.route_entries(host, window, task, subagent).await
 }
 

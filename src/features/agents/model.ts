@@ -321,6 +321,139 @@ export interface ReplyTimes {
   doneMs: number | null;
 }
 
+/** 单轮对话中实际修改/新增/删除的文件及其行数统计（对齐 Codeg `FileChangeStat`）。 */
+export interface TurnFileChange {
+  path: string;
+  added: number;
+  removed: number;
+  kind: "added" | "modified" | "deleted";
+}
+
+/**
+ * 规范化智能体工具上报的文件路径：
+ * - 去掉本地 `file:///` / `file://localhost/` 协议头并解码百分号编码；
+ * - 去掉 Windows 盘符前多余的前导斜杠（`/D:/work/...` -> `D:/work/...`），避免 Windows `os error 123`；
+ * - 统一 Windows 盘符路径中的反斜杠为 `/`；
+ * - 相对路径基于当前会话 `cwd` 解析为绝对路径。
+ */
+export function normalizeAgentFilePath(raw: string, cwd?: string): string {
+  let s = raw.trim();
+  if (!s) return s;
+  if (/^file:\/\//i.test(s)) {
+    const local = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(s);
+    if (local?.[1]) {
+      try {
+        s = decodeURIComponent(local[1]);
+      } catch {
+        s = local[1];
+      }
+    }
+  }
+  // 去掉 Windows 盘符前的前导斜杠（如 `/D:/work/...` 或 `/C:\work\...`）
+  s = s.replace(/^\/+(?=[A-Za-z]:[\\/])/, "");
+  if (/^[A-Za-z]:[\\/]/.test(s)) {
+    return s.replace(/\\/g, "/");
+  }
+  if (s.startsWith("/") || s.startsWith("\\\\")) {
+    return s;
+  }
+  if (cwd) {
+    const base = cwd
+      .trim()
+      .replace(/^\/+(?=[A-Za-z]:[\\/])/, "")
+      .replace(/\\/g, "/")
+      .replace(/\/+$/, "");
+    if (base) return `${base}/${s.replace(/\\/g, "/").replace(/^\.\//, "")}`;
+  }
+  return s.replace(/\\/g, "/");
+}
+
+function recordTurnFile(
+  map: Map<string, TurnFileChange>,
+  rawPath: string,
+  cwd: string | undefined,
+  added: number,
+  removed: number,
+  hintKind: "added" | "modified" | "deleted",
+) {
+  const path = normalizeAgentFilePath(rawPath, cwd);
+  if (!path) return;
+  const key = /^[A-Za-z]:\//.test(path) ? path.toLowerCase() : path;
+  const prev = map.get(key);
+  if (!prev) {
+    map.set(key, { path, added, removed, kind: hintKind });
+    return;
+  }
+  prev.added += added;
+  prev.removed += removed;
+  if (hintKind === "deleted") {
+    prev.kind = "deleted";
+  } else if (prev.kind === "added" && hintKind === "modified" && prev.removed > 0) {
+    prev.kind = "modified";
+  }
+}
+
+/**
+ * 按每轮用户提问聚合该轮所有工具调用修改/新增/删除的文件（仅包含写操作与 diff，不含只读 `read`）。
+ * 返回与 `turnNumbers(entries)` 对应的每轮文件列表（索引即 `turn` 编号）。
+ */
+export function collectTurnFileChanges(entries: AgentEntry[], cwd?: string): TurnFileChange[][] {
+  const turns: Map<string, TurnFileChange>[] = [];
+  let current: Map<string, TurnFileChange> | null = null;
+  for (const entry of entries) {
+    if (entry.type === "user") {
+      if (!entry.steered) {
+        current = new Map();
+        turns.push(current);
+      }
+      continue;
+    }
+    if (entry.type !== "tool" || !current) continue;
+    const isDelete = entry.kind === "delete";
+    const isWriteLike = entry.kind === "edit" || entry.kind === "delete" || entry.kind === "move";
+    const seenInTool = new Set<string>();
+    for (const d of entry.diffs ?? []) {
+      if (!d.path) continue;
+      const norm = normalizeAgentFilePath(d.path, cwd);
+      seenInTool.add(/^[A-Za-z]:\//.test(norm) ? norm.toLowerCase() : norm);
+      const kind: TurnFileChange["kind"] = isDelete
+        ? "deleted"
+        : d.removed === 0 && d.added > 0 && /write|create|new/i.test(entry.title)
+          ? "added"
+          : "modified";
+      recordTurnFile(current, d.path, cwd, d.added ?? 0, d.removed ?? 0, kind);
+    }
+    // 某些智能体（如部分 ACP 工具调用）仅上报 `kind: "edit" | "delete" | "move"` + `locations` 而未附带 `diffs`
+    if (isWriteLike) {
+      for (const loc of entry.locations ?? []) {
+        if (!loc) continue;
+        const norm = normalizeAgentFilePath(loc, cwd);
+        const key = /^[A-Za-z]:\//.test(norm) ? norm.toLowerCase() : norm;
+        if (seenInTool.has(key)) continue;
+        const kind: TurnFileChange["kind"] = isDelete
+          ? "deleted"
+          : /write|create|new/i.test(entry.title)
+            ? "added"
+            : "modified";
+        recordTurnFile(current, loc, cwd, 0, 0, kind);
+      }
+    }
+  }
+  return turns.map((m) => [...m.values()]);
+}
+
+/** 将每轮修改的文件映射到该轮最后一条 Agent 回复的 entry 索引（与 `replyTurns` 索引一致）。 */
+export function replyFileChanges(entries: AgentEntry[], cwd?: string): Map<number, TurnFileChange[]> {
+  const byTurn = collectTurnFileChanges(entries, cwd);
+  const replies = replyTurns(entries);
+  const out = new Map<number, TurnFileChange[]>();
+  for (const [entryIndex, reply] of replies) {
+    const files = byTurn[reply.turn];
+    if (files && files.length > 0) out.set(entryIndex, files);
+  }
+  return out;
+}
+
 /** When the turn behind each agent reply was asked and finished, by entry index. */
 export function replyTimes(entries: AgentEntry[]): Map<number, ReplyTimes> {
   const out = new Map<number, ReplyTimes>();

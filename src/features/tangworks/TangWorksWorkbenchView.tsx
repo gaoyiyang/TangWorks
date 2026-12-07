@@ -428,6 +428,7 @@ export function TangWorksWorkbenchView() {
   const [sectionsOpen, setSectionsOpen] = useState({ folders: true, chats: true, recent: true });
   const customGroups = useWorkbenchGroups((s) => s.groups);
   const groupAssignments = useWorkbenchGroups((s) => s.assignments);
+  const projectOrder = useWorkbenchGroups((s) => s.projectOrder);
   const pinnedWorktrees = useWorkbenchGroups((s) => s.pinnedWorktrees);
   const dismissedWorktrees = useWorkbenchGroups((s) => s.dismissedWorktrees);
   const hiddenProjects = useWorkbenchGroups((s) => s.hiddenProjects);
@@ -445,6 +446,7 @@ export function TangWorksWorkbenchView() {
   const renameGroup = useWorkbenchGroups((s) => s.renameGroup);
   const deleteGroup = useWorkbenchGroups((s) => s.deleteGroup);
   const reorderGroups = useWorkbenchGroups((s) => s.reorderGroups);
+  const reorderProjects = useWorkbenchGroups((s) => s.reorderProjects);
   const assignProject = useWorkbenchGroups((s) => s.assignProject);
   const pinWorktree = useWorkbenchGroups((s) => s.pinWorktree);
   const removeWorktree = useWorkbenchGroups((s) => s.removeWorktree);
@@ -484,6 +486,12 @@ export function TangWorksWorkbenchView() {
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
+  // 拖拽项目文件夹排序时的目标行与插入位置（上方/下方）
+  const [projectDropTarget, setProjectDropTarget] = useState<{
+    path: string;
+    place: "before" | "after";
+    groupId: string | null;
+  } | null>(null);
   const [dragGhost, setDragGhost] = useState<{ label: string; kind: "project" | "group"; x: number; y: number } | null>(
     null,
   );
@@ -1016,9 +1024,27 @@ export function TangWorksWorkbenchView() {
       }
     }
 
+    // 按用户拖拽保存的 projectOrder 对各分组内及未分组的项目稳定排序
+    const orderRank = new Map<string, number>();
+    projectOrder.forEach((p, idx) => orderRank.set(normPath(p), idx));
+    const sortEntries = (list: ProjectEntry[]) =>
+      list
+        .map((entry, idx) => ({ entry, idx, rank: orderRank.get(normPath(entry.project.path)) }))
+        .sort((a, b) => {
+          if (a.rank !== undefined && b.rank !== undefined) return a.rank - b.rank;
+          if (a.rank !== undefined) return -1;
+          if (b.rank !== undefined) return 1;
+          return a.idx - b.idx;
+        })
+        .map((x) => x.entry);
+
+    const sortedBuckets = [...buckets.values()]
+      .filter((b) => b.entries.length > 0 || !q)
+      .map((b) => ({ ...b, entries: sortEntries(b.entries) }));
+
     return {
-      customGroupBuckets: [...buckets.values()].filter((b) => b.entries.length > 0 || !q),
-      ungroupedProjects: ungrouped,
+      customGroupBuckets: sortedBuckets,
+      ungroupedProjects: sortEntries(ungrouped),
     };
   }, [
     allTasks,
@@ -1028,6 +1054,7 @@ export function TangWorksWorkbenchView() {
     dismissedWorktrees,
     groupAssignments,
     pinnedWorktrees,
+    projectOrder,
     showArchivedSessions,
     treeQuery,
     visibleProjects,
@@ -1177,14 +1204,18 @@ export function TangWorksWorkbenchView() {
       });
     };
     syncChanges();
-    const offVcs = onIdeEvent("vcsChanged", syncChanges);
+    const offVcs = onIdeEvent("vcsChanged", () => {
+      syncChanges();
+      // 分支切换或 Git 状态变更时静默刷新左侧工作树快照，确保面包屑与分支列表即时同步最新分支名
+      void refreshWorkbench({ silent: true });
+    });
     window.addEventListener("focus", syncChanges);
     return () => {
       alive = false;
       offVcs();
       window.removeEventListener("focus", syncChanges);
     };
-  }, [activeWorkspacePath, fetchWorkspaceChanges]);
+  }, [activeWorkspacePath, fetchWorkspaceChanges, refreshWorkbench]);
 
   /** 当前会话/新建画布是否处于无项目「自由聊天」模式 */
   const isStandaloneChat =
@@ -1209,8 +1240,14 @@ export function TangWorksWorkbenchView() {
     );
   }, [activeOwnerProject, activeWorkspacePath]);
 
+  // 优先读取当前工作树实时 Git 分支，避免切换分支后仍停留在会话创建时的历史快照 `activeTask.branch`
   const activeWorkspaceBranch =
-    activeTask?.branch || activeTask?.base || activeWorktreeObj?.branch || targetBranch || "";
+    activeWorktreeObj?.branch ||
+    activeOwnerProject?.branch ||
+    activeTask?.branch ||
+    activeTask?.base ||
+    targetBranch ||
+    "";
   const activeProjectName =
     activeOwnerProject?.name ?? (activeWorkspacePath ? basename(activeWorkspacePath) : "TangWorks");
 
@@ -1255,7 +1292,7 @@ export function TangWorksWorkbenchView() {
         resolveRegisteredWorkspace(activeTask.cwd) ?? resolveRegisteredWorkspace(activeTask.projectRoot);
       return {
         root: registered?.root ?? rawPath,
-        branch: activeTask.branch || activeTask.base || registered?.branch || null,
+        branch: registered?.branch || activeTask.branch || activeTask.base || null,
       };
     }
     if (activeFileWorkspacePath) {
@@ -2262,8 +2299,25 @@ export function TangWorksWorkbenchView() {
   };
 
   /** 在工作台中央画布中以轻量预览标签打开文件（默认复用单一预览位，避免浏览多个文件时标签栏爆炸） */
+  const normalizeWorkbenchFilePath = (raw: string): string => {
+    let s = raw.trim();
+    if (/^file:\/\//i.test(s)) {
+      const local = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(s);
+      if (local?.[1]) {
+        try {
+          s = decodeURIComponent(local[1]);
+        } catch {
+          s = local[1];
+        }
+      }
+    }
+    s = s.replace(/^\/+(?=[A-Za-z]:[\\/])/, "");
+    return /^[A-Za-z]:[\\/]/.test(s) ? s.replace(/\\/g, "/") : s;
+  };
+
   const previewFileInWorkbench = useCallback(
-    async (path: string) => {
+    async (rawPath: string) => {
+      const path = normalizeWorkbenchFilePath(rawPath);
       const svc = maybeEditorService();
       if (!svc) return;
       const existingPermanent = (svc.openTabs?.() ?? []).find(
@@ -2294,7 +2348,8 @@ export function TangWorksWorkbenchView() {
 
   /** 在工作台中央画布以常驻标签打开并聚焦文件（双击/回车固定，不再被下一次单击预览覆盖） */
   const openFileInWorkbench = useCallback(
-    async (path: string) => {
+    async (rawPath: string) => {
+      const path = normalizeWorkbenchFilePath(rawPath);
       const svc = maybeEditorService();
       if (!svc) return;
       await svc.openFile(path, { preview: false, focus: true });
@@ -2426,6 +2481,21 @@ export function TangWorksWorkbenchView() {
     const startY = e.clientY;
     let dragging = false;
     let activeDropKey: string | null = null;
+    let activeProjectDrop: { path: string; place: "before" | "after"; groupId: string | null } | null = null;
+
+    const resolveProjectDrop = (
+      clientX: number,
+      clientY: number,
+    ): { path: string; place: "before" | "after"; groupId: string | null } | null => {
+      if (payload.kind !== "project") return null;
+      const el = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>("[data-drop-project]");
+      const targetPath = el?.dataset.dropProject ?? null;
+      if (!targetPath || normPath(targetPath) === normPath(payload.path)) return null;
+      const rect = el!.getBoundingClientRect();
+      const place: "before" | "after" = clientY < rect.top + rect.height / 2 ? "before" : "after";
+      const groupId = el?.dataset.projectGroup || null;
+      return { path: targetPath, place, groupId };
+    };
 
     const resolveDropKey = (clientX: number, clientY: number): string | null => {
       const el = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>("[data-drop-group]");
@@ -2443,6 +2513,7 @@ export function TangWorksWorkbenchView() {
       window.removeEventListener("pointercancel", onCancel);
       setDragGhost(null);
       setDropTargetKey(null);
+      setProjectDropTarget(null);
       if (dragging) {
         window.setTimeout(() => {
           suppressNextClickRef.current = false;
@@ -2458,6 +2529,26 @@ export function TangWorksWorkbenchView() {
       }
       ev.preventDefault();
       setDragGhost({ label, kind: payload.kind, x: ev.clientX, y: ev.clientY });
+      const nextProj = resolveProjectDrop(ev.clientX, ev.clientY);
+      if (nextProj) {
+        if (
+          activeProjectDrop?.path !== nextProj.path ||
+          activeProjectDrop?.place !== nextProj.place ||
+          activeProjectDrop?.groupId !== nextProj.groupId
+        ) {
+          activeProjectDrop = nextProj;
+          setProjectDropTarget(nextProj);
+        }
+        if (activeDropKey !== null) {
+          activeDropKey = null;
+          setDropTargetKey(null);
+        }
+        return;
+      }
+      if (activeProjectDrop !== null) {
+        activeProjectDrop = null;
+        setProjectDropTarget(null);
+      }
       const nextKey = resolveDropKey(ev.clientX, ev.clientY);
       if (nextKey !== activeDropKey) {
         activeDropKey = nextKey;
@@ -2467,6 +2558,22 @@ export function TangWorksWorkbenchView() {
 
     const onUp = (ev: PointerEvent) => {
       if (dragging) {
+        const finalProj = resolveProjectDrop(ev.clientX, ev.clientY) ?? activeProjectDrop;
+        if (payload.kind === "project" && finalProj) {
+          // 拖到其他分组内的项目行上时，同步归入该分组并落到目标位置
+          const srcGroup = groupAssignments[normPath(payload.path)] ?? null;
+          if (srcGroup !== finalProj.groupId) {
+            assignProject(payload.path, finalProj.groupId);
+          }
+          reorderProjects(
+            payload.path,
+            finalProj.path,
+            finalProj.place,
+            visibleProjects.map((p) => p.path),
+          );
+          cleanup();
+          return;
+        }
         const finalKey = resolveDropKey(ev.clientX, ev.clientY) ?? activeDropKey;
         if (finalKey) {
           if (payload.kind === "project") {
@@ -2861,12 +2968,31 @@ export function TangWorksWorkbenchView() {
                 const projClosed = !!collapsed[projKey];
                 const isJustAdded = justAddedPath === normPath(proj.path);
                 const projColor = projectColors[normPath(proj.path)] ?? null;
+                const assignedGroupId = groupAssignments[normPath(proj.path)] ?? "";
+                const projDropPlace =
+                  projectDropTarget && normPath(projectDropTarget.path) === normPath(proj.path)
+                    ? projectDropTarget.place
+                    : null;
+                // 统计该项目下所有工作树中正在进行的会话数，冒泡到顶层项目行显示脉冲动画
+                const projRunningCount = worktrees.reduce(
+                  (sum, w) =>
+                    sum +
+                    w.liveTasks.filter(
+                      (t) => t.status === "running" || t.status === "starting" || t.status === "needsInput",
+                    ).length,
+                  0,
+                );
                 return (
                   <div key={projKey} className={indented ? styles.projectBlock : styles.topLevelProjectBlock}>
                     <div
+                      data-drop-project={proj.path}
+                      data-project-group={assignedGroupId}
                       className={clsx(
                         styles.treeRow,
                         isJustAdded && styles.justAddedRow,
+                        projRunningCount > 0 && styles.runningParentRow,
+                        projDropPlace === "before" && styles.dropInsertBefore,
+                        projDropPlace === "after" && styles.dropInsertAfter,
                         projColor && styles[`colorRow_${projColor}` as keyof typeof styles],
                       )}
                       onPointerDown={(e) => startPointerDrag(e, { kind: "project", path: proj.path }, proj.name)}
@@ -2892,6 +3018,17 @@ export function TangWorksWorkbenchView() {
                           />
                         )}
                         <span className={styles.projectName}>{proj.name}</span>
+                        {projRunningCount > 0 && (
+                          <span
+                            className={styles.runningBubble}
+                            title={tx("Running")}
+                            aria-label={`${projRunningCount} ${tx("Running")}`}
+                          >
+                            <span className={styles.runningPulseDot} aria-hidden="true" />
+                            <Spinner size={10} />
+                            {projRunningCount > 1 && <span>{projRunningCount}</span>}
+                          </span>
+                        )}
                         {worktrees.length > 1 && <span className={styles.miniCount}>{worktrees.length}</span>}
                       </button>
                       <div className={styles.rowHoverActions}>
@@ -2931,6 +3068,9 @@ export function TangWorksWorkbenchView() {
                             ? `${wt.name} [ root ]`
                             : wt.name;
                         const sessCount = liveTasks.length + extSessions.length;
+                        const wtRunningCount = liveTasks.filter(
+                          (t) => t.status === "running" || t.status === "starting" || t.status === "needsInput",
+                        ).length;
 
                         return (
                           <div key={wtKey} className={styles.worktreeBlock}>
@@ -2939,6 +3079,7 @@ export function TangWorksWorkbenchView() {
                                 styles.treeRow,
                                 isSelectedTarget && styles.treeRowSelected,
                                 isWtJustAdded && styles.justAddedRow,
+                                wtRunningCount > 0 && styles.runningParentRow,
                               )}
                               onContextMenu={(e) => openWorktreeContextMenu(e, proj, wt)}
                             >
@@ -2951,6 +3092,13 @@ export function TangWorksWorkbenchView() {
                                 <Icon name={wtClosed ? "chevron-right" : "chevron-down"} size={11} />
                                 <Icon name={proj.isGit ? "branch" : "folder"} size={12} />
                                 <span className={styles.wtLabel}>{wtDisplay}</span>
+                                {wtRunningCount > 0 && (
+                                  <span className={styles.runningBubble} title={tx("Running")}>
+                                    <span className={styles.runningPulseDot} aria-hidden="true" />
+                                    <Spinner size={10} />
+                                    {wtRunningCount > 1 && <span>{wtRunningCount}</span>}
+                                  </span>
+                                )}
                                 {sessCount > 0 && <span className={styles.miniCount}>{sessCount}</span>}
                               </button>
                               <div className={styles.rowHoverActions}>
@@ -3192,6 +3340,20 @@ export function TangWorksWorkbenchView() {
                         const groupClosed = !!collapsed[groupKey];
                         const isDropHere = dropTargetKey === groupKey;
                         const grpColor = groupColors[bucket.id] ?? null;
+                        // 冒泡统计该自定义分组下所有项目中正在运行的会话总数
+                        const groupRunningCount = bucket.entries.reduce(
+                          (total, entry) =>
+                            total +
+                            entry.worktrees.reduce(
+                              (wSum, w) =>
+                                wSum +
+                                w.liveTasks.filter(
+                                  (t) => t.status === "running" || t.status === "starting" || t.status === "needsInput",
+                                ).length,
+                              0,
+                            ),
+                          0,
+                        );
                         return (
                           <div
                             key={groupKey}
@@ -3201,6 +3363,7 @@ export function TangWorksWorkbenchView() {
                             <div
                               className={clsx(
                                 styles.treeRow,
+                                groupRunningCount > 0 && styles.runningParentRow,
                                 grpColor && styles[`colorRow_${grpColor}` as keyof typeof styles],
                               )}
                               onPointerDown={(e) => startPointerDrag(e, { kind: "group", id: bucket.id }, bucket.name)}
@@ -3225,6 +3388,13 @@ export function TangWorksWorkbenchView() {
                                 )}
                                 <Icon name="layers" size={14} />
                                 <span className={styles.treeLabel}>{bucket.name}</span>
+                                {groupRunningCount > 0 && (
+                                  <span className={styles.runningBubble} title={tx("Running")}>
+                                    <span className={styles.runningPulseDot} aria-hidden="true" />
+                                    <Spinner size={10} />
+                                    {groupRunningCount > 1 && <span>{groupRunningCount}</span>}
+                                  </span>
+                                )}
                                 <span className={styles.miniCount}>{bucket.entries.length}</span>
                               </button>
                               <div className={styles.rowHoverActions}>

@@ -138,6 +138,23 @@ import { selectedLineContext, selectedLines } from "./selectedLines";
 import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
 import { isMaximizedInSplit, toggleMaximizedInSplit } from "./splitSizes";
 
+/** 规范化打开文件的本地路径：剥离本地 `file:///` 头与 Windows 盘符前多余的 `/`（`/D:/...` -> `D:/...`）。 */
+export function normalizeOpenFilePath(raw: string): string {
+  let s = raw;
+  if (/^file:\/\//i.test(s)) {
+    const local = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(s);
+    if (local?.[1]) {
+      try {
+        s = decodeURIComponent(local[1]);
+      } catch {
+        s = local[1];
+      }
+    }
+  }
+  s = s.replace(/^\/+(?=[A-Za-z]:[\\/])/, "");
+  return /^[A-Za-z]:[\\/]/.test(s) ? s.replace(/\\/g, "/") : s;
+}
+
 export const fileKey = (path: string) => `file:${path}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
 
@@ -1421,9 +1438,11 @@ export class EditorController implements SlotHost {
   }
 
   async openFile(path: string, o: OpenOptions = {}): Promise<void> {
+    // 规范化 Windows 盘符前多余斜杠（如 `/D:/...` -> `D:/...`）与本地 `file:///` 链接，避免 Windows `os error 123`
+    const normalized = normalizeOpenFilePath(path);
     // The place left behind, as it is now (a preview may have scrolled since it was recorded).
     this.recordLeaving();
-    return this.openFileRequest(path, o, this.openingGeneration(o));
+    return this.openFileRequest(normalized, o, this.openingGeneration(o));
   }
 
   private async openFileRequest(path: string, o: OpenOptions, generation: OpenRequest): Promise<void> {
