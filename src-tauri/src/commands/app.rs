@@ -108,7 +108,7 @@ pub(crate) async fn open_project(window: Window, path: PathBuf) -> IdeResult<Pro
         .map_err(|e| IdeError::internal(e.to_string()))??;
     let info = project_info(&project);
     let title = if window.label() == crate::windows::TANGWORKS_WORKBENCH_LABEL {
-        "TangWorks"
+        crate::windows::APP_TITLE
     } else {
         info.display_name.as_str()
     };
@@ -180,7 +180,7 @@ pub fn project_rename(window: Window, state: State<'_, AppState>, name: String) 
     let info = project_info(&project);
     state.record_project(&project)?;
     let title = if window.label() == crate::windows::TANGWORKS_WORKBENCH_LABEL {
-        "TangWorks"
+        crate::windows::APP_TITLE
     } else {
         info.display_name.as_str()
     };

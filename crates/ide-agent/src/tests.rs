@@ -655,6 +655,30 @@ async fn subscribers_do_not_replace_or_close_each_other() {
     mgr.shutdown();
 }
 
+#[tokio::test]
+async fn detach_ui_sinks_preserves_internal_host_subscribers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let ui = Arc::new(Mutex::new(Vec::new()));
+    let watcher = Arc::new(Mutex::new(Vec::new()));
+    let subscribe = |key: &str, events: &Arc<Mutex<Vec<AgentEvent>>>| {
+        let events = events.clone();
+        mgr.subscribe_as(key, Arc::new(move |event| events.lock().push(event)));
+    };
+    subscribe("main", &ui);
+    subscribe("__automation_watch_run1", &watcher);
+
+    mgr.detach_ui_sinks();
+    mgr.shared.emit(AgentEvent::Providers);
+    assert_eq!(ui.lock().len(), 0, "UI window sink must be detached");
+    assert_eq!(watcher.lock().len(), 1, "internal __-prefixed automation watcher must stay attached");
+
+    mgr.detach_sinks();
+    mgr.shared.emit(AgentEvent::Providers);
+    assert_eq!(watcher.lock().len(), 1, "detach_sinks clears all remaining sinks");
+    mgr.shutdown();
+}
+
 fn manager_at(dir: &Path, models_file: &Path, agent: Arc<FakeAgent>) -> AgentManager {
     // These tests speak to FakeAgent, never an installed CLI, including after a provider reload.
     let agents = dir.join("agents");
@@ -3576,6 +3600,79 @@ async fn imports_copilot_sessions_and_loads_their_history() {
             .any(|entry| matches!(entry, AgentEntry::User { text, .. } if text == "earlier question"))
     );
     mgr.shutdown();
+}
+
+fn session_calls(agent: &FakeAgent) -> Vec<String> {
+    agent.calls.lock().iter().filter(|c| c.starts_with("session/")).cloned().collect()
+}
+
+/// Imports a claude session whose load fails, which leaves what a quit during the load leaves
+/// too: a task that holds the recorded session but no conversation.
+async fn import_without_history(dir: &Path) -> String {
+    let agent = Arc::new(FakeAgent {
+        load_error: Some((codes::INTERNAL_ERROR, "Claude Code exited".into())),
+        ..Default::default()
+    });
+    let mgr = manager(dir, agent.clone());
+    let _down = ShutDown(&mgr);
+    plant_claude_session(&mgr, dir, NATIVE_SOURCE);
+    let id = mgr.import_session("claude", NATIVE_SOURCE).unwrap().id;
+    for _ in 0..300 {
+        if !session_calls(&agent).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(session_calls(&agent), ["session/load"]);
+    assert_eq!(saved_task(&task_file(dir, &id)).unwrap().1, 0);
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_imported_task_without_its_history_loads_it_when_shown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let id = import_without_history(tmp.path()).await;
+
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    for _ in 0..300 {
+        if !mgr.entries(&id, None).unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let entries = mgr.entries(&id, None).unwrap();
+    assert!(matches!(&entries[0], AgentEntry::User { text, .. } if text == "earlier question"), "{entries:?}");
+    assert_eq!(session_calls(&agent), ["session/load"], "loaded once, however often it is shown");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_history_load_leaves_the_new_session_to_the_user() {
+    let tmp = tempfile::tempdir().unwrap();
+    let id = import_without_history(tmp.path()).await;
+
+    let agent = Arc::new(FakeAgent {
+        load_error: Some((codes::INTERNAL_ERROR, "no conversation found".into())),
+        ..Default::default()
+    });
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    mgr.entries(&id, None).unwrap();
+    for _ in 0..300 {
+        if !session_calls(&agent).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    mgr.entries(&id, None).unwrap();
+    assert_eq!(session_calls(&agent), ["session/load"], "tried once in this run");
+
+    mgr.prompt(&id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &id, AgentStatus::Failed).await;
+    assert_eq!(session_calls(&agent), ["session/load", "session/load"], "no new session behind the user's back");
+    assert!(mgr.entries(&id, None).unwrap().iter().any(|e| matches!(e,
+        AgentEntry::Error { message } if message.contains("Send the message again"))));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -7462,4 +7559,23 @@ async fn metadata_edits_do_not_bump_updated_ms() {
         )
         .unwrap();
     assert_eq!(after_memory.updated_ms, fixed_ms);
+}
+
+/// An automation reads the status as soon as its prompt is accepted: the previous turn's
+/// `Ready` would complete the run before its turn started.
+#[tokio::test]
+async fn an_accepted_scheduled_prompt_no_longer_reads_as_ready() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    let task = mgr
+        .create(NewAgentTask { provider: "claude".into(), prompt: text("again"), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    mgr.prompt_scheduled(&task.id, text("again"), ScheduledTurnMeta::default()).await.unwrap();
+    // The single-threaded runtime has not started the spawned turn yet.
+    assert_eq!(mgr.task_snapshot(&task.id).unwrap().status, AgentStatus::Starting);
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
 }

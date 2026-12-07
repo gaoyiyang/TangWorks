@@ -150,6 +150,7 @@ it("keeps web links external", () => {
 it.each([
   ["/E:/work/my%20notes.md#L7", "E:/work/my notes.md:7"],
   ["/E:/work/spec.md:3:5", "E:/work/spec.md:3:5"],
+  ["file:///E:/work/notes.md#L10-L20", "E:/work/notes.md:10"],
   ["docs/spec.md", "C:/repo/docs/spec.md"],
   ["https://example.com/docs?q=1#section", "https://example.com/docs?q=1#section"],
 ])("shows the full link target on hover: %s", (href, target) => {
@@ -168,7 +169,8 @@ it.each([
   "javascript:alert(1)",
   "/tmp/%ZZ.jpg",
   "E:relative.md",
-  "file:///E:/work/notes.md",
+  "file://evil/share/notes.md",
+  "file:////evil/share/notes.md",
   "%5C%5Cevil%5Cshare%5Cx.md",
 ])("does not open unsupported links as files: %s", (href) => {
   const { container } = render(<Markdown text={`[Link](${href})`} cwd="/repo" />);
@@ -429,6 +431,7 @@ describe("symbol links", () => {
     path,
     relPath: path.slice("/repo/".length),
     range: { start: { line, col: 6 }, end: { line, col: 6 + name.length } },
+    definition: true,
     score: 0,
     indices: [],
   });

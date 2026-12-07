@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="src-tauri/icons/source/openidea-wordmark-dark.svg">
-    <img src="src-tauri/icons/source/openidea-wordmark.svg" alt="OpenIDEA" height="56">
+    <img src="src-tauri/icons/source/openidea-wordmark.svg" alt="TangWorks" height="56">
   </picture>
 </p>
 
@@ -27,7 +27,7 @@
 
 https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
 
-OpenIDEA, IntelliJ IDEA'nın çalışma biçimini (kısayol tuşlarını, araç pencerelerini,
+TangWorks, IntelliJ IDEA'nın çalışma biçimini (kısayol tuşlarını, araç pencerelerini,
 her şeyi arama alışkanlığını) çekirdeği Rust ile yazılmış yerel bir uygulamaya taşır.
 
 Editör, kod analizi, hata ayıklayıcı (debugger), Git, terminal, veritabanı ve HTTP istemcileri;
@@ -44,7 +44,7 @@ brew install --cask l0ng-ai/tap/openidea
 [freqtrade](https://github.com/freqtrade/freqtrade) projesini (Python, ~770 dosya)
 önbellekler hazırken açma, 5 çalıştırmanın ortancası:
 
-|                              | OpenIDEA                | IntelliJ IDEA 2026.2.3 |
+|                              | TangWorks               | IntelliJ IDEA 2026.2.3 |
 | ---------------------------- | ----------------------- | ---------------------- |
 | Projeyle pencerenin açılması | **0,9 sn**              | 3,1 sn                 |
 | Hazır (CPU sakinleşti)       | **1,1 sn**              | 13,2 sn                |
@@ -53,7 +53,7 @@ brew install --cask l0ng-ai/tap/openidea
 | Boştayken CPU                | Bir çekirdeğin **%4**'ü | Bir çekirdeğin %7'si   |
 | Kapanma                      | **0,3 sn**              | 5,9 sn                 |
 
-`main` dalından derlenmiş bir OpenIDEA sürümü ve varsayılan ayar ve eklentilerle IDEA;
+`main` dalından derlenmiş bir TangWorks sürümü ve varsayılan ayar ve eklentilerle IDEA;
 Windows 11, 32 çekirdekli AMD, 62 GB RAM.
 IDEA, Python'u daha derinlemesine analiz eder; yani "hazır" iki tarafta aynı işi ifade etmez.
 İkisi de dışarıdan, aynı yöntemle ölçüldü: kendi makinende ve projelerinde denemek için
@@ -66,7 +66,7 @@ temalar, dosya simgeleri ve diller ekler. Korumalı (sandbox) WebAssembly bileş
 temalar, simge temaları ve diller için hiç kod yazmak gerekmez.
 
 Eklentileri Ayarlar › Eklentiler (Settings › Plugins) bölümünden kur ya da
-`openidea-plugin new` ile kendininkini başlat. Ayrıntılar için [OpenIDEA eklentisi yazmak](https://openidea.sh/en/plugins) sayfasına ve
+`openidea-plugin new` ile kendininkini başlat. Ayrıntılar için [TangWorks eklentisi yazmak](https://openidea.sh/en/plugins) sayfasına ve
 [resmi eklentilere](plugins/official) bak. Eklenti API'si hâlâ önizleme aşamasında.
 
 ## Topluluk

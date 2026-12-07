@@ -187,6 +187,7 @@ describe("EditorController", () => {
     expect(backend.files.get("/p/copy.txt")).toBe("dirty\n");
     expect(ctrl.manager.get("/p/source.txt")?.getMeta()).toMatchObject({ path: "/p/source.txt", dirty: true });
     expect(ctrl.manager.get("/p/copy.txt")).toBeUndefined();
+    await expect(ctrl.copyAs("/p/source.txt", "/p/copy.txt")).rejects.toMatchObject({ kind: "alreadyExists" });
   });
 
   it("goes back to the line a stand-in view shows (Markdown Preview only), not the hidden caret", async () => {
@@ -1183,5 +1184,25 @@ describe("non-file tabs and split panes in Back / Forward", () => {
     expect(useTabs.getState().activePane).toBe(p2);
     expect(ctrl.activeSlot?.model.path).toBe("/p/b.ts");
     expect(useTabs.getState().panes[p1]!.tabs.some((t) => t.input.path === "/p/b.ts")).toBe(false);
+  });
+
+  it("notifies onInputAdmitted and supports promoteInput / isInputDirty for workbench previews", async () => {
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "hello\n", "/p/b.ts": "world\n" }));
+    ctrl.start();
+    const admitted: string[] = [];
+    const off = ctrl.onInputAdmitted((input) => admitted.push(input.key));
+    try {
+      await ctrl.openFile("/p/a.ts", { preview: true, focus: false });
+      expect(admitted).toContain("file:/p/a.ts");
+      // Re-opening the already-active file still emits onInputAdmitted so workbench can focus/adopt it
+      await ctrl.openFile("/p/a.ts", { preview: false, focus: false });
+      expect(admitted.filter((k) => k === "file:/p/a.ts").length).toBe(2);
+      expect(ctrl.isInputDirty("file:/p/a.ts")).toBe(false);
+      ctrl.promoteInput("file:/p/a.ts");
+      const activePane = useTabs.getState().panes[useTabs.getState().activePane]!;
+      expect(activePane.tabs.find((t) => t.input.key === "file:/p/a.ts")?.preview).toBe(false);
+    } finally {
+      off();
+    }
   });
 });

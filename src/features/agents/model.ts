@@ -357,7 +357,11 @@ export function replyTurns(entries: AgentEntry[]): Map<number, ReplyTurn> {
   return out;
 }
 
-export function replyOperations(task: AgentTask, reply: ReplyTurn | undefined, turnCount: number) {
+type ReplyTask = Pick<AgentTask, "status"> & {
+  capabilities?: Pick<NonNullable<AgentTask["capabilities"]>, "fork" | "rollback">;
+};
+
+export function replyOperations(task: ReplyTask, reply: ReplyTurn | undefined, turnCount: number) {
   const idle = task.status !== "archived" && !isBusy(task.status) && !!reply;
   const latest = reply?.turn === turnCount - 1;
   const { fork = false, rollback = false } = task.capabilities ?? {};

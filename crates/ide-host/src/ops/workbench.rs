@@ -333,8 +333,8 @@ fn assemble_snapshot(
     WorkbenchSnapshot { projects, tasks, total_external_sessions, chat_root }
 }
 
-/// 极速构建工作台快照：仅从本地 SQLite（`tangworks-sessions.db`）毫秒级读取会话索引，
-/// 不再在每次打开侧边栏时遍历 `~/.claude` / `~/.codex` / `~/.copilot` 磁盘目录（对齐 Codeg 架构）。
+/// 快速构建工作台快照：仅返回工作台纳管目录、工作树与已导入/新建的会话任务（`tasks`），
+/// 不再从 `tangworks-sessions.db` 把未勾选导入的外部磁盘会话自动塞进侧边栏，严格保持「选什么只导什么」。
 async fn build_fast_snapshot(
     host: &Host,
     config_dir: PathBuf,
@@ -342,10 +342,15 @@ async fn build_fast_snapshot(
     agents: Option<std::sync::Arc<ide_agent::AgentManager>>,
 ) -> IdeResult<WorkbenchSnapshot> {
     let cfg_clone = config_dir.clone();
-    let (projects, unique_roots) =
+    let (projects, _) =
         host.blocking(move || Ok(build_projects_and_roots(&cfg_clone, current_root.as_deref()))).await?;
-    let sessions_by_root = ide_agent::workbench_db::load_sessions_for_roots(&config_dir, &unique_roots).await;
-    Ok(assemble_snapshot(&config_dir, projects, sessions_by_root, agents))
+    // 双向同步：将在独立编辑器窗口中新建的纳管项目会话也载入工作台 AgentManager
+    if let Some(mgr) = agents.as_ref() {
+        let managed_roots: Vec<PathBuf> = projects.iter().map(|p| p.path.0.clone()).collect();
+        mgr.sync_tasks_for_roots(&managed_roots);
+    }
+    // 未显式导入的外部 CLI 会话保留在「导入历史会话」面板中按需勾选，避免污染侧边栏树与「最近」列表
+    Ok(assemble_snapshot(&config_dir, projects, HashMap::new(), agents))
 }
 
 /// 获取多项目协同工作台的完整快照（毫秒级从本地 SQLite 读取历史会话，秒开侧边栏）
@@ -542,7 +547,8 @@ pub struct WorkbenchGitBranches {
     pub branches: Vec<ide_vcs::Branch>,
 }
 
-/// 批量导入所选会话（对齐 Codeg `import_selected_sessions`：若目标目录尚未加入工作台则自动添加，同时同步写入本地 SQLite）
+/// 批量导入所选会话（对齐 Codeg `import_selected_sessions`：严格仅导入用户勾选的条目，
+/// 若目标目录尚未加入工作台则按需添加，不再顺带扫盘把同目录未选中的外部会话写入侧边栏索引库）
 #[command(trust = trusted)]
 pub async fn workbench_import_selected_sessions(
     host: &Host,
@@ -555,47 +561,48 @@ pub async fn workbench_import_selected_sessions(
     let current_root = project.root.clone();
     let agents = project.agents.clone();
 
-    let cfg_clone = config_dir.clone();
-    let (res, synced_roots) = host
-        .blocking(move || {
-            let mut saved = collect_project_roots(&cfg_clone, Some(&current_root));
-            let mut seen_folders: HashSet<String> = saved.iter().map(|p| path_key(p)).collect();
-            let mut created_folders = 0u32;
-            let mut imported = 0u32;
-            let mut skipped = 0u32;
-            let mut failed = 0u32;
-            let mut errors: Vec<String> = Vec::new();
-            let mut touched_roots: Vec<PathBuf> = Vec::new();
+    host.blocking(move || {
+        let mut saved = collect_project_roots(&config_dir, Some(&current_root));
+        let mut seen_folders: HashSet<String> = saved.iter().map(|p| path_key(p)).collect();
+        let mut created_folders = 0u32;
+        let mut imported = 0u32;
+        let mut skipped = 0u32;
+        let mut failed = 0u32;
+        let mut errors: Vec<String> = Vec::new();
 
-            for item in selections {
-                let target = canon(&item.folder_path);
-                let fk = path_key(&target);
-                if target.is_dir() && seen_folders.insert(fk) {
-                    saved.push(target.clone());
-                    created_folders += 1;
+        for item in selections {
+            let target = canon(&item.folder_path);
+            let fk = path_key(&target);
+            match agents.import_session_for_root(&item.provider, &item.session_id, &target) {
+                Ok(_) => {
+                    imported += 1;
+                    if target.is_dir() && seen_folders.insert(fk) {
+                        saved.push(target);
+                        created_folders += 1;
+                    }
                 }
-                touched_roots.push(target.clone());
-                match agents.import_session_for_root(&item.provider, &item.session_id, &target) {
-                    Ok(_) => imported += 1,
-                    Err(e) if e.message.contains("already a task") => skipped += 1,
-                    Err(e) => {
-                        failed += 1;
-                        if errors.len() < 10 {
-                            errors.push(format!("{}/{}: {}", item.provider, item.session_id, e.message));
-                        }
+                Err(e) if e.message.contains("already a task") => {
+                    skipped += 1;
+                    if target.is_dir() && seen_folders.insert(fk) {
+                        saved.push(target);
+                        created_folders += 1;
+                    }
+                }
+                Err(e) => {
+                    failed += 1;
+                    if errors.len() < 10 {
+                        errors.push(format!("{}/{}: {}", item.provider, item.session_id, e.message));
                     }
                 }
             }
-            if created_folders > 0 {
-                let _ = save_paths(&cfg_clone, &saved);
-            }
-            let sessions_map = agents.external_sessions_for_roots(&touched_roots);
-            Ok((ImportSelectedResult { imported, skipped, created_folders, failed, errors }, sessions_map))
-        })
-        .await?;
-
-    let _ = ide_agent::workbench_db::save_sessions_for_roots(&config_dir, &synced_roots).await;
-    Ok(res)
+        }
+        // 仅当本次确实新增了工作台项目目录时再写回 tangworks-workbench.json
+        if created_folders > 0 {
+            let _ = save_paths(&config_dir, &saved);
+        }
+        Ok(ImportSelectedResult { imported, skipped, created_folders, failed, errors })
+    })
+    .await
 }
 
 /// 查询工作台任意目录的 Git 仓库状态与全部分支（本地 + 远程），供跨项目新任务栏与顶部切换器使用
@@ -608,6 +615,19 @@ pub async fn workbench_git_branches(host: &Host, path: PathBuf) -> IdeResult<Wor
         let current = repo.branch_info().ok().and_then(|info| info.head);
         let branches = repo.branches().unwrap_or_default();
         Ok(WorkbenchGitBranches { is_git: true, current, branches })
+    })
+    .await
+}
+
+/// 查询工作台任意纳管目录的 Git 未提交变更列表（用于工作台右侧会话详情与项目树文件着色，不限于主窗口项目）
+#[command(trust = always)]
+pub async fn workbench_git_status(host: &Host, path: PathBuf) -> IdeResult<Vec<ide_vcs::FileStatus>> {
+    host.blocking(move || {
+        // 优先向上发现目录所属 Git 仓库；非 Git 目录返回空列表
+        let Some(repo) = ide_vcs::Repo::discover(&path)? else {
+            return Ok(Vec::new());
+        };
+        repo.status()
     })
     .await
 }
@@ -677,6 +697,107 @@ ide_command::domain!(
     workbench_import_session,
     workbench_import_selected_sessions,
     workbench_git_branches,
+    workbench_git_status,
     workbench_git_checkout,
     workbench_git_create_worktree,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HostConfig;
+    use std::collections::BTreeMap;
+
+    fn test_host(base: &Path) -> Host {
+        Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(base) })
+    }
+
+    fn escape_claude_cwd(cwd: &Path) -> String {
+        cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+    }
+
+    fn plant_claude_session(claude_cfg: &Path, cwd: &Path, session_id: &str, title: &str) {
+        let dir = claude_cfg.join("projects").join(escape_claude_cwd(cwd));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = serde_json::json!({
+            "type": "user",
+            "cwd": cwd.to_string_lossy(),
+            "message": { "role": "user", "content": title }
+        });
+        std::fs::write(dir.join(format!("{session_id}.jsonl")), format!("{line}\n")).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn import_selected_sessions_imports_only_checked_items_without_dumping_other_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = canon(dir.path());
+        let main_proj = base.join("main-proj");
+        let extra_proj = base.join("extra-proj");
+        let claude_cfg = base.join("claude-cfg");
+        std::fs::create_dir_all(&main_proj).unwrap();
+        std::fs::create_dir_all(&extra_proj).unwrap();
+        std::fs::create_dir_all(&claude_cfg).unwrap();
+
+        let main_proj = canon(&main_proj);
+        let extra_proj = canon(&extra_proj);
+        // 在 extra_proj 下模拟 3 个可导入外部会话，稍后仅勾选 1 个
+        plant_claude_session(&claude_cfg, &extra_proj, "sess-selected-1", "Selected Session One");
+        plant_claude_session(&claude_cfg, &extra_proj, "sess-unselected-2", "Unselected Session Two");
+        plant_claude_session(&claude_cfg, &extra_proj, "sess-unselected-3", "Unselected Session Three");
+
+        let host = test_host(&base);
+        let _ = host.trust.decide(&main_proj, true, false);
+        let project = host.open_project("main", &main_proj).unwrap();
+        project
+            .agents
+            .set_builtin_env(
+                "claude",
+                BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), claude_cfg.to_string_lossy().into_owned())]),
+            )
+            .unwrap();
+        project.agents.reload_providers();
+
+        // 预设旧版遗留在 tangworks-sessions.db 中的未导入会话，验证新版快照也不会把它灌入侧边栏
+        let stale_sessions = HashMap::from([(
+            extra_proj.clone(),
+            vec![ExternalSession {
+                provider: "claude".into(),
+                session_id: "sess-unselected-2".into(),
+                title: "Stale Cached Unselected".into(),
+                cwd: Some(extra_proj.to_string_lossy().into_owned()),
+                updated_ms: 1.0,
+                in_use: false,
+            }],
+        )]);
+        ide_agent::workbench_db::save_sessions_for_roots(&base.join("config"), &stale_sessions).await.unwrap();
+
+        let result = workbench_import_selected_sessions(
+            &host,
+            "main",
+            vec![ImportSessionSelection {
+                provider: "claude".into(),
+                session_id: "sess-selected-1".into(),
+                folder_path: extra_proj.clone(),
+            }],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.imported, 1, "errors={:?}", result.errors);
+        assert_eq!(result.created_folders, 1);
+        assert_eq!(result.failed, 0, "errors={:?}", result.errors);
+
+        let snap = workbench_snapshot(&host, "main").await.unwrap();
+        assert_eq!(snap.tasks.len(), 1);
+        assert_eq!(snap.tasks[0].title, "Selected Session One");
+        assert_eq!(snap.total_external_sessions, 0);
+        let extra_entry = snap
+            .projects
+            .iter()
+            .find(|p| path_key(&p.path.0) == path_key(&extra_proj))
+            .expect("selected folder added to workbench");
+        assert!(extra_entry.worktrees.iter().all(|w| w.external_sessions.is_empty()));
+
+        host.close_project("main");
+    }
+}

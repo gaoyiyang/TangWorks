@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// Reserved server name for OpenIDEA's built-in IDE MCP server in per-session overrides.
-pub const BUILTIN_MCP_NAME: &str = "openidea";
+/// Reserved server name for TangWorks's built-in IDE MCP server in per-session overrides.
+pub const BUILTIN_MCP_NAME: &str = "tangtools";
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 const PROBE_PROTOCOL_VERSION: &str = "2024-11-05";

@@ -1,4 +1,4 @@
-# OpenIDEA — contributor guide
+# TangWorks — contributor guide
 
 Rust + Tauri 2 desktop IDE with full-featured, multi-language code intelligence.
 Visual style: rounded content islands on a grey frame, low-contrast greys, one cool accent;

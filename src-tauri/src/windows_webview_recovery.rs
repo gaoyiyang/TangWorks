@@ -129,7 +129,7 @@ fn ask_restart() -> bool {
          Choose OK to restart TangWorks and recover the interface. This restarts all TangWorks windows; \
          unsaved edits may be lost.",
     );
-    let title = wide("TangWorks");
+    let title = wide(crate::windows::APP_TITLE);
     // SAFETY: both strings are NUL-terminated and outlive the call; no owner window.
     let answer = unsafe {
         MessageBoxW(

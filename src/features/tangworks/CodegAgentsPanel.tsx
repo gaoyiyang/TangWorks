@@ -2,9 +2,9 @@
  * Codeg 风格智能体管理面板（替代原 OpenIDEA 的 ACP 注册表设置页）。
  *
  * 直接以 Codeg 卡片流的方式管理本机已探测与自定义的编码智能体：
- *  - 支持 Chat (ACP) 与 CLI (PTY 终端) 双模式一键启动
+ *  - 一键发起 Chat (ACP) 会话
  *  - 自动注入 TangWorks 内置 IDE MCP（LSP / 诊断 / 调试 / 构建 / Git）
- *  - 行内配置命令路径、环境变量（如 API Base URL / Token）以及新增自定义 ACP/CLI Agent
+ *  - 行内配置命令路径、环境变量（如 API Base URL / Token）以及新增自定义 ACP Agent
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
@@ -12,7 +12,7 @@ import { Channel } from "@tauri-apps/api/core";
 import type { AgentProvider_Serialize, InstallEvent, RegistryAgent, RequestId } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
-import { Button, Icon, ProgressBar, Spinner, T } from "@/ui";
+import { Button, Icon, ProgressBar, Spinner, T, copyText } from "@/ui";
 import { isIconName } from "@/ui/icons";
 import { codegAgentRank, getCodegInstallGuide } from "@/features/agents/codegCatalog";
 import { readCachedProviders, writeCachedProviders } from "@/features/agents/providersCache";
@@ -78,15 +78,7 @@ function parseEnvText(raw: string): Record<string, string> {
   return out;
 }
 
-export function CodegAgentsPanel({
-  onLaunchChat,
-  onLaunchCli,
-  onProvidersUpdated,
-}: {
-  onLaunchChat: (providerId: string) => void;
-  onLaunchCli: (name: string, command: string) => void;
-  onProvidersUpdated?: (providers: AgentProvider_Serialize[]) => void;
-}) {
+export function CodegAgentsPanel({ onLaunchChat }: { onLaunchChat: (providerId: string) => void }) {
   const tx = useTx();
   const [providers, setProviders] = useState<AgentProvider_Serialize[]>(() => getCachedAgentProviders() ?? []);
   const [loading, setLoading] = useState(() => getCachedAgentProviders() === null);
@@ -95,13 +87,14 @@ export function CodegAgentsPanel({
   const [editEnvText, setEditEnvText] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
   const [registryById, setRegistryById] = useState<Map<string, RegistryAgent>>(() => new Map());
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [installMessage, setInstallMessage] = useState<string>("");
   const [installLogs, setInstallLogs] = useState<string[]>([]);
   const installReqRef = useRef<RequestId | null>(null);
 
-  // 新增自定义 ACP / CLI 智能体表单
+  // 新增自定义 ACP 智能体表单
   const [addingCustom, setAddingCustom] = useState(false);
   const [customName, setCustomName] = useState("");
   const [customCommand, setCustomCommand] = useState("");
@@ -114,13 +107,12 @@ export function CodegAgentsPanel({
     try {
       const list = await loadCachedAgentProviders(true);
       setProviders(list);
-      onProvidersUpdated?.(list);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
-  }, [onProvidersUpdated]);
+  }, []);
 
   // 挂载时复用共享缓存（若工作台启动时已发起探测，直接复用同一 Promise，避免双倍耗时）
   useEffect(() => {
@@ -130,7 +122,6 @@ export function CodegAgentsPanel({
       .then((list) => {
         if (!cancelled) {
           setProviders(list);
-          onProvidersUpdated?.(list);
         }
       })
       .catch((e: unknown) => {
@@ -142,7 +133,7 @@ export function CodegAgentsPanel({
     return () => {
       cancelled = true;
     };
-  }, [onProvidersUpdated]);
+  }, []);
 
   const sortedProviders = useMemo(() => {
     const rank = (p: AgentProvider_Serialize) => {
@@ -333,6 +324,12 @@ export function CodegAgentsPanel({
         </div>
       )}
 
+      {copiedCommand && (
+        <div className={styles.copiedNotice}>
+          <T>Copy Install Command</T>: <code>{copiedCommand}</code>
+        </div>
+      )}
+
       {installLogs.length > 0 && (
         <div className={styles.customAgentForm}>
           <div className={styles.sectionHeader}>
@@ -425,7 +422,6 @@ export function CodegAgentsPanel({
           {sortedProviders.map((p) => {
             const isEditing = editingId === p.id;
             const isCustom = p.source.kind === "custom";
-            const cliCmd = p.defaultProgram || p.program || p.id;
             const reg = registryById.get(p.id);
             const guide = !p.installed ? getCodegInstallGuide(p.id) : null;
             const canOneClickInstall = !p.installed && (!!p.cliInstallCommand || !!reg?.distribution);
@@ -447,7 +443,6 @@ export function CodegAgentsPanel({
 
                 <div className={styles.agentCardBadges}>
                   <span className={styles.pill}>Chat (ACP)</span>
-                  <span className={styles.pill}>CLI (PTY)</span>
                   <span className={styles.pill}>IDE MCP</span>
                   {isCustom && <span className={styles.pill}>Custom</span>}
                 </div>
@@ -489,14 +484,9 @@ export function CodegAgentsPanel({
                 ) : (
                   <div className={styles.agentCardActions}>
                     {p.installed ? (
-                      <>
-                        <Button size="small" variant="primary" onClick={() => onLaunchChat(p.id)}>
-                          <T>Start Chat</T>
-                        </Button>
-                        <Button size="small" onClick={() => onLaunchCli(`${p.name} CLI`, cliCmd)}>
-                          <T>Open CLI</T>
-                        </Button>
-                      </>
+                      <Button size="small" variant="primary" onClick={() => onLaunchChat(p.id)}>
+                        <T>Start Chat</T>
+                      </Button>
                     ) : isInstallingThis ? (
                       <Button size="small" onClick={cancelInstall}>
                         <T>Cancel</T>
@@ -514,15 +504,14 @@ export function CodegAgentsPanel({
                       <Button
                         size="small"
                         variant="primary"
-                        onClick={() => onLaunchCli(`${p.name} Install`, guide.command)}
+                        onClick={() => {
+                          void copyText(guide.command);
+                          setCopiedCommand(guide.command);
+                        }}
                       >
-                        <T>Install</T>
+                        <T>Copy Install Command</T>
                       </Button>
-                    ) : (
-                      <Button size="small" onClick={() => onLaunchCli(`${p.name} Install`, "")}>
-                        <T>Open CLI</T>
-                      </Button>
-                    )}
+                    ) : null}
                     <Button size="small" onClick={() => beginEdit(p)}>
                       <T>Configure</T>
                     </Button>

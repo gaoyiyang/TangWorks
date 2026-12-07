@@ -1,4 +1,4 @@
-import { expect, test } from "./fixtures";
+import { expect, openFromTree, test } from "./fixtures";
 
 test("Customize Main Toolbar keeps layout actions above the groups and stacks them in a narrow window", async ({
   workbench: page,
@@ -91,7 +91,9 @@ test("the Center group is centred in the main toolbar", async ({ workbench: page
   });
   const group = bar.locator("[data-toolbar-center]");
   await expect(group).toContainText("acme-api");
-  for (const width of [1400, 900]) {
+  // 932: the narrow case where the group still fits between the fixed groups, which keep IDEA's
+  // 10px item gaps (MainToolbar.Icon.insets 6,5,4,5) and so need 6px more per gap than the old 4px.
+  for (const width of [1400, 932]) {
     await page.setViewportSize({ width, height: 700 });
     await expect(async () => {
       const [barBox, groupBox] = await Promise.all([bar.boundingBox(), group.boundingBox()]);
@@ -99,6 +101,18 @@ test("the Center group is centred in the main toolbar", async ({ workbench: page
       expect(Math.abs(middle - (barBox!.x + barBox!.width / 2))).toBeLessThanOrEqual(1);
     }).toPass({ timeout: 3000 });
   }
+  // The old 900px width: no room to centre, so the group is pushed left of the right group, never over it.
+  await page.setViewportSize({ width: 900, height: 700 });
+  const rightGroup = bar.locator("[data-toolbar-center] ~ :not([data-toolbar-spacer])").first();
+  await expect(async () => {
+    const [barBox, groupBox, rightBox] = await Promise.all([
+      bar.boundingBox(),
+      group.boundingBox(),
+      rightGroup.boundingBox(),
+    ]);
+    expect(groupBox!.x + groupBox!.width / 2).toBeLessThan(barBox!.x + barBox!.width / 2);
+    expect(groupBox!.x + groupBox!.width).toBeLessThanOrEqual(rightBox!.x);
+  }).toPass({ timeout: 3000 });
   await page.screenshot({ path: "test-results/toolbar-center.png", animations: "disabled" });
 });
 
@@ -135,4 +149,59 @@ test("the project colour gradient follows the Project widget", async ({ workbenc
   await layout({ left: [], center: [], right: ["action:navigate.searchEverywhere"], hidden: ["project"] });
   await expect(icon).toHaveCount(0);
   await expect.poll(anchor).toBe("");
+});
+
+test("main toolbar editor actions keep editor focus and run Collapse All / Expand All", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "App.tsx");
+  const content = editor.locator(".cm-content");
+  await content.click();
+  await page.keyboard.press("Meta+a");
+  await page.keyboard.insertText(
+    [
+      "export function formatOrder(total: number) {",
+      '  const currency = "USD";',
+      "  return currency + total.toFixed(2);",
+      "}",
+    ].join("\n"),
+  );
+  await expect(content).toBeFocused();
+
+  await page.evaluate(async () => {
+    const path = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ path);
+    const settings = useProject.getState().settings;
+    useProject.setState({
+      settings: {
+        ...settings,
+        appearance: {
+          ...settings?.appearance,
+          mainToolbar: {
+            left: ["project"],
+            center: ["action:code.foldAll", "action:code.unfoldAll", "action:editor.nextTab"],
+            right: ["action:navigate.searchEverywhere"],
+            hidden: [],
+          },
+        },
+      },
+    });
+  });
+
+  const bar = page.locator("header").first();
+  await bar.getByRole("button", { name: "Collapse All", exact: true }).click({ delay: 80 });
+  await expect(editor.locator(".cm-foldPlaceholder")).toHaveCount(1);
+  await expect(content).toBeFocused();
+
+  await bar.getByRole("button", { name: "Expand All", exact: true }).click({ delay: 80 });
+  await expect(editor.locator(".cm-foldPlaceholder")).toHaveCount(0);
+  await expect(content).toBeFocused();
+
+  // With focus in a tool window, a toolbar click still leaves it so `!toolWindowFocus` actions run.
+  await openFromTree(page, "README.md");
+  const activeTab = page.locator("[role=tab][aria-selected=true]");
+  await expect(activeTab).toContainText("README.md");
+  const projectTree = page.getByRole("tree", { name: "Project" });
+  await projectTree.click();
+  await expect(projectTree).toBeFocused();
+  await bar.getByRole("button", { name: "Select Next Tab", exact: true }).click({ delay: 80 });
+  await expect(activeTab).toContainText("App.tsx");
 });

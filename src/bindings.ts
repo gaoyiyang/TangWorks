@@ -931,6 +931,8 @@ export const commands = {
 	fsRename: (from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_rename", { from, to })),
 	/**  The existing file or directory a path written in `from` names (`href`, `url()`, a string literal). */
 	fsResolveReference: (from: IpcPath, value: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_resolve_reference", { from, value })),
+	/**  Whether both paths reach the same file, however they are spelled; fails when either is missing. */
+	fsSameFile: (a: string, b: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("fs_same_file", { a, b })),
 	/**
 	 *  The scratch files' folder of this host (`<data dir>/scratches`), created. A remote window
 	 *  keeps its scratches on the server, where its file commands run.
@@ -1033,9 +1035,10 @@ export const commands = {
 	httpRequests: (text: string) => __TAURI_INVOKE<HttpRequestBlock[]>("http_requests", { text }),
 	/**
 	 *  Where `{{name}}` is defined in the environment files that apply to request file `path`
-	 *  (Navigate › Declaration on a variable), private file first.
+	 *  (Navigate › Declaration on a variable), private file first. With `env`, only the key a request
+	 *  run in that environment reads.
 	 */
-	httpVariableDefinitions: (path: IpcPath, name: string) => typedError<Location[], IdeError>(__TAURI_INVOKE("http_variable_definitions", { path, name })),
+	httpVariableDefinitions: (path: IpcPath, name: string, env: string | null) => typedError<Location[], IdeError>(__TAURI_INVOKE("http_variable_definitions", { path, name, env })),
 	indexFileExtensions: () => typedError<ExtensionCount[], IdeError>(__TAURI_INVOKE("index_file_extensions")),
 	indexStatus: () => typedError<IndexStatus, IdeError>(__TAURI_INVOKE("index_status")),
 	/**
@@ -1388,10 +1391,15 @@ export const commands = {
 	mcpRespond: (id: number, allow: boolean, error: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("mcp_respond", { id, allow, error })),
 	/**  Like `mcp_respond`, with a value for requests that ask for one (the started debug session id). */
 	mcpRespondWith: (id: number, allow: boolean, error: string | null, value: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("mcp_respond_with", { id, allow, error, value })),
+	/**
+	 *  Lists every built-in and plugin-contributed IDE MCP tool for `window` regardless of
+	 *  `mcpServer.disabledTools`, so management UIs can toggle individual tools on and off.
+	 */
+	mcpServerAllTools: () => typedError<McpProbeResult, IdeError>(__TAURI_INVOKE("mcp_server_all_tools")),
 	mcpServerStatus: () => typedError<McpServerStatus, IdeError>(__TAURI_INVOKE("mcp_server_status")),
 	/**
-	 *  Lists the tools advertised by OpenIDEA's built-in MCP server (core IDE tools plus
-	 *  enabled plugin-contributed `mcpTools`) for the window's project.
+	 *  Lists the tools advertised by TangWorks's built-in MCP server (core IDE tools plus
+	 *  enabled plugin-contributed `mcpTools`) for the window's project, excluding disabled tools.
 	 */
 	mcpServerTools: () => typedError<McpProbeResult, IdeError>(__TAURI_INVOKE("mcp_server_tools")),
 	mcpSetFocusedEditor: (editor: {
@@ -2269,8 +2277,8 @@ export const commands = {
 	 *  Cancel with `cancel_request(request)`.
 	 */
 	searchStart: (request: RequestId, query: SearchQuery, onEvent: Channel<SearchEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("search_start", { request, query, onEvent })),
-	/**  Validates a query (e.g. regex syntax) while the user types. */
-	searchValidate: (query: SearchQuery) => typedError<null, IdeError>(__TAURI_INVOKE("search_validate", { query })),
+	/**  Validates a query (e.g. regex syntax), and what Replace would insert, while the user types. */
+	searchValidate: (query: SearchQuery, replacement: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("search_validate", { query, replacement })),
 	/**
 	 *  Replaces the project groups; returns them as saved (names trimmed and unique, each
 	 *  project in one group, only recent projects).
@@ -2721,7 +2729,7 @@ export const commands = {
 	branch: string | null,
 	commit: string,
 } | null, IdeError>(__TAURI_INVOKE("vcs_rebase_with_editor", { repo, operation, request, onOutput, onEdit, expectedRebase })),
-	vcsRemote: (repo: string | null, request: RequestId, op: RemoteOp, onOutput: Channel<string>, shelfBatch: string | null) => typedError<PushReport | FetchReport | null, IdeError>(__TAURI_INVOKE("vcs_remote", { repo, request, op, onOutput, shelfBatch })),
+	vcsRemote: (repo: string | null, request: RequestId, op: RemoteOp, onOutput: Channel<string>, shelfBatch: string | null) => typedError<PushReport | FetchReport | UpdateReport | null, IdeError>(__TAURI_INVOKE("vcs_remote", { repo, request, op, onOutput, shelfBatch })),
 	vcsRemotes: (repo: string | null) => typedError<Remote[], IdeError>(__TAURI_INVOKE("vcs_remotes", { repo })),
 	vcsRemoveWorktree: (repo: string | null, path: string, force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_remove_worktree", { repo, path, force })),
 	vcsRenameBranch: (repo: string | null, from: string, to: string, unsetUpstream: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_rename_branch", { repo, from, to, unsetUpstream })),
@@ -2856,6 +2864,8 @@ export const commands = {
 	 */
 	windowBeginPrompt: () => __TAURI_INVOKE<boolean>("window_begin_prompt"),
 	windowCloseContext: () => __TAURI_INVOKE<CloseContext>("window_close_context"),
+	/**  关闭全局唯一桌面宠物窗口 */
+	windowCloseTangworksPet: () => typedError<null, IdeError>(__TAURI_INVOKE("window_close_tangworks_pet")),
 	/**  Release the opening window's reservation after navigation or cancellation. */
 	windowCompleteLaunch: () => typedError<null, IdeError>(__TAURI_INVOKE("window_complete_launch")),
 	/**  Focuses the next / previous window (⌘` / ⇧⌘`). */
@@ -2964,6 +2974,8 @@ export const commands = {
 	windowOpenSettings: (page: string | null, newProjects: boolean, background: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_settings", { page, newProjects, background })),
 	/**  打开指定项目的编辑器窗口：若该项目已在非工作台的编辑器窗口打开则直接聚焦复用，否则弹出新编辑器窗口 */
 	windowOpenTangworksEditor: (path: string | null, files: string[]) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_tangworks_editor", { path, files })),
+	/**  打开或复用全局唯一的透明置顶桌面宠物窗口（仅保留一个实例，可在整个桌面自由拖拽） */
+	windowOpenTangworksPet: (width: number | null, height: number | null, x: number | null, y: number | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_tangworks_pet", { width, height, x, y })),
 	/**  打开或聚焦全局唯一的锐唐阁工作台窗口 */
 	windowOpenTangworksWorkbench: (project: string | null) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_tangworks_workbench", { project })),
 	/**
@@ -3033,7 +3045,12 @@ export const commands = {
 	workbenchGitCheckout: (path: string, branch: string, create: boolean, base: string | null) => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_git_checkout", { path, branch, create, base })),
 	/**  在工作台任意 Git 仓库上基于指定 `base` 分支新建工作树（可选创建新分支），并返回刷新后的工作台快照 */
 	workbenchGitCreateWorktree: (repoPath: string, targetDir: string, base: string, newBranch: string | null) => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_git_create_worktree", { repoPath, targetDir, base, newBranch })),
-	/**  批量导入所选会话（对齐 Codeg `import_selected_sessions`：若目标目录尚未加入工作台则自动添加，同时同步写入本地 SQLite） */
+	/**  查询工作台任意纳管目录的 Git 未提交变更列表（用于工作台右侧会话详情与项目树文件着色，不限于主窗口项目） */
+	workbenchGitStatus: (path: string) => typedError<FileStatus[], IdeError>(__TAURI_INVOKE("workbench_git_status", { path })),
+	/**
+	 *  批量导入所选会话（对齐 Codeg `import_selected_sessions`：严格仅导入用户勾选的条目，
+	 *  若目标目录尚未加入工作台则按需添加，不再顺带扫盘把同目录未选中的外部会话写入侧边栏索引库）
+	 */
 	workbenchImportSelectedSessions: (selections: ImportSessionSelection[]) => typedError<ImportSelectedResult, IdeError>(__TAURI_INVOKE("workbench_import_selected_sessions", { selections })),
 	/**  从任意工作台项目或 Git Worktree 导入一条磁盘上的外部 CLI 会话，并在当前工作台窗口直接打开继续对话 */
 	workbenchImportSession: (provider: string, sessionId: string, projectRoot: string) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("workbench_import_session", { provider, sessionId, projectRoot })),
@@ -13090,6 +13107,12 @@ export type McpServerSettings_Deserialize = {
 	backgroundIdleMinutes?: number,
 	/**  Background projects loaded at once, 1 to 32; the least recently used one makes room. */
 	backgroundProjectLimit?: number,
+	/**
+	 *  Built-in or plugin MCP tool names hidden from `tools/list` and blocked from `tools/call`.
+	 *  Defaults to disabling file-read/edit/search/debug/vcs/http/devcontainer/automation tools
+	 *  so agents only receive build, problem-check, run, and workspace-root tools by default.
+	 */
+	disabledTools?: string[],
 };
 
 /**  Agents › MCP Server: agents use the IDE's built-in tools. */
@@ -13139,6 +13162,12 @@ export type McpServerSettings_Serialize = {
 	backgroundIdleMinutes: number,
 	/**  Background projects loaded at once, 1 to 32; the least recently used one makes room. */
 	backgroundProjectLimit: number,
+	/**
+	 *  Built-in or plugin MCP tool names hidden from `tools/list` and blocked from `tools/call`.
+	 *  Defaults to disabling file-read/edit/search/debug/vcs/http/devcontainer/automation tools
+	 *  so agents only receive build, problem-check, run, and workspace-root tools by default.
+	 */
+	disabledTools: string[],
 };
 
 /**  What Settings › Agents › IDE MCP Server shows. */
@@ -15552,7 +15581,7 @@ set_upstream?: boolean; no_verify?: boolean } |
 /**  Explicit rebase or merge. Null uses Git's configured pull behavior. */
 rebase: boolean | null; options: MergeOptions };
 
-export type RemoteOpReport = PushReport | FetchReport;
+export type RemoteOpReport = PushReport | FetchReport | UpdateReport;
 
 export type RemoteProgress = {
 	stage: RemoteStage,
@@ -17455,6 +17484,8 @@ export type SymbolMatch = {
 	path: IpcPath,
 	relPath: string,
 	range: Range,
+	/**  Whether the declaration carries its implementation (not a C/C++ prototype). */
+	definition: boolean,
 	score: number,
 	/**  Matched char indices within `name`. */
 	indices: number[],
@@ -18219,6 +18250,12 @@ export type UpdateProgress =
 { type: "downloading"; downloaded: number | null; total: number | null } | 
 /**  Download done; the new version is being written over this one. */
 { type: "installing" };
+
+/**  What an update of a non-Git working copy (`svn update`) changed. */
+export type UpdateReport = {
+	/**  Files and folders added, deleted, changed or merged. */
+	updatedFiles: number,
+};
 
 export type UpdateSource = "github" | "cnb";
 

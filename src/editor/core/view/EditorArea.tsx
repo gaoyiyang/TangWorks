@@ -8,6 +8,7 @@ import { useFilePresentations } from "@/ui/filePresentation";
  */
 import {
   Fragment,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -57,10 +58,12 @@ import {
   SplitHandle,
   SplitPanel,
   Tabs,
+  copyText,
   showContextMenu,
   registerDropTarget,
   useSelectionVisibility,
   FILES_DRAG,
+  type MenuItem,
   type TabItem,
   type TabsDnd,
 } from "@/ui";
@@ -210,18 +213,16 @@ function useTitleHints(): Map<string, string> {
   }, [paths, labels]);
 }
 
+const EMPTY_TABS: Tab[] = [];
 const virtualData = (input: EditorInput) => input.data as VirtualInputData | undefined;
 
-function PaneView({ paneId }: { paneId: string }) {
-  const ctrl = editorController();
-  const pane = useTabs((s) => s.panes[paneId]);
-  const isActivePane = useTabs((s) => s.activePane === paneId);
-  const multiPane = useTabs((s) => s.layout.kind === "split");
+/** 共享编辑器标签数据组装（图标、VCS 着色、重名目录前缀、修改圆点、斜体预览态等），供 PaneView 与工作台标签条复用 */
+function usePaneTabItems(tabs: Tab[], opts?: { previewKey?: string | null; idByInputKey?: boolean }): TabItem[] {
+  const previewKey = opts?.previewKey ?? null;
+  const idByInputKey = !!opts?.idByInputKey;
   const kinds = useContributions((s) => s.editorKinds);
-  const wrappers = useTextEditorWrappers((s) => s.wrappers);
   const titleRevision = useEditorTabTitles((s) => s.revision);
   const tintRevision = useEditorTabTints((s) => s.revision);
-  const tabs = useMemo(() => pane?.tabs ?? [], [pane]);
   const paths = tabs.map((t) => t.input.path ?? "");
   const textDirty = useDocMeta(useShallow((s) => paths.map((p) => !!s[p]?.dirty)));
   useEditorDocumentRevision();
@@ -234,16 +235,14 @@ function PaneView({ paneId }: { paneId: string }) {
   const fileColors = useFileColors("editorTabs");
 
   const hints = useTitleHints();
-  const [dropZone, setDropZone] = useState<DropZone | null>(null);
   const tabPrefs = useEditorPrefs().tabs;
-  const distractionFree = useDistractionFree((s) => s.active);
   const { showExtension, markModified, showCloseButton, showFileIcon, showDirectoryForNonUnique, showFullPathOnHover } =
     tabPrefs;
 
   const files = useFilePresentations(
     tabs.flatMap((t) => (t.input.kind === "file" && t.input.path ? [t.input.path] : [])),
   );
-  const items: TabItem[] = useMemo(() => {
+  return useMemo(() => {
     // A kind's title may change without the tab state (a renamed agent task).
     void titleRevision;
     // A kind's tab tint comes from its own store (a data source's colour), which the tab
@@ -271,7 +270,7 @@ function PaneView({ paneId }: { paneId: string }) {
       const title = markModified && dirty[i] ? `*${name}` : name;
       const prefix = t.input.kind === "file" && dupe ? (dupe.endsWith("/") ? dupe : `${dupe}/`) : null;
       return {
-        id: t.id,
+        id: idByInputKey ? t.input.key : t.id,
         label: prefix ? (
           <span className={styles.tabPath}>
             <span className={styles.tabDirectory}>
@@ -292,7 +291,7 @@ function PaneView({ paneId }: { paneId: string }) {
             ? (tabIcons[i] ?? file?.icon)
             : tabIcon(t.input, kinds)
           : undefined,
-        italic: t.preview,
+        italic: t.preview || (!!previewKey && t.input.key === previewKey),
         pinned: t.pinned,
         error: t.input.kind === "file" && errors[i],
         modified: dirty[i],
@@ -328,7 +327,23 @@ function PaneView({ paneId }: { paneId: string }) {
     showFileIcon,
     showDirectoryForNonUnique,
     showFullPathOnHover,
+    previewKey,
+    idByInputKey,
   ]);
+}
+
+function PaneView({ paneId }: { paneId: string }) {
+  const ctrl = editorController();
+  const pane = useTabs((s) => s.panes[paneId]);
+  const isActivePane = useTabs((s) => s.activePane === paneId);
+  const multiPane = useTabs((s) => s.layout.kind === "split");
+  const kinds = useContributions((s) => s.editorKinds);
+  const wrappers = useTextEditorWrappers((s) => s.wrappers);
+  const tabs = useMemo(() => pane?.tabs ?? EMPTY_TABS, [pane]);
+  const items = usePaneTabItems(tabs);
+  const [dropZone, setDropZone] = useState<DropZone | null>(null);
+  const tabPrefs = useEditorPrefs().tabs;
+  const distractionFree = useDistractionFree((s) => s.active);
 
   const pinnedCount = tabs.filter((t) => t.pinned).length;
   // Settings › Editor Tabs › Tab placement Left / Right: a vertical, scrolling column.
@@ -729,4 +744,293 @@ function wrapperForInput(wrappers: ReadonlyMap<string, TextEditorWrapperContribu
   if (input.path && (input.kind === "file" || input.kind === "virtual")) {
     return textEditorWrapperFor(wrappers, input.path, input.kind === "virtual");
   }
+}
+
+/**
+ * 供工作台模式中央画布直接内嵌渲染任意已打开的文件/预览/对比标签页，
+ * 复用完整的 PaneContent（CodeMirror、查找条、Markdown/SVG 预览、ImageViewer、HexViewer 等）。
+ */
+export function WorkbenchEditorTabView({ inputKey }: { inputKey: string }) {
+  const ctrl = editorController();
+  // 使用 useShallow 保持 { paneId, tab } 快照引用稳定，避免 Zustand v5 / React 19 触发无限重渲染导致被 ErrorBoundary 吞成空白
+  const match = useTabs(
+    useShallow((s) => {
+      for (const [paneId, pane] of Object.entries(s.panes)) {
+        const tab = pane.tabs.find((t) => t.input.key === inputKey);
+        if (tab) return { paneId, tab };
+      }
+      return null;
+    }),
+  );
+
+  if (!match) {
+    return <EmptyState icon="file" title={tx("Loading preview…")} />;
+  }
+
+  const { paneId, tab } = match;
+  const onFocus = () => {
+    setContext("editorFocus", true);
+    ctrl.focusPane(paneId);
+    ctrl.publishContext();
+  };
+  const onBlur = (e: FocusEvent) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("editorFocus", false);
+  };
+
+  return (
+    <div
+      className={styles.pane}
+      data-pane-id={paneId}
+      data-focus-scope=""
+      tabIndex={-1}
+      onFocus={onFocus}
+      onBlur={onBlur}
+    >
+      <div className={styles.body}>
+        <div className={styles.content}>
+          <EditorTabIdProvider value={tab.id}>
+            <EditorShownProvider value={true}>
+              <PaneContent paneId={paneId} tab={tab} tabsVisible />
+            </EditorShownProvider>
+          </EditorTabIdProvider>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 渲染当前文件标签所属包装器提供的布局切换按钮（例如 Markdown 的「仅编辑 / 分栏预览 / 仅预览」） */
+export function WorkbenchTabLayoutActions({ inputKey }: { inputKey: string }) {
+  const wrappers = useTextEditorWrappers((s) => s.wrappers);
+  const match = useTabs((s) => {
+    for (const pane of Object.values(s.panes)) {
+      const tab = pane.tabs.find((t) => t.input.key === inputKey);
+      if (tab) return tab;
+    }
+    return null;
+  });
+  if (!match?.input.path) return null;
+  const LayoutActions = wrapperForInput(wrappers, match.input)?.tabActions;
+  if (!LayoutActions) return null;
+  return <LayoutActions path={match.input.path} tabId={match.id} />;
+}
+
+/**
+ * 工作台模式顶部的 Editor 风格标签条（直接复用 `<Tabs variant="editor" />` 与
+ * `usePaneTabItems`）：支持横向滚动、溢出下拉列表（Show Hidden Tabs）、拖拽重排、
+ * 中键关闭、Shift+单击关闭、双击固定斜体预览、图钉置顶以及工作台作用域右键菜单。
+ */
+export function WorkbenchTabStrip({
+  workbenchKinds,
+  workbenchFileKeys,
+  activeInput,
+  transientTab,
+  previewKey,
+  onSelectInput,
+  onPromotePreview,
+  onCloseKey,
+  onCloseKeys,
+  onDetachedKey,
+  onNewTask,
+  onOpenInEditorWindow,
+  buildTaskMenu,
+}: {
+  workbenchKinds: ReadonlySet<string>;
+  workbenchFileKeys: ReadonlySet<string>;
+  activeInput: EditorInput;
+  transientTab?: TabItem | null;
+  previewKey: string | null;
+  onSelectInput: (input: EditorInput) => void;
+  onPromotePreview: (key: string) => void;
+  onCloseKey: (key: string) => void;
+  onCloseKeys: (keys: string[]) => void;
+  onDetachedKey?: (key: string) => void;
+  onNewTask: () => void;
+  onOpenInEditorWindow?: (path: string) => void;
+  buildTaskMenu?: (taskId: string) => MenuItem[];
+}) {
+  const ctrl = editorController();
+  const tabPrefs = useEditorPrefs().tabs;
+  const paneId = useTabs((s) => s.activePane);
+  const rawTabs = useTabs((s) => s.panes[s.activePane]?.tabs ?? EMPTY_TABS);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLButtonElement>(null);
+
+  // 保持底层 pane.tabs 的原生标签顺序（绝不使用 openTabs() 的 MRU 倒序，避免点击切页时标签乱跳）
+  const visibleTabs = useMemo(
+    () =>
+      rawTabs.filter((t) =>
+        workbenchKinds.has(t.input.kind) ? t.input.kind !== "agent-home" : workbenchFileKeys.has(t.input.key),
+      ),
+    [rawTabs, workbenchKinds, workbenchFileKeys],
+  );
+
+  const builtItems = usePaneTabItems(visibleTabs, { previewKey, idByInputKey: true });
+  const items: TabItem[] = useMemo(() => {
+    if (transientTab && !visibleTabs.some((t) => t.input.key === transientTab.id)) {
+      return [...builtItems, transientTab];
+    }
+    return builtItems;
+  }, [builtItems, transientTab, visibleTabs]);
+
+  const detachTab = useCallback(
+    (targetPaneId: string, tabId: string) => {
+      const tab = useTabs.getState().panes[targetPaneId]?.tabs.find((t) => t.id === tabId);
+      void ctrl.detachTab(targetPaneId, tabId).then((detached) => {
+        if (detached && tab) onDetachedKey?.(tab.input.key);
+      });
+    },
+    [ctrl, onDetachedKey],
+  );
+
+  const dnd: TabsDnd = useMemo(
+    () => ({
+      type: EDITOR_TAB_MIME,
+      payload: (key) => {
+        const tab = visibleTabs.find((t) => t.input.key === key);
+        return tab ? JSON.stringify({ paneId, tabId: tab.id }) : "";
+      },
+      onDrop: (raw, visibleIndex) => {
+        const parsed = parseTabPayload(raw);
+        if (!parsed || parsed.paneId !== paneId) return;
+        const targetTab = visibleTabs[visibleIndex];
+        const lastVisible = visibleTabs[visibleTabs.length - 1];
+        const realIndex = targetTab
+          ? rawTabs.indexOf(targetTab)
+          : lastVisible
+            ? rawTabs.indexOf(lastVisible) + 1
+            : rawTabs.length;
+        if (realIndex >= 0) ctrl.moveTab(parsed.paneId, parsed.tabId, paneId, realIndex);
+      },
+      // 与 OpenIDEA 编辑器模式保持一致：将标签拖出窗口外时拆分为独立新窗口打开
+      onDropOutside: (raw) => {
+        const parsed = parseTabPayload(raw);
+        if (parsed) detachTab(parsed.paneId, parsed.tabId);
+      },
+    }),
+    [ctrl, detachTab, paneId, rawTabs, visibleTabs],
+  );
+
+  const buildTabMenu = (tab: Tab): MenuItem[] => {
+    const idx = visibleTabs.findIndex((t) => t.id === tab.id);
+    const key = tab.input.key;
+    const isPreview = tab.preview || previewKey === key;
+    const path = tab.input.kind === "virtual" ? undefined : tab.input.path;
+    const canDetach =
+      !!useContributions.getState().editorKinds.get(tab.input.kind)?.openInWindow ||
+      (!!tab.input.path && tab.input.kind === "file");
+    const otherKeys = visibleTabs.filter((t) => t.input.key !== key).map((t) => t.input.key);
+    const allKeys = visibleTabs.map((t) => t.input.key);
+    const leftKeys = idx > 0 ? visibleTabs.slice(0, idx).map((t) => t.input.key) : [];
+    const rightKeys =
+      idx >= 0 && idx < visibleTabs.length - 1 ? visibleTabs.slice(idx + 1).map((t) => t.input.key) : [];
+
+    const menu: MenuItem[] = [
+      { label: "Close", run: () => onCloseKey(key) },
+      { label: "Close Other Tabs", disabled: otherKeys.length === 0, run: () => onCloseKeys(otherKeys) },
+      { label: "Close All Tabs", disabled: allKeys.length === 0, run: () => onCloseKeys(allKeys) },
+      { label: "Close Tabs to the Left", disabled: leftKeys.length === 0, run: () => onCloseKeys(leftKeys) },
+      { label: "Close Tabs to the Right", disabled: rightKeys.length === 0, run: () => onCloseKeys(rightKeys) },
+      { kind: "separator" },
+      {
+        label: tab.pinned ? "Unpin Tab" : "Pin Tab",
+        icon: "pin",
+        run: () => ctrl.togglePin(paneId, tab.id),
+      },
+      ...(isPreview ? ([{ label: "Keep Tab Open", run: () => onPromotePreview(key) }] as MenuItem[]) : []),
+      ...(canDetach ? ([{ label: "Open in New Window", run: () => detachTab(paneId, tab.id) }] as MenuItem[]) : []),
+    ];
+    // 会话标签右键注入 Codeg 风格全量会话操作（重命名、详情、Task Diff、归档、删除等）
+    if (tab.input.kind === "agent-session" && buildTaskMenu) {
+      const taskId = (tab.input.data as { task?: string } | undefined)?.task;
+      if (taskId) {
+        const extra = buildTaskMenu(taskId);
+        if (extra.length > 0) {
+          menu.push({ kind: "separator" }, ...extra);
+        }
+      }
+    }
+    if (path) {
+      menu.push({ kind: "separator" });
+      menu.push({ label: "Copy Path", icon: "copy", run: () => void copyText(path) });
+      if (onOpenInEditorWindow) {
+        menu.push({
+          label: "Open in Editor Window",
+          icon: "external-link",
+          run: () => onOpenInEditorWindow(path),
+        });
+      }
+    }
+    return menu;
+  };
+
+  const activeVisibleTab = visibleTabs.find((t) => t.input.key === activeInput.key) ?? null;
+
+  return (
+    <Tabs
+      className={clsx(styles.tabs, styles.workbenchTabs)}
+      variant="editor"
+      aria-label="Agent Conversations"
+      items={items}
+      activeId={activeInput.key}
+      dnd={dnd}
+      layout={tabPrefs.multipleRows ? "wrap" : tabPrefs.oneRowOverflow === "squeeze" ? "squeeze" : "scroll"}
+      hiddenTabsOnly
+      closePosition={tabPrefs.closeButtonPosition === "left" ? "left" : "right"}
+      onSelect={(id) => {
+        const match = visibleTabs.find((t) => t.input.key === id);
+        if (match) onSelectInput(match.input);
+      }}
+      onClose={(id) => onCloseKey(id)}
+      onCloseOthers={(id) => onCloseKeys(visibleTabs.filter((t) => t.input.key !== id).map((t) => t.input.key))}
+      onTogglePin={(id) => {
+        const match = visibleTabs.find((t) => t.input.key === id);
+        if (match) ctrl.togglePin(paneId, match.id);
+      }}
+      closeOnShiftClick
+      onDoubleClick={(id) => {
+        const match = visibleTabs.find((t) => t.input.key === id);
+        if (match && (match.preview || previewKey === id)) onPromotePreview(id);
+      }}
+      onContextMenu={(id, e) => {
+        const match = visibleTabs.find((t) => t.input.key === id);
+        if (!match) return;
+        e.preventDefault();
+        showContextMenu({ x: e.clientX, y: e.clientY }, buildTabMenu(match));
+      }}
+      trailing={
+        <div className={styles.workbenchTabTrailing}>
+          <IconButton
+            icon="plus"
+            title="New Task"
+            size="small"
+            iconSize={13}
+            className={styles.workbenchTabPlus}
+            onClick={onNewTask}
+          />
+          {activeVisibleTab && (
+            <>
+              <IconButton
+                ref={moreRef}
+                icon="more"
+                title="Tab Actions"
+                size="small"
+                aria-haspopup="menu"
+                aria-expanded={moreOpen}
+                onClick={() => setMoreOpen((v) => !v)}
+              />
+              <Menu
+                open={moreOpen}
+                onClose={() => setMoreOpen(false)}
+                anchor={moreRef}
+                placement="bottom-end"
+                aria-label="Tab actions"
+                items={moreOpen ? buildTabMenu(activeVisibleTab) : []}
+              />
+            </>
+          )}
+        </div>
+      }
+    />
+  );
 }

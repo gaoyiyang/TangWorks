@@ -30,7 +30,7 @@ import { canDragOut, dragOut, isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { rootFor, validateProjectStructure, type RootFolder } from "@/platform/languageSettings";
 import { useDetectedRoots, useEffectiveRoots, useProjectRoots } from "@/platform/projectRoots";
-import { macStroke, strokeOf } from "@/platform/keymap";
+import { isMacHost, macStroke, strokeOf } from "@/platform/keymap";
 import {
   OWNS_FILE_DROP,
   getFileDecoration,
@@ -320,6 +320,7 @@ export function formatFileDetails(entry: Pick<FileEntry, "size" | "mtimeMs"> | n
 
 interface RowProps {
   node: ProjectNode;
+  roots: readonly RootFolder[];
   label: string;
   matches: number[] | null;
   editing: Editing | null;
@@ -340,6 +341,7 @@ const holdsOpenFile = (dir: string, files: readonly string[]) =>
 
 const Row = memo(function Row({
   node,
+  roots,
   label,
   matches,
   editing,
@@ -356,7 +358,6 @@ const Row = memo(function Row({
   // Memoised: redraw this row itself when the file icon theme changes.
   useFileIconRevision();
   const deco = useFileDecoration(node.path);
-  const roots = useEffectiveRoots();
   const root = useProjectTree((s) => s.root);
   const detected = useDetectedRoots();
   const build = useProjectPresentation();
@@ -411,11 +412,7 @@ const Row = memo(function Row({
       onPointerDown={(e) => onPointerDown(node, e)}
     >
       <span className={styles.iconStack}>
-        <Icon
-          name={icon}
-          size={16}
-          className={clsx(styles.icon, node.dir && styles.folderIcon, dimIcon && styles.faded)}
-        />
+        <Icon name={icon} size={16} className={clsx(styles.icon, dimIcon && styles.faded)} />
         {typeBadge && projectType && (
           <Icon
             name={typeBadge}
@@ -587,6 +584,7 @@ export function ProjectView() {
   const model = useProjectTree(selectModel);
   const fileColors = useFileColors("projectView");
   const expanded = useProjectTree((s) => s.expanded);
+  const slowListings = useProjectTree((s) => s.slowListings);
   const selected = useProjectTree((s) => s.selected);
   const lead = useProjectTree((s) => s.lead);
   const editing = useProjectTree((s) => s.editing);
@@ -701,6 +699,7 @@ export function ProjectView() {
     (n: ProjectNode) => (n.member ? Promise.resolve() : n.dir ? loadDir(n.path) : loadOutline(n.path)),
     [],
   );
+  const showLoadingRow = useCallback((node: ProjectNode) => !node.dir || slowListings.has(node.path), [slowListings]);
 
   const getChildren = useCallback(
     (n: ProjectNode) => {
@@ -1086,6 +1085,7 @@ export function ProjectView() {
       ) : (
         <Row
           node={node}
+          roots={roots}
           label={fileLabel(node)}
           matches={state.matches}
           editing={editing}
@@ -1105,6 +1105,7 @@ export function ProjectView() {
         />
       ),
     [
+      roots,
       fileLabel,
       editing,
       cutPaths,
@@ -1153,7 +1154,8 @@ export function ProjectView() {
       )}
       <Tree<ProjectNode>
         horizontalScroll={options.horizontalScroll}
-        overlayHorizontalScrollbar
+        // Windows and Linux keep the native horizontal scrollbar, visible while the tree overflows.
+        overlayHorizontalScrollbar={isMacHost()}
         speedSearchAbove
         aria-label="Project"
         focusContext="projectViewFocus"
@@ -1166,6 +1168,7 @@ export function ProjectView() {
         isExpandable={isExpandable}
         activateExpandable={(node) => !node.dir && model.children.has(node.key)}
         loadChildren={loadChildren}
+        showLoadingRow={showLoadingRow}
         renderNode={renderNode}
         rowTint={(n) =>
           n.excluded ? EXCLUDED_TINT : n.group || n.placeholder ? undefined : fileColors?.(n.path, n.dir)

@@ -1,9 +1,26 @@
 /* global document, localStorage, navigator, window */
 // Keep this independent of the module graph: a dependency can fail before main.tsx runs.
 (() => {
+  // 仅主启动窗口（main / tangworks-workbench）展示开屏动画；
+  // 独立编辑器窗口、桌宠、设置、Diff 等子窗口首帧直接隐藏 #splash，避免笨重的加载遮罩与闪烁。
+  const winLabel = window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label ?? "";
+  const isSecondaryWindow = Boolean(winLabel && winLabel !== "main" && winLabel !== "tangworks-workbench");
+  if (isSecondaryWindow) {
+    const s = document.createElement("style");
+    s.textContent =
+      winLabel === "tangworks-pet"
+        ? "#splash{display:none!important}html,body,#root{background:transparent!important;overflow:hidden!important}"
+        : "#splash{display:none!important}";
+    document.head.appendChild(s);
+  }
+
   const zh = navigator.language.toLowerCase().startsWith("zh");
-  const brandName = zh ? "锐唐阁" : "TangWorks";
-  if (zh) {
+  // 本地 dev server（localhost/127.0.0.1）运行在 Debug 模式，首帧即追加 -DEBUG 后缀
+  const isDebugBoot =
+    window.location.protocol === "http:" &&
+    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const brandName = `${zh ? "锐唐阁" : "TangWorks"}${isDebugBoot ? "-DEBUG" : ""}`;
+  if (zh || isDebugBoot) {
     document.title = brandName;
     const syncWordmark = () => {
       const el = document.getElementById("splash-wordmark");
@@ -26,9 +43,9 @@
         details: "启动错误详情",
         timeout: "启动未在 60 秒内完成。",
         outdatedMac:
-          "这台 Mac 的系统网页引擎过旧：OpenIDEA 的界面运行在 macOS 自带的 WebKit 引擎上，需要 macOS 12 Monterey 或更高版本（引擎为 Safari 15.4 或更新）。macOS 11 Big Sur 上请先通过「软件更新」安装最新的 Safari 更新，OpenIDEA 会加载 Apple 随该更新暂存的新版 WebKit；若系统引擎仍低于 Safari 15.4，则无法启动。",
+          "这台 Mac 的系统网页引擎过旧：锐唐阁的界面运行在 macOS 自带的 WebKit 引擎上，需要 macOS 12 Monterey 或更高版本（引擎为 Safari 15.4 或更新）。macOS 11 Big Sur 上请先通过「软件更新」安装最新的 Safari 更新，锐唐阁会加载 Apple 随该更新暂存的新版 WebKit；若系统引擎仍低于 Safari 15.4，则无法启动。",
         outdated:
-          "系统的 WebKitGTK 版本过旧：OpenIDEA 需要较新的 WebKitGTK（webkit2gtk-4.1）。请通过系统的包管理器更新后重新打开 OpenIDEA。",
+          "系统的 WebKitGTK 版本过旧：锐唐阁需要较新的 WebKitGTK（webkit2gtk-4.1）。请通过系统的包管理器更新后重新打开锐唐阁。",
       }
     : {
         title: "TangWorks could not start",
@@ -40,9 +57,9 @@
         details: "Startup error details",
         timeout: "Startup did not finish within 60 seconds.",
         outdatedMac:
-          "The system web engine on this Mac is too old: OpenIDEA's interface runs on macOS's built-in WebKit and needs macOS 12 Monterey or later (Safari 15.4 or newer). On macOS 11 Big Sur, install the latest Safari update in Software Update; OpenIDEA then loads the newer WebKit Apple stages alongside it. Without that update the system engine is too old to start.",
+          "The system web engine on this Mac is too old: TangWorks's interface runs on macOS's built-in WebKit and needs macOS 12 Monterey or later (Safari 15.4 or newer). On macOS 11 Big Sur, install the latest Safari update in Software Update; TangWorks then loads the newer WebKit Apple stages alongside it. Without that update the system engine is too old to start.",
         outdated:
-          "The system's WebKitGTK is too old: OpenIDEA needs a recent WebKitGTK (webkit2gtk-4.1). Update it with your package manager, then open OpenIDEA again.",
+          "The system's WebKitGTK is too old: TangWorks needs a recent WebKitGTK (webkit2gtk-4.1). Update it with your package manager, then open TangWorks again.",
       };
   // The bundle targets Safari 15.4 (vite.config.ts), so an older system web engine can't
   // even parse it. structuredClone came with Safari 15.4, and WebKit's user agent doesn't

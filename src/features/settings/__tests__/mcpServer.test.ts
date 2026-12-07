@@ -80,7 +80,7 @@ describe("MCP server settings", () => {
   });
   it("copies a reusable stdio configuration without the token", () => {
     const config = stdioConfig(status)!;
-    expect(JSON.parse(config).mcpServers.openidea).toEqual({
+    expect(JSON.parse(config).mcpServers.tangtools).toEqual({
       type: "stdio",
       command: status.stdioCommand[0],
       args: status.stdioCommand.slice(1),
@@ -89,7 +89,7 @@ describe("MCP server settings", () => {
     expect(stdioConfig({ ...status, stdioCommand: [] })).toBeNull();
   });
   it("copies the current HTTP endpoint and bearer header", () => {
-    expect(JSON.parse(httpConfig(status)!).mcpServers.openidea).toEqual({
+    expect(JSON.parse(httpConfig(status)!).mcpServers.tangtools).toEqual({
       type: "http",
       url: status.url,
       headers: { Authorization: "Bearer secret" },

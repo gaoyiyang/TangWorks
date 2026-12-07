@@ -33,6 +33,9 @@ use tauri::{AppHandle, Emitter, Manager, Theme, WebviewWindow, WebviewWindowBuil
 
 /// Tells a window that a pending launch is waiting for it.
 pub const LAUNCH_EVENT: &str = "openidea://launch";
+
+/// 应用展示名称：Debug 模式启动时统一追加 `-DEBUG` 后缀，便于与 Release 正式版区分
+pub const APP_TITLE: &str = if cfg!(debug_assertions) { "TangWorks-DEBUG" } else { "TangWorks" };
 const MAIN: &str = "main";
 const PREFIX: &str = "project-";
 const CASCADE: f64 = 28.0;
@@ -336,7 +339,8 @@ pub struct WindowsState {
     last_focused: Mutex<Option<String>>,
     /// Set by Quit while windows close in parallel.
     quitting: AtomicBool,
-    /// The last closed project opted out of Welcome; macOS keeps its app in the Dock.
+    /// Keep the macOS app alive in the Dock after the last window closes (`closeWithoutWelcome`
+    /// or active local agent automations/runs when `keepAliveInBackground` is enabled).
     #[cfg(target_os = "macos")]
     pub keep_alive: AtomicBool,
     /// Coordinates parallel window/tab-group closes so clean tabs hide together in one frame
@@ -942,7 +946,7 @@ pub fn report_cli_error(app: &AppHandle, error: IdeError) {
     tracing::warn!("external open failed: {}", error.message);
     app.dialog()
         .message(error.message)
-        .title("TangWorks")
+        .title(APP_TITLE)
         .kind(tauri_plugin_dialog::MessageDialogKind::Error)
         .show(|_| {});
 }
@@ -1025,12 +1029,17 @@ pub fn continue_quit(app: &AppHandle, closed: Option<&str>) {
 /// 锐唐阁单例工作台窗口标签（全局仅保留一个工作台窗口，从任意编辑器窗口切换均聚焦此窗口）
 pub const TANGWORKS_WORKBENCH_LABEL: &str = "tangworks-workbench";
 
-/// An open project window (never an auxiliary dialog or the singleton workbench window) holding local `root`.
+/// 锐唐阁全局唯一桌面宠物透明悬浮窗口标签（对齐 Codeg，可在整个桌面任意拖拽，不局限于 IDE 窗口内）
+pub const TANGWORKS_PET_LABEL: &str = "tangworks-pet";
+
+/// An open project window (never an auxiliary dialog, workbench, or pet window) holding local `root`.
 pub fn find_project_window(app: &AppHandle, root: &Path) -> Option<WebviewWindow> {
     let state = app.try_state::<AppState>()?;
     app.webview_windows()
         .into_iter()
-        .filter(|(label, _)| auxiliary_parent(label).is_none() && label != TANGWORKS_WORKBENCH_LABEL)
+        .filter(|(label, _)| {
+            auxiliary_parent(label).is_none() && label != TANGWORKS_WORKBENCH_LABEL && label != TANGWORKS_PET_LABEL
+        })
         .find_map(|(label, w)| {
             let project = state.project(&label).ok()?;
             (project.root == root && !project.light).then_some(w)
@@ -1048,9 +1057,10 @@ fn send_files_at(app: &AppHandle, window: &WebviewWindow, files: Vec<PathBuf>, p
     focus(window);
 }
 
-/// The focused window, else the last focused, else any.
+/// The focused window, else the last focused, else any (never the floating desktop pet window).
 pub fn target_window(app: &AppHandle) -> Option<WebviewWindow> {
-    let windows = app.webview_windows();
+    let windows: HashMap<String, WebviewWindow> =
+        app.webview_windows().into_iter().filter(|(l, _)| l != TANGWORKS_PET_LABEL).collect();
     if let Some(w) = windows.values().find(|w| w.is_focused().unwrap_or(false)) {
         return Some(w.clone());
     }
@@ -1061,15 +1071,92 @@ pub fn target_window(app: &AppHandle) -> Option<WebviewWindow> {
     sorted_labels(windows.keys().map(String::as_str)).first().and_then(|l| windows.get(l)).cloned()
 }
 
+/// 打开或复用全局唯一的透明置顶桌面宠物窗口（可在整个桌面自由拖拽，不随多 IDE 窗口重复创建）
+pub fn open_tangworks_pet_window(
+    app: &AppHandle,
+    width: f64,
+    height: f64,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> IdeResult<()> {
+    let w = width.clamp(80.0, 480.0);
+    let h = height.clamp(80.0, 480.0);
+    if let Some(existing) = app.get_webview_window(TANGWORKS_PET_LABEL) {
+        let _ = existing.set_size(tauri::Size::Logical(tauri::LogicalSize::new(w, h)));
+        let _ = existing.show();
+        return Ok(());
+    }
+
+    let windows = app.state::<WindowsState>();
+    let _guard = match windows.begin_creating(TANGWORKS_PET_LABEL) {
+        Some(g) => g,
+        None => return Ok(()),
+    };
+
+    let url = tauri::WebviewUrl::App("index.html".into());
+    let mut builder = WebviewWindowBuilder::new(app, TANGWORKS_PET_LABEL, url)
+        .title("TangWorks Pet")
+        .inner_size(w, h)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .visible(true)
+        .background_color(Color(0, 0, 0, 0));
+
+    // 默认定位到主显示器右下角工作区；若用户曾拖到自定义桌面坐标，则创建后以物理像素恢复
+    if x.is_none() || y.is_none() {
+        if let Ok(Some(monitor)) = app.primary_monitor() {
+            let scale = monitor.scale_factor();
+            let area = monitor.work_area();
+            let area_pos = area.position.to_logical::<f64>(scale);
+            let area_size = area.size.to_logical::<f64>(scale);
+            let px = (area_pos.x + area_size.width - w - 28.0).max(area_pos.x);
+            let py = (area_pos.y + area_size.height - h - 42.0).max(area_pos.y);
+            builder = builder.position(px, py);
+        }
+    }
+
+    let window = macos_webview_configuration(app, webview_profile(app, builder))
+        .build()
+        .map_err(|e| IdeError::internal(format!("cannot create desktop pet window: {e}")))?;
+
+    if let (Some(px), Some(py)) = (x, y) {
+        if px.is_finite() && py.is_finite() {
+            let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+                px.round() as i32,
+                py.round() as i32,
+            )));
+        }
+    }
+    let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
+    Ok(())
+}
+
+/// 隐藏全局唯一桌面宠物窗口（保留已预热的 WebView2 实例，再次打开时 0ms 秒出，避免重复冷启动）
+pub fn close_tangworks_pet_window(app: &AppHandle) -> IdeResult<()> {
+    if let Some(existing) = app.get_webview_window(TANGWORKS_PET_LABEL) {
+        let _ = existing.hide();
+    }
+    Ok(())
+}
+
 fn window_config(app: &AppHandle) -> IdeResult<WindowConfig> {
-    app.config()
+    let mut config = app
+        .config()
         .app
         .windows
         .iter()
         .find(|w| w.label == MAIN)
         .or_else(|| app.config().app.windows.first())
         .cloned()
-        .ok_or_else(|| IdeError::internal("no window configuration"))
+        .ok_or_else(|| IdeError::internal("no window configuration"))?;
+    // 确保主窗口与派生窗口在 Debug 模式下默认携带 -DEBUG 标题后缀
+    config.title = APP_TITLE.to_owned();
+    Ok(config)
 }
 
 /// The theme's `--bg-frame` (tokens.css), mirroring `resolveThemeId` in theme.ts.
@@ -1224,10 +1311,27 @@ fn create_window_with(
     files: Vec<PathBuf>,
     restoring: bool,
 ) -> IdeResult<WebviewWindow> {
+    create_window_with_url(app, project, files, None, restoring)
+}
+
+/// [`create_window_with`] that optionally pins an explicit frontend URL (e.g. `?tangworksMode=editor`).
+fn create_window_with_url(
+    app: &AppHandle,
+    project: Option<PathBuf>,
+    files: Vec<PathBuf>,
+    url: Option<&str>,
+    restoring: bool,
+) -> IdeResult<WebviewWindow> {
     let title = project.as_deref().or(files.first().map(PathBuf::as_path)).and_then(Path::file_name);
     let title = title.map(|n| n.to_string_lossy().into_owned());
     let files = files.into_iter().map(Into::into).collect();
-    create_window_for(app, title, Launch { project: project.map(Into::into), files, ..Default::default() }, restoring)
+    create_window_for_url(
+        app,
+        title,
+        Launch { project: project.map(Into::into), files, ..Default::default() },
+        url,
+        restoring,
+    )
 }
 
 /// Restoring a saved group preserves its membership and selected tab.
@@ -1239,6 +1343,16 @@ fn create_window_for(
     app: &AppHandle,
     title: Option<String>,
     launch: Launch,
+    restoring: bool,
+) -> IdeResult<WebviewWindow> {
+    create_window_for_url(app, title, launch, None, restoring)
+}
+
+fn create_window_for_url(
+    app: &AppHandle,
+    title: Option<String>,
+    launch: Launch,
+    url: Option<&str>,
     _restoring: bool,
 ) -> IdeResult<WebviewWindow> {
     #[cfg(target_os = "macos")]
@@ -1251,6 +1365,9 @@ fn create_window_for(
     config.label = label.clone();
     if let Some(title) = title {
         config.title = title;
+    }
+    if let Some(explicit_url) = url {
+        config.url = tauri::WebviewUrl::App(explicit_url.into());
     }
     // Cascade from the window the user is looking at; window-state overrides
     // this with the remembered geometry when it has one for the label.
@@ -1368,7 +1485,7 @@ pub fn open_tangworks_workbench_window(app: &AppHandle, project: Option<PathBuf>
     }
     let mut config = window_config(app)?;
     config.label = TANGWORKS_WORKBENCH_LABEL.to_owned();
-    config.title = "TangWorks".to_owned();
+    config.title = APP_TITLE.to_owned();
     config.url = tauri::WebviewUrl::App("index.html?tangworksMode=workbench".into());
     if let Some(anchor) = target_window(app)
         && let (Ok(pos), Ok(scale)) = (anchor.outer_position(), anchor.scale_factor())
@@ -1420,7 +1537,8 @@ pub fn open_tangworks_editor_window(
         }
         return Ok(OpenOutcome::Focused { label: existing.label().to_owned() });
     }
-    let window = create_window_with(app, root, files, false)?;
+    // 显式注入 ?tangworksMode=editor 查询参数，确保新建窗口始终稳定进入独立编辑器模式，不再依赖 localStorage 30s 竞态交接
+    let window = create_window_with_url(app, root, files, Some("index.html?tangworksMode=editor"), false)?;
     Ok(OpenOutcome::Opened { label: window.label().to_owned() })
 }
 

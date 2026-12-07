@@ -7,8 +7,8 @@ const holds: Promise<unknown>[] = [];
 /** Never keep the splash longer than this; a slow open shows its own progress. */
 const MAX_WAIT_MS = 4000;
 const FILL_MS = 140;
-/** 主窗口开屏动画最短展示时长，确保星环轨道动画流畅呈现而不一闪而过 */
-const MIN_SHOW_MS = 680;
+/** 取消人为最短展示延时，前端就绪后立即结束开屏 */
+const MIN_SHOW_MS = 0;
 const bootStartMs = typeof performance !== "undefined" ? performance.now() : Date.now();
 
 /** Runs the fake progress bar to 100% from wherever its animation has got to; false if nothing shows yet. */
@@ -54,6 +54,12 @@ export function holdSplash(work: Promise<unknown>): void {
 export function hideSplash(): void {
   const el = document.getElementById("splash");
   if (!el) return;
+  // 独立编辑器窗口、桌宠、设置等子窗口已由 boot.js 首帧隐藏 #splash，直接 0ms 移除并标记就绪
+  if (getComputedStyle(el).display === "none") {
+    el.remove();
+    window.dispatchEvent(new Event("openidea:boot-ready"));
+    return;
+  }
   const timeout = new Promise((resolve) => setTimeout(resolve, MAX_WAIT_MS));
   void Promise.race([Promise.all(holds), timeout]).then(async () => {
     // oxlint-disable-next-line no-await-in-loop -- wait for dialog answers; new questions can arrive while we wait

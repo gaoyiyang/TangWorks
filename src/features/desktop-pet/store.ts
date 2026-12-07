@@ -12,10 +12,13 @@ interface PersistedPetConfig {
   enabled: boolean;
   activePetId: string;
   scale: number;
-  /** 距离屏幕右边缘的像素值（>= 4），窗口缩放时始终贴合右下侧不会跑丢 */
+  /** Web 模式下距离屏幕右边缘的像素值（>= 4） */
   right: number;
-  /** 距离屏幕底边缘的像素值（>= 24，避开状态栏） */
+  /** Web 模式下距离屏幕底边缘的像素值（>= 24，避开状态栏） */
   bottom: number;
+  /** 桌面端全局悬浮窗的物理屏幕坐标（null 时默认定位到主屏右下角） */
+  screenX: number | null;
+  screenY: number | null;
   showBubble: boolean;
 }
 
@@ -25,6 +28,8 @@ const DEFAULT_CONFIG: PersistedPetConfig = {
   scale: 0.72,
   right: 28,
   bottom: 42,
+  screenX: null,
+  screenY: null,
   showBubble: true,
 };
 
@@ -63,6 +68,10 @@ function loadConfig(): PersistedPetConfig {
         typeof parsed.bottom === "number" && Number.isFinite(parsed.bottom)
           ? Math.max(24, parsed.bottom)
           : DEFAULT_CONFIG.bottom,
+      screenX:
+        typeof parsed.screenX === "number" && Number.isFinite(parsed.screenX) ? Math.round(parsed.screenX) : null,
+      screenY:
+        typeof parsed.screenY === "number" && Number.isFinite(parsed.screenY) ? Math.round(parsed.screenY) : null,
       showBubble: typeof parsed.showBubble === "boolean" ? parsed.showBubble : DEFAULT_CONFIG.showBubble,
     };
   } catch {
@@ -85,6 +94,7 @@ export interface DesktopPetStore extends PersistedPetConfig {
   setActivePetId: (id: string) => void;
   setScale: (scale: number) => void;
   setPosition: (right: number, bottom: number) => void;
+  setScreenPosition: (x: number, y: number) => void;
   resetPosition: () => void;
   setShowBubble: (show: boolean) => void;
 }
@@ -96,6 +106,8 @@ function pickPersisted(s: DesktopPetStore): PersistedPetConfig {
     scale: s.scale,
     right: s.right,
     bottom: s.bottom,
+    screenX: s.screenX,
+    screenY: s.screenY,
     showBubble: s.showBubble,
   };
 }
@@ -121,8 +133,24 @@ export const useDesktopPet = create<DesktopPetStore>((set) => ({
         bottom: Math.max(24, Math.round(bottom)),
       }),
     ),
+  setScreenPosition: (x, y) =>
+    set((s) =>
+      saveConfig({
+        ...pickPersisted(s),
+        screenX: Math.round(x),
+        screenY: Math.round(y),
+      }),
+    ),
   resetPosition: () =>
-    set((s) => saveConfig({ ...pickPersisted(s), right: DEFAULT_CONFIG.right, bottom: DEFAULT_CONFIG.bottom })),
+    set((s) =>
+      saveConfig({
+        ...pickPersisted(s),
+        right: DEFAULT_CONFIG.right,
+        bottom: DEFAULT_CONFIG.bottom,
+        screenX: null,
+        screenY: null,
+      }),
+    ),
   setShowBubble: (showBubble) => set((s) => saveConfig({ ...pickPersisted(s), showBubble })),
 }));
 

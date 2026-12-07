@@ -19,6 +19,8 @@ pub struct McpService {
     server: Mutex<Option<ide_mcp::McpServer>>,
     /// The address, port and token settings the running server was started with.
     running_with: Mutex<Option<Listen>>,
+    /// 上次通知 Agent 时的禁用工具列表，变更时无需重启监听端口即可通知客户端刷新工具。
+    last_disabled_tools: Mutex<Option<Vec<String>>>,
     error: Mutex<Option<String>>,
     /// A link to this executable advertised for `--mcp-stdio` instead of `current_exe()`.
     stdio_link: RwLock<Option<PathBuf>>,
@@ -108,6 +110,16 @@ impl McpService {
             fixed_token: settings.fixed_token,
         };
         if server.is_some() && *self.running_with.lock() == Some(wanted) {
+            let mut last_disabled = self.last_disabled_tools.lock();
+            let changed = last_disabled.as_ref() != Some(&settings.disabled_tools);
+            if changed {
+                *last_disabled = Some(settings.disabled_tools.clone());
+                drop(last_disabled);
+                drop(server);
+                for project in host.projects() {
+                    project.agents.notify_mcp_servers_changed();
+                }
+            }
             return;
         }
         // Another address, port or token: clients connect anew.
@@ -141,6 +153,7 @@ impl McpService {
                 host.set_mcp_executable(Some(self.stdio_executable()));
                 *server = Some(started);
                 *self.running_with.lock() = Some(wanted);
+                *self.last_disabled_tools.lock() = Some(settings.disabled_tools.clone());
                 *self.error.lock() = None;
                 drop(server);
                 for project in host.projects() {
@@ -246,8 +259,8 @@ pub fn mcp_server_status(host: &Host, window: &str) -> IdeResult<McpServerStatus
     })
 }
 
-/// Lists the tools advertised by OpenIDEA's built-in MCP server (core IDE tools plus
-/// enabled plugin-contributed `mcpTools`) for the window's project.
+/// Lists the tools advertised by TangWorks's built-in MCP server (core IDE tools plus
+/// enabled plugin-contributed `mcpTools`) for the window's project, excluding disabled tools.
 #[command(trust = always)]
 pub fn mcp_server_tools(host: &Host, window: &str) -> IdeResult<ide_agent::McpProbeResult> {
     let started = Instant::now();
@@ -260,7 +273,30 @@ pub fn mcp_server_tools(host: &Host, window: &str) -> IdeResult<ide_agent::McpPr
         .collect();
     Ok(ide_agent::McpProbeResult {
         ok: true,
-        server_name: Some("OpenIDEA".into()),
+        server_name: Some("tangtools".into()),
+        server_version: Some(env!("CARGO_PKG_VERSION").into()),
+        protocol_version: Some(ide_mcp::PROTOCOL_VERSION.into()),
+        tools,
+        duration_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
+        error: None,
+    })
+}
+
+/// Lists every built-in and plugin-contributed IDE MCP tool for `window` regardless of
+/// `mcpServer.disabledTools`, so management UIs can toggle individual tools on and off.
+#[command(trust = always)]
+pub fn mcp_server_all_tools(host: &Host, window: &str) -> IdeResult<ide_agent::McpProbeResult> {
+    let started = Instant::now();
+    let tools = super::list_all_tools_for_window(host, window)
+        .into_iter()
+        .map(|tool| ide_agent::McpToolSummary {
+            name: tool.name,
+            description: (!tool.description.trim().is_empty()).then_some(tool.description),
+        })
+        .collect();
+    Ok(ide_agent::McpProbeResult {
+        ok: true,
+        server_name: Some("tangtools".into()),
         server_version: Some(env!("CARGO_PKG_VERSION").into()),
         protocol_version: Some(ide_mcp::PROTOCOL_VERSION.into()),
         tools,
@@ -360,22 +396,31 @@ mod tests {
         std::fs::create_dir_all(&project_dir).unwrap();
         let host = Arc::new(Host::new(crate::HostConfig::for_test(&base)));
 
-        // Without an open project (e.g. Welcome screen Settings), all built-in tools are listed.
+        // Without an open project (e.g. Welcome screen Settings), the default streamlined toolset
+        // keeps build, problem-check, run, and workspace roots enabled while hiding file-read/edit tools.
         let without_project = mcp_server_tools(&host, "welcome").unwrap();
         assert!(without_project.ok);
-        assert_eq!(without_project.server_name.as_deref(), Some("OpenIDEA"));
-        assert!(without_project.tools.iter().any(|t| t.name == "search_text"));
+        assert_eq!(without_project.server_name.as_deref(), Some("tangtools"));
+        assert!(without_project.tools.iter().any(|t| t.name == "build_project"));
+        assert!(without_project.tools.iter().any(|t| t.name == "get_project_problems"));
         assert!(without_project.tools.iter().any(|t| t.name == "run_command"));
+        assert!(!without_project.tools.iter().any(|t| t.name == "read_file"));
+        assert!(!without_project.tools.iter().any(|t| t.name == "apply_patch"));
+
+        // `mcp_server_all_tools` always exposes the complete catalog so users can toggle disabled tools back on.
+        let catalog = mcp_server_all_tools(&host, "welcome").unwrap();
+        assert!(catalog.tools.iter().any(|t| t.name == "read_file"));
+        assert!(catalog.tools.len() > without_project.tools.len());
 
         // Opening an untrusted project filters out write/run tools, matching Registry::tools.
         host.open_project("main", &project_dir).unwrap();
         let restricted = mcp_server_tools(&host, "main").unwrap();
         assert!(restricted.ok);
-        assert!(restricted.tools.iter().any(|t| t.name == "search_text"));
+        assert!(restricted.tools.iter().any(|t| t.name == "get_project_problems"));
         assert!(!restricted.tools.iter().any(|t| t.name == "run_command"));
         assert!(restricted.tools.len() < without_project.tools.len());
 
-        // Trusting the project restores the full tool set.
+        // Trusting the project restores the enabled tool set.
         host.set_project_trust(&project_dir, true, false).await.unwrap();
         let trusted = mcp_server_tools(&host, "main").unwrap();
         assert_eq!(trusted.tools.len(), without_project.tools.len());
@@ -390,6 +435,7 @@ ide_command::domain!(
     mcp_regenerate_token,
     mcp_respond,
     mcp_respond_with,
+    mcp_server_all_tools,
     mcp_server_status,
     mcp_server_tools,
     mcp_ui_ready,

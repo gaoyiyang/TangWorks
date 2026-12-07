@@ -51,6 +51,28 @@ pub async fn window_open_tangworks_workbench(app: AppHandle, project: Option<Pat
     windows::open_tangworks_workbench_window(&app, project)
 }
 
+/// 打开或复用全局唯一的透明置顶桌面宠物窗口（仅保留一个实例，可在整个桌面自由拖拽）
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn window_open_tangworks_pet(
+    app: AppHandle,
+    width: f64,
+    height: f64,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> IdeResult<()> {
+    windows::open_tangworks_pet_window(&app, width, height, x, y)
+}
+
+/// 关闭全局唯一桌面宠物窗口
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn window_close_tangworks_pet(app: AppHandle) -> IdeResult<()> {
+    windows::close_tangworks_pet_window(&app)
+}
+
 /// 打开指定项目的编辑器窗口：若该项目已在非工作台的编辑器窗口打开则直接聚焦复用，否则弹出新编辑器窗口
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -1092,7 +1114,9 @@ ide_command::desktop_domain!(
     window_open_remote,
     window_open_settings,
     window_open_tangworks_editor,
+    window_open_tangworks_pet,
     window_open_tangworks_workbench,
+    window_close_tangworks_pet,
     window_ready_to_close,
     window_set_smooth_scrolling,
     window_set_titlebar_height,

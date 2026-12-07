@@ -68,12 +68,21 @@ fn allowed(tool: &ide_mcp::Tool, trusted: bool) -> bool {
     trusted || tool.read_only
 }
 
-fn tools_for(host: &Host, root: &Path, trusted: bool) -> Vec<ide_mcp::Tool> {
+/// 检查工具是否在全局 `mcpServer.disabledTools` 中被禁用。
+fn is_tool_disabled(host: &Host, name: &str) -> bool {
+    host.global_settings.effective().mcp_server.disabled_tools.iter().any(|disabled| disabled == name)
+}
+
+fn all_tools_for(host: &Host, root: &Path, trusted: bool) -> Vec<ide_mcp::Tool> {
     let mut all: Vec<_> = tools(host.local_desktop).into_iter().map(|t| t.metadata).collect();
     if let Some(plugins) = host.plugin_host() {
         all.extend(plugins.mcp_tools(root).into_iter().map(|(_, _, tool)| with_project_path(tool)));
     }
     all.into_iter().filter(|t| allowed(t, trusted)).collect()
+}
+
+fn tools_for(host: &Host, root: &Path, trusted: bool) -> Vec<ide_mcp::Tool> {
+    all_tools_for(host, root, trusted).into_iter().filter(|t| !is_tool_disabled(host, &t.name)).collect()
 }
 
 /// A plugin's tool as clients see it: it takes `projectPath` like every other tool, which the
@@ -101,11 +110,20 @@ impl Found {
     }
 }
 
-/// Lists the built-in IDE and plugin-contributed MCP tools visible to `window`.
+/// Lists the built-in IDE and plugin-contributed MCP tools visible to `window` (excluding disabled tools).
 pub(crate) fn list_tools_for_window(host: &Host, window: &str) -> Vec<ide_mcp::Tool> {
     match host.project(window).ok().filter(|p| !p.light) {
         Some(project) => tools_for(host, &project.root, project.is_trusted()),
         None => tools_for(host, Path::new(""), true),
+    }
+}
+
+/// Lists all built-in IDE and plugin-contributed MCP tools for `window`, including tools disabled
+/// in `mcpServer.disabledTools`, so the settings/inspector UI can toggle them on and off.
+pub(crate) fn list_all_tools_for_window(host: &Host, window: &str) -> Vec<ide_mcp::Tool> {
+    match host.project(window).ok().filter(|p| !p.light) {
+        Some(project) => all_tools_for(host, &project.root, project.is_trusted()),
+        None => all_tools_for(host, Path::new(""), true),
     }
 }
 
@@ -291,6 +309,9 @@ impl ToolRegistry for Registry {
             None => None,
         };
         let unknown = || ToolCallError::UnknownTool(format!("unknown tool: {name}"));
+        if is_tool_disabled(&self.0, name) {
+            return Err(ToolCallError::UnknownTool(format!("tool is disabled in IDE MCP settings: {name}")));
+        }
         // Before the project loads, so the refusal neither loads a background project nor
         // unloads an idle one at the limit to make room.
         if self.find(root, name).ok_or_else(unknown)?.writes() && self.lists_as_trusted(root) == Ok(false) {

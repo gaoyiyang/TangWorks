@@ -7,6 +7,7 @@ import { useEditorRegistry } from "@/editor/api";
 import { t, useI18n } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
 import { basename, useProject } from "@/platform/project";
+import { usePlatform } from "@/platform/platformInfo";
 import { useRemote } from "@/platform/remote";
 import { useTangWorksMode } from "@/workbench/tangworksMode";
 
@@ -34,11 +35,12 @@ export function installWindowTitle(): () => void {
   }
   const update = () => {
     const isWorkbench = useTangWorksMode.getState().mode === "workbench";
+    const isDebug = usePlatform.getState().debug;
     const { project, settings } = useProject.getState();
     const fullPath = settings?.appearance?.fullPathInTitle === true;
     const host = useRemote.getState().session?.host ?? null;
-    // 工作台模式窗口标题固定为品牌名（中文环境为「锐唐阁」，其他环境为 TangWorks）
-    const title = isWorkbench
+    // 工作台模式窗口标题固定为品牌名（中文环境为「锐唐阁」，其他环境为 TangWorks）；Debug 构建追加 -DEBUG
+    const rawTitle = isWorkbench
       ? t("app.title.default")
       : windowTitle(
           project?.displayName || project?.name,
@@ -46,6 +48,7 @@ export function installWindowTitle(): () => void {
           fullPath,
           host,
         );
+    const title = isDebug ? (isWorkbench || !project ? `${rawTitle}-DEBUG` : `${rawTitle} -DEBUG`) : rawTitle;
     // 工作台模式下每当项目加载完毕都强制同步一次原生窗口标题，覆盖后端 open_project 的默认项目名设置
     if (title === last && !isWorkbench) return;
     last = title;
@@ -57,6 +60,7 @@ export function installWindowTitle(): () => void {
     useProject.subscribe(update),
     useEditorRegistry.subscribe(update),
     useI18n.subscribe(update),
+    usePlatform.subscribe(update),
     useRemote.subscribe(update),
     useTangWorksMode.subscribe(update),
   ];

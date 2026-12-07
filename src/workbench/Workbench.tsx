@@ -8,6 +8,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { useEditorRegistry } from "@/editor/api";
 import { Breadcrumbs } from "@/editor/core";
 import { basename, useProject } from "@/platform/project";
+import { usePlatform } from "@/platform/platformInfo";
 import { remoteLocation, useRemote } from "@/platform/remote";
 import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
 import { useT } from "@/platform/i18n";
@@ -63,6 +64,7 @@ function LightEditFrame({ title }: { title?: string }) {
 
 function ProjectOpening({ path }: { path: string }) {
   const t = useT();
+  const isDebug = usePlatform((s) => s.debug);
   const label = t("app.project.opening", { name: basename(path) || path });
   return (
     <div className={styles.opening} data-project-opening>
@@ -73,6 +75,7 @@ function ProjectOpening({ path }: { path: string }) {
           <img className={styles.openingLogo} src={projectMark} alt="" draggable={false} />
           <span>
             <T>TangWorks</T>
+            {isDebug ? "-DEBUG" : ""}
           </span>
         </div>
         <ProgressBar className={styles.openingProgress} aria-label={label} />

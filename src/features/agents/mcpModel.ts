@@ -17,8 +17,8 @@ import type {
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 
-export const BUILTIN_MCP_NAME = "openidea";
-export const BUILTIN_MCP_ID = "builtin::openidea";
+export const BUILTIN_MCP_NAME = "tangtools";
+export const BUILTIN_MCP_ID = "builtin::tangtools";
 export const IDE_MCP_SETTINGS_PAGE = "agents.mcpServer";
 
 export interface McpBackend {
@@ -54,7 +54,7 @@ export const defaultMcpBackend: McpBackend = {
       ? call(commands.mcpServerTools())
       : Promise.resolve({
           ok: false,
-          serverName: "OpenIDEA",
+          serverName: "tangtools",
           serverVersion: null,
           protocolVersion: null,
           tools: [],
