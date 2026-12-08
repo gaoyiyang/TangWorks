@@ -13,6 +13,9 @@ import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
 import { Button, Icon, Spinner, T, copyText } from "@/ui";
 import { fileIconName } from "@/ui/icons";
+import { createAskSession, detachSubsession, useAgents } from "@/features/agents/store";
+import { showError } from "@/workbench/messages";
+import type { SessionDrawerTarget } from "@/features/agents/session/drawerContext";
 import styles from "./SessionDetailsPanel.module.css";
 
 interface TurnChangedFile {
@@ -22,13 +25,23 @@ interface TurnChangedFile {
   kind: "added" | "modified" | "deleted";
 }
 
+interface TurnChildRef {
+  key: string;
+  title: string;
+  status: string;
+  target: SessionDrawerTarget;
+}
+
 interface MessageNavTurn {
   key: string;
   index: number;
+  /** Absolute turn number in the whole conversation (1-based; paginated windows shift it). */
+  label: number;
   title: string;
   timeMs: number | null;
   doneMs: number | null;
   files: TurnChangedFile[];
+  subagents: TurnChildRef[];
   added: number;
   removed: number;
 }
@@ -101,6 +114,10 @@ export function SessionDetailsPanel({
   onPreviewFile,
 }: SessionDetailsPanelProps) {
   const tx = useTx();
+  const [askSectionOpen, setAskSectionOpen] = useState(true);
+  const [askInputOpen, setAskInputOpen] = useState(false);
+  const [askPrompt, setAskPrompt] = useState("");
+  const [askSending, setAskSending] = useState(false);
   const [planOpen, setPlanOpen] = useState(true);
   const [navOpen, setNavOpen] = useState(true);
   const [activeTurn, setActiveTurn] = useState<{ taskId: string; index: number } | null>(null);
@@ -108,6 +125,33 @@ export function SessionDetailsPanel({
   const [chosenFilesTurn, setChosenFilesTurn] = useState<{ taskId: string; key: string | null } | null>(null);
   const [copiedId, setCopiedId] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  // 只跟踪「子会话相关字段」的签名：所有运行中会话的 usage / 正文更新不再重绘右侧详情面板
+  const childTaskSignature = useAgents((s) => {
+    if (!task) return "";
+    let signature = "";
+    for (const t of s.tasks.values()) {
+      if (t.parentTaskId === task.id && (t.relation === "ask" || t.relation === "delegation")) {
+        signature += `${t.id}\u0000${t.status}\u0000${t.title}\u0000${t.relation}\u0000${t.updatedMs}\n`;
+      }
+    }
+    return signature;
+  });
+  const allTasks = useMemo(() => useAgents.getState().tasks, [childTaskSignature, task?.id]);
+  // A paginated conversation starts at `startTurn`: the message nav shows absolute turn numbers.
+  const entryStartTurn = useAgents((s) => (task ? (s.entryPages.get(task.id)?.startTurn ?? 0) : 0));
+
+  // 当前会话归属的 Ask 提问子会话（按最新更新倒序）与全部子会话（用于按轮归属映射）
+  const childSessions = useMemo(() => {
+    if (!task) return [];
+    return [...allTasks.values()]
+      .filter((t) => t.parentTaskId === task.id && (t.relation === "ask" || t.relation === "delegation"))
+      .sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
+  }, [allTasks, task]);
+  const askSessions = useMemo(() => childSessions.filter((t) => t.relation === "ask"), [childSessions]);
+
+  const openInSessionDrawer = useCallback((detail: SessionDrawerTarget) => {
+    window.dispatchEvent(new CustomEvent("tangworks:open-session-drawer", { detail }));
+  }, []);
 
   const isRunning = task?.status === "running" || task?.status === "starting";
 
@@ -130,7 +174,10 @@ export function SessionDetailsPanel({
     return [];
   }, [entries]);
 
-  const planDoneCount = useMemo(() => planItems.filter((item) => item.status === "completed").length, [planItems]);
+  const planDoneCount = useMemo(
+    () => planItems.filter((item) => item.status === "completed" || item.status === "done").length,
+    [planItems],
+  );
 
   // 按用户提问轮次聚合消息导航及每轮实际修改/新增/删除的文件列表（对齐 Codeg MessageNavList）
   const turns = useMemo<MessageNavTurn[]>(() => {
@@ -172,15 +219,24 @@ export function SessionDetailsPanel({
           current = {
             key: `turn-${out.length}-${i}`,
             index: out.length,
+            label: out.length + 1 + entryStartTurn,
             title: firstLine,
             timeMs: e.sentMs ?? null,
             doneMs: e.doneMs ?? null,
             files: [],
+            subagents: [],
             added: 0,
             removed: 0,
           };
           out.push(current);
         }
+      } else if (e.type === "subagent" && current && task) {
+        current.subagents.push({
+          key: `sub:${e.id}`,
+          title: e.title || e.description || e.id,
+          status: e.status,
+          target: { kind: "subagent", parentTaskId: task.id, subagentId: e.id },
+        });
       } else if (e.type === "tool" && current) {
         const isDelete = e.kind === "delete";
         const isWriteLike = e.kind === "edit" || e.kind === "delete" || e.kind === "move";
@@ -213,8 +269,30 @@ export function SessionDetailsPanel({
       }
     }
     finalize(current);
+    // 将创建在各轮时间窗口内的跨智能体 Delegation / Ask 子会话并入对应轮次明细
+    if (out.length > 0 && childSessions.length > 0) {
+      for (const child of childSessions) {
+        let matchedIdx = out.length - 1;
+        for (let idx = out.length - 1; idx >= 0; idx -= 1) {
+          const turnStart = out[idx]!.timeMs;
+          if (turnStart != null && child.createdMs != null && child.createdMs >= turnStart - 500) {
+            matchedIdx = idx;
+            break;
+          }
+        }
+        out[matchedIdx]!.subagents.push({
+          key: `child:${child.id}`,
+          title: child.title,
+          status: child.status,
+          target:
+            child.relation === "ask" && task
+              ? { kind: "ask", taskId: child.id, parentTaskId: task.id }
+              : { kind: "delegation", taskId: child.id, title: child.title },
+        });
+      }
+    }
     return out;
-  }, [entries, task?.cwd, tx]);
+  }, [entries, task, childSessions, tx, entryStartTurn]);
 
   // 默认自动展开最近一轮有修改文件的对话（对齐 Codeg `chosen ? chosen.turnId : lastTurnId`）
   const defaultExpandedFilesTurn = useMemo(() => {
@@ -225,6 +303,10 @@ export function SessionDetailsPanel({
   }, [turns]);
   const expandedFilesTurn =
     chosenFilesTurn && chosenFilesTurn.taskId === task?.id ? chosenFilesTurn.key : defaultExpandedFilesTurn;
+
+  // 对齐 Codeg MessageNavList：运行中时将最新一轮置顶到「消息导航」最上方，历史轮次 1..N-1 展示在分割线下方
+  const runningTurn = isRunning && turns.length > 0 ? turns[turns.length - 1]! : null;
+  const listedTurns = useMemo(() => (runningTurn ? turns.slice(0, -1) : turns), [runningTurn, turns]);
 
   const jumpToTurn = useCallback(
     (index: number, turnKey?: string) => {
@@ -318,6 +400,97 @@ export function SessionDetailsPanel({
   const selectedTurnIdx =
     activeTurn && activeTurn.taskId === task.id ? activeTurn.index : Math.max(0, turns.length - 1);
 
+  // 单轮导航渲染：同时用于顶部固定运行中轮次与下方历史轮次列表
+  const renderTurnBlock = (turn: MessageNavTurn, pinnedRunning: boolean) => {
+    const isCurrent = turn.index === selectedTurnIdx;
+    const filesExpanded = expandedFilesTurn === turn.key;
+    const hasDetails = turn.files.length > 0 || turn.subagents.length > 0;
+    return (
+      <div key={turn.key} className={styles.navTurnBlock}>
+        <div className={styles.navTurnRow}>
+          <button
+            type="button"
+            className={styles.navTurnMain}
+            title={turn.title}
+            onClick={() => jumpToTurn(turn.index, hasDetails ? turn.key : undefined)}
+          >
+            <span className={clsx(styles.navBadge, isCurrent && styles.navBadgeActive)}>{turn.label}</span>
+            <span className={clsx(styles.navTitle, isCurrent && styles.navTitleActive)}>{turn.title}</span>
+          </button>
+          {pinnedRunning && turn.timeMs != null ? (
+            <span className={styles.navRunningMeta}>
+              <span className={styles.navRunningDot} />
+              <span>{formatElapsed(nowMs - turn.timeMs)}</span>
+            </span>
+          ) : hasDetails ? (
+            <button
+              type="button"
+              className={styles.navFilesBtn}
+              title={tx("Files & sub-sessions")}
+              onClick={() => setChosenFilesTurn({ taskId: task.id, key: filesExpanded ? null : turn.key })}
+            >
+              {turn.added > 0 && <span className={styles.statAdded}>+{turn.added}</span>}
+              {turn.removed > 0 && <span className={styles.statRemoved}>−{turn.removed}</span>}
+              {turn.subagents.length > 0 && (
+                <>
+                  <Icon name="toolwindow-agents" size={12} />
+                  <span>{turn.subagents.length}</span>
+                </>
+              )}
+              {turn.files.length > 0 && (
+                <>
+                  <Icon name="file-text" size={12} />
+                  <span>{turn.files.length}</span>
+                </>
+              )}
+              <Icon name={filesExpanded ? "chevron-down" : "chevron-right"} size={10} />
+            </button>
+          ) : turn.timeMs != null ? (
+            <span className={styles.navAge}>{formatAge(turn.timeMs, nowMs)}</span>
+          ) : null}
+        </div>
+        {filesExpanded && hasDetails && (
+          <div className={styles.navFileSublist}>
+            {turn.subagents.map((sub) => (
+              <button
+                key={sub.key}
+                type="button"
+                className={styles.turnChildRow}
+                title={sub.title}
+                onClick={() => openInSessionDrawer(sub.target)}
+              >
+                <Icon name="toolwindow-agents" size={12} />
+                <span className={styles.askChildTitle}>{sub.title}</span>
+                <span className={styles.sectionSummary}>{sub.status}</span>
+              </button>
+            ))}
+            {turn.files.map((file) => (
+              <button
+                key={file.path}
+                type="button"
+                className={styles.navFileItem}
+                disabled={file.kind === "deleted"}
+                title={file.path}
+                onClick={() => onPreviewFile(file.path)}
+              >
+                <Icon name={fileIconName(basename(file.path), file.path)} size={12} />
+                <span className={clsx(styles.navFileName, file.kind === "deleted" && styles.navFileDeleted)}>
+                  {basename(file.path)}
+                </span>
+                {(file.added > 0 || file.removed > 0) && (
+                  <span className={styles.navFileStats}>
+                    {file.added > 0 && <span className={styles.statAdded}>+{file.added}</span>}
+                    {file.removed > 0 && <span className={styles.statRemoved}>−{file.removed}</span>}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className={styles.column}>
       {/* 顶部会话身份信息（无外框，大图标 + 右下角状态圆点 + 粗体双行标题） */}
@@ -364,6 +537,95 @@ export function SessionDetailsPanel({
         </div>
       </div>
 
+      {/* 提问会话分区：随时针对当前整段对话发起交互式侧边追问 */}
+      <section className={styles.section}>
+        <button
+          type="button"
+          className={styles.sectionHeader}
+          aria-expanded={askSectionOpen}
+          onClick={() => setAskSectionOpen((v) => !v)}
+        >
+          <span className={styles.sectionIcon}>
+            <Icon name="help" size={14} />
+          </span>
+          <span className={styles.sectionTitle}>
+            <T>Ask Sessions</T>
+          </span>
+          {askSessions.length > 0 && <span className={styles.sectionSummary}>{askSessions.length}</span>}
+          <Icon name={askSectionOpen ? "chevron-down" : "chevron-right"} size={12} />
+        </button>
+
+        {askSectionOpen && (
+          <div className={styles.askBox}>
+            {!askInputOpen ? (
+              <Button size="small" onClick={() => setAskInputOpen(true)}>
+                {tx("Ask about this session…")}
+              </Button>
+            ) : (
+              <form
+                className={styles.askPromptForm}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const prompt = askPrompt.trim();
+                  if (!prompt || askSending) return;
+                  setAskSending(true);
+                  void createAskSession({
+                    parentTaskId: task.id,
+                    quoteText: null,
+                    prompt: { text: prompt, files: [], images: [] },
+                    provider: null,
+                    config: [],
+                  })
+                    .then((created) => {
+                      setAskPrompt("");
+                      setAskInputOpen(false);
+                      openInSessionDrawer({ kind: "ask", taskId: created.id, parentTaskId: task.id });
+                    })
+                    .catch((err) => void showError("Failed to create ask session", String(err)))
+                    .finally(() => setAskSending(false));
+                }}
+              >
+                <input
+                  autoFocus
+                  type="text"
+                  className={styles.askPromptInput}
+                  placeholder={tx("Ask a question about this session…")}
+                  value={askPrompt}
+                  onChange={(e) => setAskPrompt(e.target.value)}
+                />
+                <Button size="small" type="submit" disabled={askSending || !askPrompt.trim()}>
+                  {tx("Ask")}
+                </Button>
+              </form>
+            )}
+            {askSessions.map((sub) => (
+              <div key={sub.id} className={styles.askChildRow}>
+                <button
+                  type="button"
+                  className={styles.askChildBtn}
+                  onClick={() => openInSessionDrawer({ kind: "ask", taskId: sub.id, parentTaskId: task.id })}
+                  title={sub.title}
+                >
+                  <Icon name="help" size={12} />
+                  <span className={styles.askChildTitle}>{sub.title}</span>
+                  <span className={styles.sectionSummary}>{sub.status}</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.askDetachBtn}
+                  title={tx("Detach to standalone session")}
+                  onClick={() =>
+                    void detachSubsession(sub.id).catch((err) => void showError("Detach failed", String(err)))
+                  }
+                >
+                  {tx("Detach")}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* 计划任务分区（仅当会话存在 Plan 条目时显示，完全对齐 Codeg PlanSection + PlanProgress） */}
       {planItems.length > 0 && (
         <section className={styles.section}>
@@ -391,7 +653,7 @@ export function SessionDetailsPanel({
                 key={`seg-${item.status}-${item.content}`}
                 className={clsx(
                   styles.planSegment,
-                  item.status === "completed"
+                  item.status === "completed" || item.status === "done"
                     ? styles.planSegmentDone
                     : item.status === "in_progress"
                       ? styles.planSegmentActive
@@ -404,7 +666,7 @@ export function SessionDetailsPanel({
           {planOpen && (
             <div className={styles.planList}>
               {planItems.map((item) => {
-                const done = item.status === "completed";
+                const done = item.status === "completed" || item.status === "done";
                 const inProgress = item.status === "in_progress";
                 return (
                   <div key={`row-${item.status}-${item.content}`} className={styles.planRow}>
@@ -462,76 +724,16 @@ export function SessionDetailsPanel({
                 <T>No messages yet.</T>
               </div>
             ) : (
-              turns.map((turn) => {
-                const isCurrent = turn.index === selectedTurnIdx;
-                const isLastRunning = isRunning && turn.index === turns.length - 1;
-                const filesExpanded = expandedFilesTurn === turn.key;
-                return (
-                  <div key={turn.key} className={styles.navTurnBlock}>
-                    <div className={styles.navTurnRow}>
-                      <button
-                        type="button"
-                        className={styles.navTurnMain}
-                        title={turn.title}
-                        onClick={() => jumpToTurn(turn.index, turn.files.length > 0 ? turn.key : undefined)}
-                      >
-                        <span className={clsx(styles.navBadge, isCurrent && styles.navBadgeActive)}>
-                          {turn.index + 1}
-                        </span>
-                        <span className={clsx(styles.navTitle, isCurrent && styles.navTitleActive)}>{turn.title}</span>
-                      </button>
-                      {isLastRunning && turn.timeMs != null ? (
-                        <span className={styles.navRunningMeta}>
-                          <span className={styles.navRunningDot} />
-                          <span>{formatElapsed(nowMs - turn.timeMs)}</span>
-                        </span>
-                      ) : turn.files.length > 0 ? (
-                        <button
-                          type="button"
-                          className={styles.navFilesBtn}
-                          title={tx("Files changed")}
-                          onClick={() => setChosenFilesTurn({ taskId: task.id, key: filesExpanded ? null : turn.key })}
-                        >
-                          {turn.added > 0 && <span className={styles.statAdded}>+{turn.added}</span>}
-                          {turn.removed > 0 && <span className={styles.statRemoved}>−{turn.removed}</span>}
-                          <Icon name="file-text" size={12} />
-                          <span>{turn.files.length}</span>
-                          <Icon name={filesExpanded ? "chevron-down" : "chevron-right"} size={10} />
-                        </button>
-                      ) : turn.timeMs != null ? (
-                        <span className={styles.navAge}>{formatAge(turn.timeMs, nowMs)}</span>
-                      ) : null}
-                    </div>
-                    {filesExpanded && turn.files.length > 0 && (
-                      <div className={styles.navFileSublist}>
-                        {turn.files.map((file) => (
-                          <button
-                            key={file.path}
-                            type="button"
-                            className={styles.navFileItem}
-                            disabled={file.kind === "deleted"}
-                            title={file.path}
-                            onClick={() => onPreviewFile(file.path)}
-                          >
-                            <Icon name={fileIconName(basename(file.path), file.path)} size={12} />
-                            <span
-                              className={clsx(styles.navFileName, file.kind === "deleted" && styles.navFileDeleted)}
-                            >
-                              {basename(file.path)}
-                            </span>
-                            {(file.added > 0 || file.removed > 0) && (
-                              <span className={styles.navFileStats}>
-                                {file.added > 0 && <span className={styles.statAdded}>+{file.added}</span>}
-                                {file.removed > 0 && <span className={styles.statRemoved}>−{file.removed}</span>}
-                              </span>
-                            )}
-                          </button>
-                        ))}
-                      </div>
-                    )}
+              <>
+                {runningTurn && (
+                  <div
+                    className={clsx(styles.navRunningPinned, listedTurns.length > 0 && styles.navRunningPinnedDivider)}
+                  >
+                    {renderTurnBlock(runningTurn, true)}
                   </div>
-                );
-              })
+                )}
+                {listedTurns.map((turn) => renderTurnBlock(turn, false))}
+              </>
             )}
           </div>
         )}

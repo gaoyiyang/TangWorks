@@ -16,8 +16,11 @@ export interface LinkSpan {
 // A URL ends at whitespace, quotes and brackets, and at CJK text or full-width punctuation: Chinese
 // runs on without a space after it.
 const URL_END = "\\s<>\"'`\\u3000-\\u9fff\\uff00-\\uffef";
-// The label may hold `\]` (as `markdownLink` writes it); the URL no parentheses or spaces.
-const MARKDOWN_LINK = new RegExp(`\\[((?:\\\\.|[^\\]\\\\\\n]){1,300})\\]\\((https?:\\/\\/[^${URL_END}()]+)\\)`, "g");
+// The label may hold `\]` (as `markdownLink` writes it); the URL supports web links and TangWorks agent/session mentions.
+const MARKDOWN_LINK = new RegExp(
+  `\\[((?:\\\\.|[^\\]\\\\\\n]){1,300})\\]\\(((?:https?|tangworks|codeg):\\/\\/[^${URL_END}()]+)\\)`,
+  "g",
+);
 // Not inside a word or a path (no lookbehind: older WebKit cannot parse it).
 const BARE_URL = new RegExp(`(^|[^\\w/@.-])(https?:\\/\\/[^${URL_END}]+)`, "gi");
 
@@ -42,7 +45,7 @@ export function linkSpans(text: string): LinkSpan[] {
   return [...out, ...bare].sort((a, b) => a.from - b.from);
 }
 
-export type LinkKind = "pr" | "issue" | "commit" | "web";
+export type LinkKind = "pr" | "issue" | "commit" | "agent" | "session" | "web";
 
 export interface LinkInfo {
   kind: LinkKind;
@@ -50,10 +53,24 @@ export interface LinkInfo {
   text: string;
 }
 
+/** Parses `tangworks://agent/<provider>` or `tangworks://session/<id>` (and `codeg://` aliases). */
+export function collabLinkTarget(
+  url: string,
+): { kind: "agent"; provider: string } | { kind: "session"; sessionId: string } | null {
+  const agent = /^(?:tangworks|codeg):\/\/agent\/([A-Za-z0-9_-]+)/.exec(url);
+  if (agent) return { kind: "agent", provider: agent[1]! };
+  const session = /^(?:tangworks|codeg):\/\/session\/([^/?#]+)/.exec(url);
+  if (session) return { kind: "session", sessionId: decodeURIComponent(session[1]!) };
+  return null;
+}
+
 const repoName = (repo: string) => repo.split("/").pop() || repo;
 
 /** How a link is shown as a chip. */
 export function linkInfo(url: string, label: string | null = null): LinkInfo {
+  const collab = collabLinkTarget(url);
+  if (collab?.kind === "agent") return { kind: "agent", text: label ?? `@${collab.provider}` };
+  if (collab?.kind === "session") return { kind: "session", text: label ?? `@${collab.sessionId.slice(0, 8)}` };
   const item = classifyUrl(url, true);
   if (item?.kind === "pr" || item?.kind === "issue") {
     // A Linear issue (no number) is named by its own id.

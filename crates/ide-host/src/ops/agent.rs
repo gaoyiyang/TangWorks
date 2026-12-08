@@ -6,17 +6,17 @@ use crate::agent_secrets::{AgentSecrets, Kept};
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::{
     AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentChange, AgentChanges, AgentChangesView,
-    AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry,
-    AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryEntryPolicy,
-    AgentMemoryMode, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog,
-    AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider, AgentProviderMemoryPolicy,
-    AgentQueued, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentStatus, AgentTask,
-    AutoMemoryMode, AutomationRun, AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace,
-    CopilotAuthStatus, CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession,
-    InstallAgentPluginRequest, InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource,
-    McpImportSelection, McpProbeResult, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask,
-    PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionSchedule,
-    SkillsPolicy,
+    AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntriesPage,
+    AgentEntry, AgentEvent, AgentFeedbackItem, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog,
+    AgentMemoryEntryPolicy, AgentMemoryMode, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog,
+    AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider,
+    AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState,
+    AgentStatus, AgentTask, AskSessionRequest, AutoMemoryMode, AutomationRun, AutomationRunsPage, AutomationSnapshot,
+    AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput, CreateSessionScheduleInput,
+    CustomAgentInput, ExternalSession, InstallAgentPluginRequest, InstallRemoteSkillRequest, Isolation, LoginLaunch,
+    McpExternalSource, McpImportSelection, McpProbeResult, McpScope, McpServer, McpServerInput, McpTransport,
+    NewAgentTask, PromoteAgentMemoryInput, QuickMessage, RemoteSkillBrowseResult, RemoteSkillPreview,
+    SaveAutomationInput, SessionSchedule, SessionSearchHit, SkillsPolicy,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -589,6 +589,28 @@ pub async fn agent_entries(
     host.automations.route_entries(host, window, task, subagent).await
 }
 
+/// Paginated conversation slice (default 120 turns) starting from tail or before `before_turn`.
+#[command(trust = always)]
+pub async fn agent_entries_page(
+    host: &Host,
+    window: &str,
+    task: String,
+    subagent: Option<String>,
+    before_turn: Option<u32>,
+    limit: Option<u32>,
+) -> IdeResult<AgentEntriesPage> {
+    for proj in host.projects() {
+        if proj.agents.has_task(&task) {
+            let agents = proj.agents.clone();
+            let task_id = task.clone();
+            let sub = subagent.clone();
+            return blocking(move || agents.entries_page(&task_id, sub, before_turn, limit)).await;
+        }
+    }
+    let agents = host.project(window)?.agents.clone();
+    blocking(move || agents.entries_page(&task, subagent, before_turn, limit)).await
+}
+
 /// Sessions of the project on this machine that no task holds yet, newest first.
 #[command(trust = trusted)]
 pub async fn agent_external_sessions(host: &Host, window: &str) -> IdeResult<Vec<ExternalSession>> {
@@ -684,6 +706,12 @@ pub async fn agent_answer_question(
 #[command(trust = always)]
 pub fn agent_unqueue(host: &Host, window: &str, task: String, queued: String) -> IdeResult<AgentQueued> {
     host.project(window)?.agents.unqueue(&task, &queued)
+}
+
+/// Reorders queued messages in place according to `ordered_ids`.
+#[command(trust = always)]
+pub fn agent_reorder_queue(host: &Host, window: &str, task: String, ordered_ids: Vec<String>) -> IdeResult<()> {
+    host.project(window)?.agents.reorder_queue(&task, ordered_ids)
 }
 
 /// Sends a queued message now, interrupting the current turn.
@@ -949,6 +977,179 @@ pub fn agent_unarchive(host: &Host, window: &str, task: String) -> IdeResult<()>
         Some(mgr) => mgr.unarchive(&task),
         None => host.project(window)?.agents.unarchive(&task),
     }
+}
+
+/// Enqueues a turn-scoped pull-channel user steering note consumed by `check_user_feedback`.
+#[command(trust = trusted)]
+pub fn agent_queue_feedback(host: &Host, window: &str, task: String, text: String) -> IdeResult<AgentFeedbackItem> {
+    host.require_trust_if_project(window)?;
+    if let Some(mgr) = host.automations.authorized_local_manager(host, window, &task, true)? {
+        return mgr.queue_feedback(&task, text);
+    }
+    host.require_trust(window)?;
+    if let Ok(proj) = host.project(window)
+        && proj.agents.has_task(&task)
+    {
+        return proj.agents.queue_feedback(&task, text);
+    }
+    for proj in host.projects() {
+        if proj.agents.has_task(&task) {
+            return proj.agents.queue_feedback(&task, text);
+        }
+    }
+    host.project(window)?.agents.queue_feedback(&task, text)
+}
+
+/// Creates an interactive Ask side-conversation referencing an existing parent conversation.
+#[command(trust = trusted)]
+pub async fn agent_create_ask_session(host: &Host, window: &str, request: AskSessionRequest) -> IdeResult<AgentTask> {
+    host.require_trust_if_project(window)?;
+    if let Some(mgr) = host.automations.authorized_local_manager(host, window, &request.parent_task_id, true)? {
+        return mgr.create_ask_session(request).await;
+    }
+    host.require_trust(window)?;
+    if let Ok(proj) = host.project(window)
+        && proj.agents.has_task(&request.parent_task_id)
+    {
+        return proj.agents.create_ask_session(request).await;
+    }
+    for proj in host.projects() {
+        if proj.agents.has_task(&request.parent_task_id) {
+            return proj.agents.create_ask_session(request).await;
+        }
+    }
+    host.project(window)?.agents.create_ask_session(request).await
+}
+
+/// Detaches a child Ask or Delegation task so it becomes a standalone conversation.
+#[command(trust = always)]
+pub fn agent_detach_subsession(host: &Host, window: &str, task: String) -> IdeResult<AgentTask> {
+    if let Some(mgr) = host.automations.authorized_local_manager(host, window, &task, false)? {
+        return mgr.detach_subsession(&task);
+    }
+    if let Ok(proj) = host.project(window)
+        && proj.agents.has_task(&task)
+    {
+        return proj.agents.detach_subsession(&task);
+    }
+    for proj in host.projects() {
+        if proj.agents.has_task(&task) {
+            return proj.agents.detach_subsession(&task);
+        }
+    }
+    host.project(window)?.agents.detach_subsession(&task)
+}
+
+/// Updates colored tags attached to a session.
+#[command(trust = always)]
+pub fn agent_set_task_tags(host: &Host, window: &str, task: String, tags: Vec<String>) -> IdeResult<AgentTask> {
+    for proj in host.projects() {
+        if proj.agents.has_task(&task) {
+            return proj.agents.set_task_tags(&task, tags);
+        }
+    }
+    host.project(window)?.agents.set_task_tags(&task, tags)
+}
+
+/// Soft-deletes a session so it hides from active trees while staying recoverable.
+#[command(trust = always)]
+pub fn agent_soft_delete_task(host: &Host, window: &str, task: String) -> IdeResult<AgentTask> {
+    for proj in host.projects() {
+        if proj.agents.has_task(&task) {
+            return proj.agents.soft_delete_task(&task);
+        }
+    }
+    host.project(window)?.agents.soft_delete_task(&task)
+}
+
+/// Restores a soft-deleted session back into active lists.
+#[command(trust = always)]
+pub fn agent_restore_task(host: &Host, window: &str, task: String) -> IdeResult<AgentTask> {
+    for proj in host.projects() {
+        if proj.agents.has_task(&task) {
+            return proj.agents.restore_task(&task);
+        }
+    }
+    host.project(window)?.agents.restore_task(&task)
+}
+
+/// Moves a local session's associated project root across directories.
+#[command(trust = trusted)]
+pub fn agent_move_task_project(host: &Host, window: &str, task: String, project_root: IpcPath) -> IdeResult<AgentTask> {
+    host.require_trust(window)?;
+    for proj in host.projects() {
+        if proj.agents.has_task(&task) {
+            return proj.agents.move_task_project(&task, project_root.0);
+        }
+    }
+    host.project(window)?.agents.move_task_project(&task, project_root.0)
+}
+
+/// Cross-project SQLite FTS5 + in-memory session search (`⌘K`).
+#[command(trust = always)]
+pub async fn agent_search_sessions(
+    host: &Host,
+    query: String,
+    include_deleted: Option<bool>,
+    limit: Option<u32>,
+) -> IdeResult<Vec<SessionSearchHit>> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let show_deleted = include_deleted.unwrap_or(false);
+    let max_hits = limit.unwrap_or(40).clamp(1, 200) as usize;
+    let q_lower = trimmed.to_lowercase();
+    let mut out: Vec<SessionSearchHit> = Vec::new();
+    let mut seen = HashSet::new();
+
+    for proj in host.projects() {
+        for t in proj.agents.list_tasks() {
+            if !show_deleted && t.deleted_ms.is_some() {
+                continue;
+            }
+            if t.title.to_lowercase().contains(&q_lower)
+                || t.id.to_lowercase().contains(&q_lower)
+                || t.provider.to_lowercase().contains(&q_lower)
+                || t.tags.iter().any(|tag| tag.to_lowercase().contains(&q_lower))
+            {
+                seen.insert(t.id.clone());
+                out.push(SessionSearchHit {
+                    provider: t.provider,
+                    session_id: t.id,
+                    title: t.title,
+                    snippet: String::new(),
+                    cwd: Some(t.cwd.0.to_string_lossy().into_owned()),
+                    updated_ms: t.updated_ms,
+                    is_live: true,
+                    deleted_ms: t.deleted_ms,
+                });
+            }
+        }
+    }
+
+    let db_hits = ide_agent::workbench_db::search_sessions(&host.config_dir, trimmed, show_deleted, max_hits).await;
+    for hit in db_hits {
+        if seen.insert(hit.session_id.clone()) {
+            out.push(hit);
+        }
+    }
+    out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+    out.truncate(max_hits);
+    Ok(out)
+}
+
+/// Lists global Quick Messages stored in SQLite for instant Composer insertion.
+#[command(trust = always)]
+pub async fn agent_quick_messages_list(host: &Host) -> IdeResult<Vec<QuickMessage>> {
+    ide_agent::workbench_db::load_quick_messages(&host.config_dir).await.map_err(IdeError::internal)
+}
+
+/// Replaces global Quick Messages list (ordered via drag-drop in Settings).
+#[command(trust = always)]
+pub async fn agent_quick_messages_save(host: &Host, items: Vec<QuickMessage>) -> IdeResult<Vec<QuickMessage>> {
+    ide_agent::workbench_db::save_quick_messages(&host.config_dir, &items).await.map_err(IdeError::internal)?;
+    ide_agent::workbench_db::load_quick_messages(&host.config_dir).await.map_err(IdeError::internal)
 }
 
 #[command(trust = trusted)]
@@ -3036,12 +3237,15 @@ ide_command::domain!(
     agent_commands,
     agent_copilot_auth_status,
     agent_create,
+    agent_create_ask_session,
     agent_custom_import,
     agent_custom_remove,
     agent_custom_save,
     agent_delete,
+    agent_detach_subsession,
     agent_dismiss_interrupted,
     agent_entries,
+    agent_entries_page,
     agent_external_sessions,
     agent_fork,
     agent_fork_session,
@@ -3051,6 +3255,7 @@ ide_command::domain!(
     agent_import_session,
     agent_login_spawn,
     agent_mark_read,
+    agent_move_task_project,
     agent_mcp_discover_sources,
     agent_mcp_import,
     agent_mcp_import_selected,
@@ -3079,17 +3284,23 @@ ide_command::domain!(
     agent_probe,
     agent_prompt,
     agent_providers,
+    agent_queue_feedback,
+    agent_quick_messages_list,
+    agent_quick_messages_save,
     agent_reconcile_interrupted,
     agent_refresh_models,
     agent_registry_install,
     agent_registry_list,
     agent_registry_remove,
     agent_rename,
+    agent_reorder_queue,
     agent_respond,
+    agent_restore_task,
     agent_resume_all_interrupted,
     agent_resume_task,
     agent_rollback,
     agent_rollback_changes,
+    agent_search_sessions,
     agent_send_queued_now,
     agent_session_schedule_create,
     agent_session_schedule_delete,
@@ -3105,11 +3316,13 @@ ide_command::domain!(
     agent_set_memory_overrides,
     agent_set_recovery_window,
     agent_set_skill_overrides,
+    agent_set_task_tags,
     agent_skills_browse,
     agent_skills_install,
     agent_skills_list,
     agent_skills_preview,
     agent_skills_set_mode,
+    agent_soft_delete_task,
     agent_stop_background,
     agent_subscribe,
     agent_unarchive,

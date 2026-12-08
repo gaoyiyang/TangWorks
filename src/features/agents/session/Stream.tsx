@@ -6,7 +6,6 @@ import {
   copyMenuFor,
   EmptyState,
   Icon,
-  IconButton,
   selectableText,
   showContextMenu,
   Spinner,
@@ -28,6 +27,7 @@ import {
 } from "react";
 import { useAgentSettings } from "../agentSettings";
 import { clampSelectionToRow } from "./clampSelection";
+import { SelectionActionBubble } from "./SelectionActionBubble";
 import { ImageStrip } from "../ImageStrip";
 import {
   entriesKey,
@@ -42,7 +42,7 @@ import {
 } from "../model";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
-import { useAgents } from "../store";
+import { loadEarlierEntries, useAgents } from "../store";
 import { thoughtDurations } from "../timeline";
 import { conversationRows, isProcessEntry, rowEntries, type ConversationRow, type EntryRow } from "./conversationRows";
 import { FindBar } from "./FindBar";
@@ -259,6 +259,12 @@ interface StreamProps {
 
 /** Entries rendered at a time when a conversation opens at its end. */
 const ENTRY_BATCH = 40;
+/**
+ * Upper bound on painted entries when restoring a tab that was scrolled away from the end.
+ * Beyond it the offset lands at the top of the painted window and scrolling up loads earlier
+ * turns in batches, so a huge history is never painted (or jumped through) in one go.
+ */
+const MAX_RESTORED_ENTRIES = 400;
 /** How long a conversation stays behind other tabs before it drops the entries painted above its tail. */
 const HIDDEN_TRIM_MS = 30_000;
 
@@ -337,15 +343,23 @@ export function Stream({
   useSelectionBoundary(ref);
   const [openFolds] = useState(() => new Map<string, boolean>());
   const key = entriesKey(task.id, subagent?.id ?? null);
+  /** Paginated history: which turn the loaded window starts at, and whether earlier turns exist. */
+  const page = useAgents((s) => s.entryPages.get(key));
   const positions = useAgents.getState().scrollPositions;
   const position = useRef(positions.get(key) ?? { top: 0, stick: true });
   const restored = useRef(false);
+  /** Remembers whether this stream was on screen last render, to restore its offset when shown again. */
+  const wasVisible = useRef(visible);
   const previousLength = useRef(entries?.length ?? 0);
   /** Scrolled away from the end: offer one click back to the latest message. */
   const [away, setAway] = useState(false);
+  /** Turn number of the first visible row while scrolled away, for the `#n` jump capsule. */
+  const [visibleTurn, setVisibleTurn] = useState<number | null>(null);
   // Opened at the end, the last entries come first and the earlier ones follow in batches:
-  // reopening a long conversation paints at once. A kept offset needs them all.
-  const [shown, setShown] = useState(() => (positions.get(key)?.stick === false ? Infinity : ENTRY_BATCH));
+  // reopening a long conversation paints at once. A kept offset needs a window around it, but
+  // very long conversations must not paint their whole history on restore: past this cap the
+  // reader scrolls up batch by batch instead of jumping to the true top.
+  const [shown, setShown] = useState(() => (positions.get(key)?.stick === false ? MAX_RESTORED_ENTRIES : ENTRY_BATCH));
   const start = finding || !entries ? 0 : historyStart(entries, shown);
   const latest = useRef({ entries, start, visible });
   useLayoutEffect(() => {
@@ -395,14 +409,36 @@ export function Stream({
   // Earlier entries are prepended above the view: remember where the first painted row is
   // so the content stays put and the scrollbar doesn't jump under the pointer.
   const anchor = useRef<{ el: Element; top: number } | null>(null);
+  /** A previous 120-turn page is being fetched from the backend. */
+  const pageLoading = useRef(false);
+  /** Height before a server page is prepended, to keep the viewport on the same rows. */
+  const prependHeight = useRef<number | null>(null);
   const loadEarlier = useCallback(() => {
     const el = ref.current;
     const { start: currentStart, visible: isVisible } = latest.current;
-    if (!isVisible || !el || currentStart <= 0 || dragging.current || anchor.current) return;
-    const first = el.firstElementChild;
-    if (!position.current.stick && first) anchor.current = { el: first, top: first.getBoundingClientRect().top };
-    startTransition(() => setShown((n) => nextShownBatch(latest.current.entries, n)));
-  }, []);
+    if (!isVisible || !el || dragging.current || anchor.current) return;
+    if (currentStart > 0) {
+      const first = el.firstElementChild;
+      if (!position.current.stick && first) anchor.current = { el: first, top: first.getBoundingClientRect().top };
+      startTransition(() => setShown((n) => nextShownBatch(latest.current.entries, n)));
+      return;
+    }
+    // Everything loaded is painted: pull the previous 120 turns from the backend. Long
+    // conversations therefore never paint their whole history in one jump.
+    if (!page?.hasMore || pageLoading.current) return;
+    pageLoading.current = true;
+    prependHeight.current = el.scrollHeight;
+    void loadEarlierEntries(task.id, subagent?.id ?? null, page.startTurn)
+      .then((added) => {
+        if (added > 0) setShown((n) => n + added);
+      })
+      .catch(() => {
+        prependHeight.current = null;
+      })
+      .finally(() => {
+        pageLoading.current = false;
+      });
+  }, [page, subagent?.id, task.id]);
   const loadTimer = useRef<number | null>(null);
   /** Load the next batch once the user stops scrolling near the top. */
   const loadWhenStill = useCallback(() => {
@@ -560,7 +596,11 @@ export function Stream({
     if (!el || entries === null || !visible) return;
     const truncated = entries.length < previousLength.current;
     // A message the user just sent: back to the end, where it shows, wherever they had scrolled.
-    const sent = previousLength.current > 0 && entries.slice(previousLength.current).some((e) => e.type === "user");
+    // A page prepended from the backend also grows the array, but its tail is old history: don't
+    // mistake those user messages for a new send and jump to the end.
+    const prepending = prependHeight.current !== null;
+    const sent =
+      !prepending && previousLength.current > 0 && entries.slice(previousLength.current).some((e) => e.type === "user");
     previousLength.current = entries.length;
     if (sent) {
       scrollingUp.current = false;
@@ -582,6 +622,8 @@ export function Stream({
   }, [entries, visible, key, positions, setSlack]);
   useLayoutEffect(() => {
     const el = ref.current;
+    const becameVisible = visible && !wasVisible.current;
+    wasVisible.current = visible;
     if (!el || entries === null || !visible) return;
     if (position.current.stick) {
       if (!dragging.current) {
@@ -597,7 +639,9 @@ export function Stream({
       }
     } else {
       trimSlack();
-      if (!restored.current) scrollStreamTo(el, position.current.top);
+      // Restore once when the tab opens, and again whenever it comes back from behind another
+      // tab: WebKit drops the offset of a hidden scroller, which used to look like a jump to top.
+      if (!restored.current || becameVisible) scrollStreamTo(el, position.current.top);
     }
     restored.current = true;
     updateJumpVisibility(el);
@@ -614,13 +658,26 @@ export function Stream({
     updateJumpVisibility(scroller);
   });
   useLayoutEffect(() => {
+    // A whole 120-turn page was prepended from the backend: keep the reader on the same rows.
+    const el = ref.current;
+    const before = prependHeight.current;
+    if (!el || before == null) return;
+    if (el.scrollHeight <= before + 1) return; // rows not painted yet; wait for the next commit
+    prependHeight.current = null;
+    el.scrollTop += el.scrollHeight - before;
+    position.current = { top: el.scrollTop, stick: false };
+    positions.set(key, position.current);
+    updateJumpVisibility(el);
+  }, [entries, key, positions, updateJumpVisibility]);
+  useLayoutEffect(() => {
     holdShownRow();
   });
   useEffect(() => {
     // A row also changes height on its own (a reasoning folding when its turn moves on, text
-    // revealed at a pace, an image loading): before it paints.
+    // revealed at a pace, an image loading): before it paints. Hidden tabs observe nothing,
+    // so many open conversations do not keep thousands of rows under a ResizeObserver.
     const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!el || !visible || typeof ResizeObserver === "undefined") return;
     const resize = new ResizeObserver(() => holdShownRow());
     const watch = () => {
       for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}`)) resize.observe(row);
@@ -632,7 +689,7 @@ export function Stream({
       rows.disconnect();
       resize.disconnect();
     };
-  }, [holdShownRow]);
+  }, [holdShownRow, visible]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -647,7 +704,9 @@ export function Stream({
     observer.observe(el);
     return () => {
       observer.disconnect();
-      if (restored.current) positions.set(key, { ...position.current, top: el.scrollTop });
+      // Keep the last known offset: a hidden tab's live scrollTop may already be 0, and writing
+      // that would lose where the reader was when they switch back.
+      if (restored.current) positions.set(key, position.current);
     };
   }, [key, loadWhenStill, positions, trimSlack, updateJumpVisibility]);
   /**
@@ -723,10 +782,18 @@ export function Stream({
     if (typeof el.scrollTo === "function") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     else el.scrollTop = el.scrollHeight;
     setAway(false);
+    setVisibleTurn(null);
     el.focus({ preventScroll: true });
   }, [setSlack]);
-  // Forks and undo apply to the task's own turns, not a subagent's conversation.
-  const turns = useMemo(() => (entries && !subagent ? turnNumbers(entries) : null), [entries, subagent]);
+  // Forks and undo apply to the task's own turns, not a subagent's conversation. A paginated
+  // window starts at `page.startTurn`, so display numbers stay absolute across loaded pages.
+  const turnOffset = page?.startTurn ?? 0;
+  const turns = useMemo(() => {
+    if (!entries || subagent) return null;
+    const map = turnNumbers(entries);
+    if (!turnOffset) return map;
+    return new Map(Array.from(map, ([index, turn]) => [index, turn + turnOffset]));
+  }, [entries, subagent, turnOffset]);
   const replies = useMemo(() => (entries && !subagent ? replyTurns(entries) : null), [entries, subagent]);
   const times = useMemo(() => (entries && !subagent ? replyTimes(entries) : null), [entries, subagent]);
   const turnFiles = useMemo(
@@ -762,7 +829,7 @@ export function Stream({
         task={rowTask}
         entry={row.entry}
         turn={turns?.get(row.index) ?? null}
-        turnCount={turns?.size ?? 0}
+        turnCount={page?.totalTurns ?? turns?.size ?? 0}
         reply={replies?.get(row.index)}
         time={times?.get(row.index) ?? null}
         changedFiles={turnFiles?.get(row.index)}
@@ -806,6 +873,10 @@ export function Stream({
             }
             data-process={row.kind !== "entry" || row.entry.type !== "user" || undefined}
             data-author={authorHeaders.has(row.index) || undefined}
+            data-row-index={row.index}
+            data-row-turn={
+              row.kind === "entry" && row.entry.type === "user" ? (turns?.get(row.index) ?? undefined) : undefined
+            }
           >
             {authorHeaders.has(row.index) && (
               <div className={styles.agentAuthor}>
@@ -824,7 +895,7 @@ export function Stream({
           </div>
         );
       }),
-    [rows, authorHeaders, task.provider, agentName, renderConversationRow],
+    [rows, authorHeaders, task.provider, agentName, renderConversationRow, turns],
   );
   return (
     <OpenFolds.Provider value={openFolds}>
@@ -894,6 +965,15 @@ export function Stream({
               position.current = { top: el.scrollTop, stick };
               positions.set(key, position.current);
               updateJumpVisibility(el);
+              // The jump capsule shows which turn the reader is looking at (`#n`).
+              if (!position.current.stick) {
+                let row: Element | null = firstShownRow(el)?.row ?? null;
+                while (row && !row.getAttribute("data-row-turn")) row = row.previousElementSibling;
+                const next = row ? Number(row.getAttribute("data-row-turn")) : null;
+                setVisibleTurn((prev) => (prev === next ? prev : next));
+              } else {
+                setVisibleTurn(null);
+              }
               // Reached the top of what is painted: fetch the earlier entries, but only
               // once the drag has settled.
               if (loadTimer.current !== null) window.clearTimeout(loadTimer.current);
@@ -945,22 +1025,25 @@ export function Stream({
             )}
             <WorkingRow task={task} entries={entries} subagent={subagent} />
           </div>
-          {away && !!entries?.length && <JumpToLatest onJump={jumpToLatest} />}
+          {away && !!entries?.length && <JumpToLatest turn={visibleTurn} onJump={jumpToLatest} />}
+          <SelectionActionBubble containerRef={ref} taskId={task.id} archived={task.status === "archived"} />
         </div>
       </KeepFoldHeader.Provider>
     </OpenFolds.Provider>
   );
 }
 
-/** One click back to the stream's end. */
-function JumpToLatest({ onJump }: { onJump: () => void }) {
+/** One click back to the stream's end; `turn` names the row the reader is on (`#12`). */
+function JumpToLatest({ turn, onJump }: { turn: number | null; onJump: () => void }) {
   return (
-    <IconButton
-      className={styles.jumpToLatest}
+    <button
+      type="button"
+      className={clsx(styles.jumpToLatest, turn !== null && styles.jumpToLatestWithTurn)}
       title="Jump to Latest"
-      icon="arrow-down"
-      action="agents.jumpToLatest"
-      actionArg={{ onJump }}
-    />
+      onClick={onJump}
+    >
+      {turn !== null && <span className={styles.jumpTurn}>#{turn}</span>}
+      <Icon name="arrow-down" size={14} />
+    </button>
   );
 }

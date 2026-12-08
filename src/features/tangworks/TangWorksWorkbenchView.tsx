@@ -30,6 +30,7 @@ import type {
   McpProbeResult,
   McpServerStatus,
   McpServer_Serialize,
+  SessionSearchHit,
   WorkbenchProject,
   WorkbenchSnapshot,
   WorkbenchWorktree,
@@ -59,7 +60,7 @@ import {
   type MenuItem,
   type TabItem,
 } from "@/ui";
-import { fileIconName, isIconName, themedFolderIconName, useFileIconRevision } from "@/ui/icons";
+import { fileIconName, themedFolderIconName, useFileIconRevision } from "@/ui/icons";
 import {
   EditorShownProvider,
   ToolWindowShownProvider,
@@ -77,7 +78,17 @@ import {
   setRememberedStartupMode,
   useTangWorksMode,
 } from "@/workbench/tangworksMode";
-import { useAgents } from "@/features/agents/store";
+import { localBranchName, normWorkspacePath, worktreeHoldingBranch } from "@/workbench/worktreeTargets";
+import {
+  detachSubsession,
+  moveTaskProject,
+  restoreTask,
+  setTaskTags,
+  softDeleteTask,
+  useAgents,
+} from "@/features/agents/store";
+import { agentBrandIcon, shortAge } from "./agentMeta";
+import { SessionSearchPalette } from "./SessionSearchPalette";
 import { CodegAgentsPanel } from "./CodegAgentsPanel";
 import { CodegImportSessionsPanel } from "./CodegImportSessionsPanel";
 import { SessionDetailsPanel } from "./SessionDetailsPanel";
@@ -184,29 +195,47 @@ function normPath(p: string | null | undefined): string {
   return p ? normWorkbenchPath(p) : "";
 }
 
-function agentBrandIcon(providerId: string): string {
-  const alias: Record<string, string> = {
-    "claude-acp": "claude",
-    "codex-acp": "codex",
-    "kimi-code": "kimi",
-    "opencode-v2": "opencode",
-    antigravity: "antigravity-acp",
-    codebuddy: "codebuddy-code",
-    grok: "grok-build",
-    pi: "pi-acp",
-  };
-  const key = alias[providerId] ?? (providerId.startsWith("hermes-") ? "hermes" : providerId);
-  return isIconName(`agent-${key}`) ? `agent-${key}` : "toolwindow-agents";
-}
+/** 会话彩色标签圆点：语义色 -> CSS Module 类（避免运行时拼接类名）。 */
+const SESSION_TAG_DOT: Record<WorkbenchColorTag, string | undefined> = {
+  blue: styles.sessionTagBlue,
+  green: styles.sessionTagGreen,
+  amber: styles.sessionTagAmber,
+  purple: styles.sessionTagPurple,
+  rose: styles.sessionTagRose,
+  cyan: styles.sessionTagCyan,
+};
 
-function shortAge(ms: number | null | undefined): string {
-  if (!ms || !Number.isFinite(ms)) return "";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSec < 60) return "now";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
-  if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)}d`;
-  return `${Math.floor(diffSec / (86400 * 30))}mo`;
+/**
+ * 左侧项目树真正关心的任务字段签名。
+ *
+ * Agent 每推一段输出就可能带一次 usage / stats 更新，任务对象会整体换新；若工作台直接订阅
+ * `s.tasks`，这棵大树会在所有会话流式输出时反复重渲染。用「树相关字段」的稳定签名做选择器，
+ * usage 类更新就不会再推动侧栏重绘，输入与切换会话也就不会跟着卡。
+ */
+const TREE_TASK_SIGNATURE = new WeakMap<AgentTask, string>();
+
+function treeTaskSignature(t: AgentTask): string {
+  const cached = TREE_TASK_SIGNATURE.get(t);
+  if (cached) return cached;
+  const signature = JSON.stringify([
+    t.id,
+    t.title,
+    t.status,
+    t.provider,
+    t.updatedMs,
+    t.createdMs,
+    t.cwd,
+    t.projectRoot,
+    t.parentTaskId,
+    t.relation,
+    t.tags,
+    t.deletedMs,
+    t.branch,
+    t.base,
+    t.error,
+  ]);
+  TREE_TASK_SIGNATURE.set(t, signature);
+  return signature;
 }
 
 function slugBranch(branch: string): string {
@@ -384,7 +413,13 @@ export function TangWorksWorkbenchView() {
   const project = useProject((s) => s.project);
   // 实时订阅原生 useAgents 任务表，新发起的对话（如 agy / claude / codex）毫秒级立刻出现在左侧项目树与聊天/最近栏
   const liveStoreLoaded = useAgents((s) => s.loaded);
-  const liveStoreTasks = useAgents((s) => s.tasks);
+  // 只跟踪树相关字段的签名；usage / 统计等高频更新不触发整棵工作台重绘。
+  const liveStoreTaskSignature = useAgents((s) => {
+    let signature = "";
+    for (const t of s.tasks.values()) signature += `${treeTaskSignature(t)}\n`;
+    return signature;
+  });
+  const liveStoreTasks = useMemo(() => useAgents.getState().tasks, [liveStoreTaskSignature]);
   const targetProjectRoot = useTangWorksMode((s) => s.targetProjectRoot);
   const targetBranch = useTangWorksMode((s) => s.targetBranch);
   const standaloneChatRoot = useTangWorksMode((s) => s.standaloneChatRoot);
@@ -409,6 +444,7 @@ export function TangWorksWorkbenchView() {
   const [treeQuery, setTreeQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [expandedWorktrees, setExpandedWorktrees] = useState<Record<string, boolean>>({});
+  const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>({});
   const [limitMenuOpen, setLimitMenuOpen] = useState(false);
   const [addingFolder, setAddingFolder] = useState(false);
   const [folderNotice, setFolderNotice] = useState<string | null>(null);
@@ -416,6 +452,11 @@ export function TangWorksWorkbenchView() {
   const [justAddedPath, setJustAddedPath] = useState<string | null>(null);
   const [importingId, setImportingId] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  // `⌘K` 全局会话检索弹窗（实时任务 + SQLite FTS5 历史正文）
+  const [searchOpen, setSearchOpen] = useState(false);
+  // 「定位到当前所选」：先展开目录树，再滚动到活动会话并短暂高亮
+  const [locateRowId, setLocateRowId] = useState<string | null>(null);
+  const [locateFlashId, setLocateFlashId] = useState<string | null>(null);
   // 重命名会话弹窗状态（对齐 Codeg 会话右键重命名交互）
   const [renameTarget, setRenameTarget] = useState<AgentTask | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -438,6 +479,7 @@ export function TangWorksWorkbenchView() {
   const deletedExternalIds = useWorkbenchGroups((s) => s.deletedExternalIds);
   const archivedAt = useWorkbenchGroups((s) => s.archivedAt);
   const showArchivedSessions = useWorkbenchGroups((s) => s.showArchivedSessions);
+  const showDeletedSessions = useWorkbenchGroups((s) => s.showDeletedSessions);
   const autoArchiveDays = useWorkbenchGroups((s) => s.autoArchiveDays);
   const autoDeleteArchivedDays = useWorkbenchGroups((s) => s.autoDeleteArchivedDays);
   const projectColors = useWorkbenchGroups((s) => s.projectColors);
@@ -457,8 +499,10 @@ export function TangWorksWorkbenchView() {
   const archiveExternal = useWorkbenchGroups((s) => s.archiveExternal);
   const unarchiveExternal = useWorkbenchGroups((s) => s.unarchiveExternal);
   const deleteArchivedExternal = useWorkbenchGroups((s) => s.deleteArchivedExternal);
+  const restoreDeletedExternal = useWorkbenchGroups((s) => s.restoreDeletedExternal);
   const markLiveArchived = useWorkbenchGroups((s) => s.markLiveArchived);
   const setShowArchivedSessions = useWorkbenchGroups((s) => s.setShowArchivedSessions);
+  const setShowDeletedSessions = useWorkbenchGroups((s) => s.setShowDeletedSessions);
   const setAutoArchiveDays = useWorkbenchGroups((s) => s.setAutoArchiveDays);
   const setAutoDeleteArchivedDays = useWorkbenchGroups((s) => s.setAutoDeleteArchivedDays);
   const setProjectColor = useWorkbenchGroups((s) => s.setProjectColor);
@@ -471,6 +515,8 @@ export function TangWorksWorkbenchView() {
   const setLeftSidebarWidth = useWorkbenchGroups((s) => s.setLeftSidebarWidth);
   const setRightInspectorOpen = useWorkbenchGroups((s) => s.setRightInspectorOpen);
   const setRightInspectorWidth = useWorkbenchGroups((s) => s.setRightInspectorWidth);
+  const tabMultipleRows = useWorkbenchGroups((s) => s.tabMultipleRows);
+  const setTabMultipleRows = useWorkbenchGroups((s) => s.setTabMultipleRows);
   const gridRef = useRef<HTMLDivElement>(null);
   const centerRef = useRef<HTMLElement>(null);
 
@@ -936,6 +982,8 @@ export function TangWorksWorkbenchView() {
     const tasksByPath = new Map<string, AgentTask[]>();
     for (const task of tasks) {
       if (!showArchivedSessions && task.status === "archived") continue;
+      // 软删除会话默认不出现在活动树里，只有显式打开「显示已删除」后才展示以便恢复
+      if (task.deletedMs != null && !showDeletedSessions) continue;
       const key = normPath(task.cwd || task.projectRoot);
       const list = tasksByPath.get(key) ?? [];
       list.push(task);
@@ -984,7 +1032,7 @@ export function TangWorksWorkbenchView() {
 
         const visibleExt = wt.externalSessions.filter((s) => {
           const extKey = `${s.provider}:${s.sessionId}`;
-          if (deletedExtSet.has(extKey)) return false;
+          if (deletedExtSet.has(extKey) && !showDeletedSessions) return false;
           return showArchivedSessions || !archivedExtSet.has(extKey);
         });
 
@@ -1056,6 +1104,7 @@ export function TangWorksWorkbenchView() {
     pinnedWorktrees,
     projectOrder,
     showArchivedSessions,
+    showDeletedSessions,
     treeQuery,
     visibleProjects,
   ]);
@@ -1065,10 +1114,11 @@ export function TangWorksWorkbenchView() {
     const q = treeQuery.trim().toLowerCase();
     const list = allTasks
       .filter((t) => showArchivedSessions || t.status !== "archived")
+      .filter((t) => showDeletedSessions || t.deletedMs == null)
       .filter((t) => !q || t.title.toLowerCase().includes(q) || t.provider.toLowerCase().includes(q))
       .sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
     return !q && recentSessionLimit > 0 ? list.slice(0, recentSessionLimit) : list;
-  }, [allTasks, recentSessionLimit, showArchivedSessions, treeQuery]);
+  }, [allTasks, recentSessionLimit, showArchivedSessions, showDeletedSessions, treeQuery]);
 
   /** Codeg「最近」分区：跨全部项目与 Worktree 最近 N 条会话（按配置决定是否包含已归档会话） */
   const recentTimeline = useMemo(() => {
@@ -1102,6 +1152,7 @@ export function TangWorksWorkbenchView() {
     for (const task of allTasks) {
       const archived = task.status === "archived";
       if (!showArchivedSessions && archived) continue;
+      if (task.deletedMs != null && !showDeletedSessions) continue;
       items.push({
         kind: "live",
         key: `live:${task.id}`,
@@ -1141,7 +1192,16 @@ export function TangWorksWorkbenchView() {
       .filter((it) => !q || it.title.toLowerCase().includes(q) || it.projectLabel.toLowerCase().includes(q))
       .sort((a, b) => b.updatedMs - a.updatedMs);
     return !q && recentSessionLimit > 0 ? sorted.slice(0, recentSessionLimit) : sorted;
-  }, [allTasks, archivedExtSet, deletedExtSet, recentSessionLimit, showArchivedSessions, treeQuery, visibleProjects]);
+  }, [
+    allTasks,
+    archivedExtSet,
+    deletedExtSet,
+    recentSessionLimit,
+    showArchivedSessions,
+    showDeletedSessions,
+    treeQuery,
+    visibleProjects,
+  ]);
 
   /** 按 Codeg 时间段分组的「最近」时间线 */
   const recentTimeGroups = useMemo(() => {
@@ -1166,6 +1226,68 @@ export function TangWorksWorkbenchView() {
     if (!activeTaskId) return null;
     return allTasks.find((t) => t.id === activeTaskId) ?? null;
   }, [activeTaskId, allTasks]);
+
+  /**
+   * 「定位到当前所选」：把活动会话所在的分组 / 项目 / 工作树全部展开、清空过滤，
+   * 再由下面的 effect 滚动到对应行并短暂高亮，解决长列表里找不到当前会话的问题。
+   */
+  const locateActiveSession = () => {
+    if (!activeTask) return;
+    const taskRoot = normPath(activeTask.cwd || activeTask.projectRoot);
+    const projectRootKey = normPath(activeTask.projectRoot);
+    let owner: WorkbenchProject | null = null;
+    let wtPath: string | null = null;
+    for (const p of visibleProjects) {
+      const wt =
+        p.worktrees.find((w) => normPath(w.path) === taskRoot) ??
+        p.worktrees.find((w) => normPath(w.path) === projectRootKey) ??
+        (normPath(p.path) === projectRootKey ? (p.worktrees.find((w) => w.main) ?? p.worktrees[0]) : undefined);
+      if (wt) {
+        owner = p;
+        wtPath = wt.path;
+        break;
+      }
+    }
+    // 被过滤掉的归档 / 软删除会话先临时显示出来，否则滚动目标根本不在 DOM 里
+    if (activeTask.status === "archived" && !showArchivedSessions) setShowArchivedSessions(true);
+    if (activeTask.deletedMs != null && !showDeletedSessions) setShowDeletedSessions(true);
+    setTreeQuery("");
+    setSectionsOpen((s) => ({ ...s, folders: true, chats: true, recent: true }));
+    const gid = owner ? groupAssignments[normPath(owner.path)] : undefined;
+    setCollapsed((prev) => {
+      const next = { ...prev };
+      if (gid) next[`g:${gid}`] = false;
+      if (owner) next[`p:${owner.path}`] = false;
+      if (wtPath) next[`w:${wtPath}`] = false;
+      return next;
+    });
+    // 工作树展开后不受「最近 N 条」截断影响，目标行一定会渲染
+    if (wtPath) setExpandedWorktrees((prev) => ({ ...prev, [`w:${wtPath}`]: true }));
+    if (activeTask.parentTaskId) {
+      setExpandedParents((prev) => ({ ...prev, [activeTask.parentTaskId!]: true }));
+    }
+    setLocateRowId(activeTask.id);
+  };
+
+  useEffect(() => {
+    if (!locateRowId) return;
+    const rows = gridRef.current?.querySelectorAll<HTMLElement>("[data-session-row]") ?? [];
+    const row = Array.from(rows).find((el) => el.getAttribute("data-session-row") === locateRowId);
+    if (!row) {
+      setLocateRowId(null);
+      return;
+    }
+    row.scrollIntoView({ block: "center", behavior: "smooth" });
+    setLocateFlashId(locateRowId);
+    setLocateRowId(null);
+  }, [locateRowId]);
+
+  // 高亮 1.8 秒后淡出，避免长期污染会话行状态
+  useEffect(() => {
+    if (!locateFlashId) return;
+    const timer = window.setTimeout(() => setLocateFlashId(null), 1800);
+    return () => window.clearTimeout(timer);
+  }, [locateFlashId]);
 
   // 订阅当前活跃会话的实时条目，传给右侧 Codeg 1:1 复刻的「会话详情」面板（计划任务 + 消息导航）
   const activeTaskEntries = useAgents((s) => (activeTaskId ? s.entries.get(activeTaskId) : undefined));
@@ -1408,12 +1530,23 @@ export function TangWorksWorkbenchView() {
   const handleCheckoutExistingBranch = async (branch: Branch) => {
     if (!activeOwnerProject) return;
     const targetPath = activeWorkspacePath || activeOwnerProject.path;
+    const localName = localBranchName(branch.name, branch.remote);
+    // 分支已被某个工作树占用时 Git 不允许再次 checkout；直接切到那个工作树，
+    // 与新任务页底部的分支选择器保持同一行为。
+    const existing = worktreeHoldingBranch([activeOwnerProject], targetPath, localName);
+    if (existing) {
+      if (normWorkspacePath(existing.path) !== normWorkspacePath(targetPath)) {
+        switchToExistingWorktree(activeOwnerProject, existing);
+      } else {
+        setWtMenuOpen(false);
+        setWtMenuQuery("");
+      }
+      return;
+    }
     setSwitchingBranchName(branch.name);
     setWtError(null);
     try {
       const next = await call(commands.workbenchGitCheckout(targetPath, branch.name, false, null));
-      const localName =
-        branch.remote && branch.name.includes("/") ? branch.name.slice(branch.name.indexOf("/") + 1) : branch.name;
       writeWorkbenchCache(next);
       setSnapshot(next);
       setTargetWorkspace(targetPath, localName);
@@ -1476,21 +1609,46 @@ export function TangWorksWorkbenchView() {
 
   const openLiveTask = async (task: AgentTask) => {
     setSessionError(null);
-    localTasksRef.current.set(task.id, task);
+    // 侧栏为性能只保留树相关快照：打开前取 store 里的最新任务，避免把旧 usage / 配置带回编辑器。
+    const current = useAgents.getState().tasks.get(task.id) ?? task;
+    localTasksRef.current.set(current.id, current);
     // 先把任务同步注入 OpenIDEA 原生 useAgents store，确保 SessionEditor 立即渲染完整对话历史而非空状态
-    await executeAction("agents.adoptTask", { task });
-    if (task.cwd || task.projectRoot) {
-      setTargetWorkspace(task.cwd || task.projectRoot || null, task.branch || task.base || null);
+    await executeAction("agents.adoptTask", { task: current });
+    if (current.cwd || current.projectRoot) {
+      setTargetWorkspace(current.cwd || current.projectRoot || null, current.branch || current.base || null);
     }
     const input: EditorInput = {
       kind: AGENT_SESSION_KIND,
-      key: `agent:${task.id}`,
-      data: { task: task.id, title: task.title },
+      key: `agent:${current.id}`,
+      data: { task: current.id, title: current.title },
     };
     setActiveCanvas(input);
     lastSeenActiveKeyRef.current = input.key;
     void maybeEditorService()?.openInput(input, { focus: true });
   };
+
+  // 响应桌面宠物点击活跃会话发出的跨组件切换事件，直接切换到目标会话
+  const openLiveTaskRef = useRef(openLiveTask);
+  const allTasksRef = useRef(allTasks);
+  useEffect(() => {
+    openLiveTaskRef.current = openLiveTask;
+    allTasksRef.current = allTasks;
+  });
+  useEffect(() => {
+    const onFocusTask = (ev: Event) => {
+      const taskId = (ev as CustomEvent<{ taskId?: string }>).detail?.taskId;
+      if (!taskId) return;
+      const target =
+        allTasksRef.current.find((t) => t.id === taskId) ??
+        useAgents.getState().tasks.get(taskId) ??
+        localTasksRef.current.get(taskId);
+      if (target) {
+        void openLiveTaskRef.current(target);
+      }
+    };
+    window.addEventListener("tangworks:focus-task", onFocusTask);
+    return () => window.removeEventListener("tangworks:focus-task", onFocusTask);
+  }, []);
 
   const handleImportExternal = async (ext: ExternalSession, worktreeRoot: string) => {
     const key = `${ext.provider}:${ext.sessionId}`;
@@ -1528,6 +1686,43 @@ export function TangWorksWorkbenchView() {
     } finally {
       setImportingId(null);
     }
+  };
+
+  /**
+   * `⌘K` 搜索结果打开逻辑：
+   *  - 命中实时任务：软删除的会话先恢复再聚焦，避免打开一个「已消失」的标签；
+   *  - 命中外部历史会话：交给常规导入流程（先尝试工作台导入，失败退回原生导入）。
+   */
+  const openSearchHit = async (hit: SessionSearchHit) => {
+    const live = allTasks.find((t) => t.id === hit.sessionId) ?? useAgents.getState().tasks.get(hit.sessionId) ?? null;
+    if (live) {
+      if (hit.deletedMs != null) {
+        try {
+          const restored = await call(commands.agentRestoreTask(live.id));
+          useAgents.setState((s) => ({ tasks: new Map(s.tasks).set(restored.id, restored) }));
+          await openLiveTask(restored);
+        } catch (err) {
+          console.warn("restore session before open failed", err);
+          await openLiveTask(live);
+        }
+        return;
+      }
+      await openLiveTask(live);
+      return;
+    }
+    const root = hit.cwd ?? targetProjectRoot ?? project?.root ?? snapshot?.chatRoot ?? "";
+    if (!root) return;
+    await handleImportExternal(
+      {
+        provider: hit.provider,
+        sessionId: hit.sessionId,
+        title: hit.title,
+        cwd: hit.cwd ?? null,
+        updatedMs: hit.updatedMs,
+        inUse: false,
+      },
+      root,
+    );
   };
 
   const closeAgentTab = useCallback(
@@ -1732,6 +1927,79 @@ export function TangWorksWorkbenchView() {
   }, [renameTarget, renameValue, renamingTask]);
 
   /** 对齐 Codeg 的全量会话右键菜单：新建会话 / 重命名 / 会话详情 / 任务 Diff / 新窗口打开 / 复制 ID / 归档 / 删除 */
+  /** 6 种语义颜色标签的本地化名称（项目颜色与会话标签共用）。 */
+  const colorTagLabel = (c: WorkbenchColorTag): string => {
+    switch (c) {
+      case "blue":
+        return tx("Blue");
+      case "green":
+        return tx("Green");
+      case "amber":
+        return tx("Amber");
+      case "purple":
+        return tx("Purple");
+      case "rose":
+        return tx("Rose");
+      case "cyan":
+        return tx("Cyan");
+    }
+  };
+
+  // —— 会话标签 / 软删除 / 跨项目迁移：统一在本地 store 与工作台快照之间同步 ——
+  const handleSetTaskTags = async (task: AgentTask, tags: string[]) => {
+    try {
+      const updated = await setTaskTags(task.id, tags);
+      localTasksRef.current.set(updated.id, updated);
+    } catch (err) {
+      setSessionError(err instanceof Error ? err.message : String(err));
+      console.warn("set session tags failed", err);
+    }
+  };
+
+  const handleSoftDeleteTask = async (task: AgentTask) => {
+    try {
+      const updated = await softDeleteTask(task.id);
+      localTasksRef.current.set(updated.id, updated);
+      // 删除后如果它正是当前画布，保留标签页但提示可在「显示已删除」中找回
+      if (!showDeletedSessions)
+        setFolderNotice(tx("Conversation moved to Deleted. Enable “Deleted” in display settings to restore it."));
+    } catch (err) {
+      setSessionError(err instanceof Error ? err.message : String(err));
+      console.warn("soft delete session failed", err);
+    }
+  };
+
+  const handleRestoreDeletedTask = async (task: AgentTask): Promise<AgentTask | null> => {
+    try {
+      const updated = await restoreTask(task.id);
+      localTasksRef.current.set(updated.id, updated);
+      return updated;
+    } catch (err) {
+      setSessionError(err instanceof Error ? err.message : String(err));
+      console.warn("restore session failed", err);
+      return null;
+    }
+  };
+
+  const handleMoveTaskToProject = async (task: AgentTask, root: string) => {
+    if (!root || normPath(root) === normPath(task.projectRoot || task.cwd)) return;
+    try {
+      const updated = await moveTaskProject(task.id, root);
+      localTasksRef.current.set(updated.id, updated);
+      setFolderNotice(tx`Moved conversation to ${basename(root)}`);
+      void refreshWorkbench({ silent: true });
+    } catch (err) {
+      setSessionError(err instanceof Error ? err.message : String(err));
+      console.warn("move session to project failed", err);
+    }
+  };
+
+  /** 点击会话行：软删除的会话先恢复再打开，避免打开后仍处于「已删除」状态。 */
+  const openLiveTaskRow = async (task: AgentTask) => {
+    const target = task.deletedMs != null ? ((await handleRestoreDeletedTask(task)) ?? task) : task;
+    await openLiveTask(target);
+  };
+
   const buildLiveTaskContextMenu = (task: AgentTask, opts?: { fromTab?: boolean }): MenuItem[] => {
     const isArchived = task.status === "archived";
     const items: MenuItem[] = [];
@@ -1783,11 +2051,64 @@ export function TangWorksWorkbenchView() {
         run: () => void executeAction("agents.moveToNewWindow", task.id),
       });
     }
+    if (task.parentTaskId && (task.relation === "delegation" || task.relation === "ask")) {
+      items.push({
+        label: "Detach to Standalone Session",
+        icon: "undo",
+        run: () => void detachSubsession(task.id),
+      });
+    }
     items.push(
       {
         label: "Copy Session ID",
         icon: "copy",
         run: () => void copyText(task.id),
+      },
+      {
+        label: tx("Tags"),
+        icon: "tag",
+        submenu: [
+          ...WORKBENCH_COLOR_TAGS.map<MenuItem>((c) => {
+            const active = (task.tags ?? []).includes(c);
+            return {
+              id: `session-tag-${c}`,
+              label: colorTagLabel(c),
+              verbatim: true,
+              checked: active,
+              run: () =>
+                void handleSetTaskTags(
+                  task,
+                  active ? (task.tags ?? []).filter((t) => t !== c) : [...(task.tags ?? []), c],
+                ),
+            };
+          }),
+          ...((task.tags ?? []).length > 0
+            ? ([
+                { kind: "separator" },
+                {
+                  id: "session-tag-clear",
+                  label: tx("Clear Tags"),
+                  verbatim: true,
+                  run: () => void handleSetTaskTags(task, []),
+                },
+              ] satisfies MenuItem[])
+            : []),
+        ],
+      },
+      {
+        label: tx("Move to Project"),
+        icon: "diff-remove",
+        // 只能迁移到当前工作台里已纳管的其他项目根目录
+        disabled: visibleProjects.every((p) => normPath(p.path) === normPath(task.projectRoot || task.cwd)),
+        submenu: visibleProjects
+          .filter((p) => normPath(p.path) !== normPath(task.projectRoot || task.cwd))
+          .map<MenuItem>((p) => ({
+            id: `session-move-${p.path}`,
+            label: p.name,
+            verbatim: true,
+            icon: "folder",
+            run: () => void handleMoveTaskToProject(task, p.path),
+          })),
       },
       { kind: "separator" },
       isArchived
@@ -1802,11 +2123,20 @@ export function TangWorksWorkbenchView() {
             run: () => void handleArchiveLiveTask(task),
           },
       {
-        label: "Delete Conversation",
-        icon: "trash",
-        danger: true,
-        run: () => void handleDeleteArchivedLiveTask(task),
+        label: task.deletedMs != null ? tx("Restore Conversation") : tx("Delete Conversation (Recoverable)"),
+        icon: task.deletedMs != null ? "undo" : "trash",
+        run: () => void (task.deletedMs != null ? handleRestoreDeletedTask(task) : handleSoftDeleteTask(task)),
       },
+      ...(isArchived
+        ? ([
+            {
+              label: "Delete Permanently",
+              icon: "trash",
+              danger: true,
+              run: () => void handleDeleteArchivedLiveTask(task),
+            },
+          ] satisfies MenuItem[])
+        : []),
     );
     return items;
   };
@@ -1834,6 +2164,8 @@ export function TangWorksWorkbenchView() {
     const extToDelete: string[] = [];
 
     for (const task of allTasks) {
+      // 已软删除的会话由用户手动恢复，不参与自动归档/自动删除
+      if (task.deletedMs != null) continue;
       const busy = task.status === "running" || task.status === "starting" || task.status === "needsInput";
       const updatedMs = task.updatedMs ?? task.createdMs ?? 0;
       if (task.status === "archived") {
@@ -1997,22 +2329,7 @@ export function TangWorksWorkbenchView() {
     currentColor: WorkbenchColorTag | null,
     onPick: (color: WorkbenchColorTag | null) => void,
   ): MenuItem[] => {
-    const colorLabel = (c: WorkbenchColorTag): string => {
-      switch (c) {
-        case "blue":
-          return tx("Blue");
-        case "green":
-          return tx("Green");
-        case "amber":
-          return tx("Amber");
-        case "purple":
-          return tx("Purple");
-        case "rose":
-          return tx("Rose");
-        case "cyan":
-          return tx("Cyan");
-      }
-    };
+    const colorLabel = (c: WorkbenchColorTag): string => colorTagLabel(c);
     const items: MenuItem[] = WORKBENCH_COLOR_TAGS.map((c) => ({
       id: `color-${c}`,
       label: colorLabel(c),
@@ -2650,8 +2967,22 @@ export function TangWorksWorkbenchView() {
     return null;
   }, [activeCanvas.key, agentTabs.length, tx]);
 
+  /**
+   * 工作台内的 `⌘K`（Windows 为 `Ctrl+K`）只在「没有聚焦文本输入」时接管，
+   * 避免抢走编辑器查找下一条、终端输入等原有快捷键。
+   */
+  const onWorkbenchKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+    if (e.key.toLowerCase() !== "k") return;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setSearchOpen(true);
+  };
+
   return (
-    <div ref={gridRef} className={styles.workbench}>
+    <div ref={gridRef} className={styles.workbench} onKeyDownCapture={onWorkbenchKeyDown}>
       {/* 最左侧垂直工具导轨（对称右侧 Stripe：一键收起/展开左侧工作区 + 快捷入口） */}
       <nav className={styles.leftRail} aria-label={tx("Workspace navigation")}>
         <button
@@ -2760,6 +3091,13 @@ export function TangWorksWorkbenchView() {
             placeholder={tx("Filter projects, worktrees or sessions…")}
             aria-label={tx("Filter projects, worktrees or sessions…")}
           />
+          <IconButton
+            icon="locate"
+            title={tx("Locate current session")}
+            disabled={!activeTaskId}
+            onClick={locateActiveSession}
+          />
+          <IconButton icon="search" title={tx("Search all sessions (⌘K)")} onClick={() => setSearchOpen(true)} />
           <IconButton icon="sliders" title={tx("Session Display Limit")} onClick={() => setLimitMenuOpen((v) => !v)} />
           <IconButton
             icon="refresh"
@@ -2823,6 +3161,18 @@ export function TangWorksWorkbenchView() {
                 onClick={() => setShowArchivedSessions(!showArchivedSessions)}
               >
                 {showArchivedSessions ? <T>Enabled</T> : <T>Disabled</T>}
+              </button>
+            </div>
+            <div className={styles.limitCustomRow}>
+              <span>
+                <T>Show deleted sessions</T>
+              </span>
+              <button
+                type="button"
+                className={clsx(styles.limitChip, showDeletedSessions && styles.limitChipActive)}
+                onClick={() => setShowDeletedSessions(!showDeletedSessions)}
+              >
+                {showDeletedSessions ? <T>Enabled</T> : <T>Disabled</T>}
               </button>
             </div>
             <div className={styles.limitCustomRow}>
@@ -2990,7 +3340,6 @@ export function TangWorksWorkbenchView() {
                       className={clsx(
                         styles.treeRow,
                         isJustAdded && styles.justAddedRow,
-                        projRunningCount > 0 && styles.runningParentRow,
                         projDropPlace === "before" && styles.dropInsertBefore,
                         projDropPlace === "after" && styles.dropInsertAfter,
                         projColor && styles[`colorRow_${projColor}` as keyof typeof styles],
@@ -3026,7 +3375,6 @@ export function TangWorksWorkbenchView() {
                           >
                             <span className={styles.runningPulseDot} aria-hidden="true" />
                             <Spinner size={10} />
-                            {projRunningCount > 1 && <span>{projRunningCount}</span>}
                           </span>
                         )}
                         {worktrees.length > 1 && <span className={styles.miniCount}>{worktrees.length}</span>}
@@ -3079,7 +3427,6 @@ export function TangWorksWorkbenchView() {
                                 styles.treeRow,
                                 isSelectedTarget && styles.treeRowSelected,
                                 isWtJustAdded && styles.justAddedRow,
-                                wtRunningCount > 0 && styles.runningParentRow,
                               )}
                               onContextMenu={(e) => openWorktreeContextMenu(e, proj, wt)}
                             >
@@ -3096,7 +3443,6 @@ export function TangWorksWorkbenchView() {
                                   <span className={styles.runningBubble} title={tx("Running")}>
                                     <span className={styles.runningPulseDot} aria-hidden="true" />
                                     <Spinner size={10} />
-                                    {wtRunningCount > 1 && <span>{wtRunningCount}</span>}
                                   </span>
                                 )}
                                 {sessCount > 0 && <span className={styles.miniCount}>{sessCount}</span>}
@@ -3129,11 +3475,27 @@ export function TangWorksWorkbenchView() {
 
                             {!wtClosed &&
                               (() => {
+                                const liveById = new Map(liveTasks.map((t) => [t.id, t]));
+                                const childrenByParent = new Map<string, AgentTask[]>();
+                                const topLiveTasks: AgentTask[] = [];
+                                for (const t of liveTasks) {
+                                  if (
+                                    t.parentTaskId &&
+                                    (t.relation === "delegation" || t.relation === "ask") &&
+                                    liveById.has(t.parentTaskId)
+                                  ) {
+                                    const list = childrenByParent.get(t.parentTaskId) ?? [];
+                                    list.push(t);
+                                    childrenByParent.set(t.parentTaskId, list);
+                                  } else {
+                                    topLiveTasks.push(t);
+                                  }
+                                }
                                 const merged: Array<
                                   | { kind: "live"; updatedMs: number; task: AgentTask }
                                   | { kind: "ext"; updatedMs: number; ext: ExternalSession }
                                 > = [
-                                  ...liveTasks.map((task) => ({
+                                  ...topLiveTasks.map((task) => ({
                                     kind: "live" as const,
                                     updatedMs: task.updatedMs ?? task.createdMs ?? 0,
                                     task,
@@ -3150,79 +3512,150 @@ export function TangWorksWorkbenchView() {
                                 const visibleEntries = merged.slice(0, cap);
                                 const hiddenCount = merged.length - visibleEntries.length;
 
+                                const renderLiveTaskRow = (task: AgentTask, nestedChild = false) => {
+                                  const isActive = activeTaskId === task.id;
+                                  const isArchived = task.status === "archived";
+                                  const isDeleted = task.deletedMs != null;
+                                  const busy =
+                                    task.status === "running" ||
+                                    task.status === "starting" ||
+                                    task.status === "needsInput";
+                                  const children = nestedChild ? [] : (childrenByParent.get(task.id) ?? []);
+                                  const hasChildren = children.length > 0;
+                                  const childrenOpen =
+                                    !!expandedParents[task.id] ||
+                                    !!treeQuery.trim() ||
+                                    children.some((c) => c.id === activeTaskId);
+                                  return (
+                                    <div key={task.id}>
+                                      <div
+                                        className={clsx(
+                                          styles.sessionRowWrap,
+                                          isActive && styles.sessionRowWrapActive,
+                                          isArchived && styles.archivedMeta,
+                                          isDeleted && styles.deletedMeta,
+                                          locateFlashId === task.id && styles.sessionRowLocated,
+                                        )}
+                                        data-session-row={task.id}
+                                        onContextMenu={(e) => showLiveTaskContextMenu(e, task)}
+                                      >
+                                        <button
+                                          type="button"
+                                          className={clsx(styles.sessionRow, isActive && styles.sessionRowActive)}
+                                          title={task.title}
+                                          onClick={() => void openLiveTaskRow(task)}
+                                        >
+                                          <Icon
+                                            name={
+                                              nestedChild
+                                                ? task.relation === "ask"
+                                                  ? "help"
+                                                  : "branch"
+                                                : agentBrandIcon(task.provider)
+                                            }
+                                            size={13}
+                                          />
+                                          <span className={styles.sessionTitle}>{task.title}</span>
+                                          {(task.tags ?? []).map((tag) => {
+                                            const dot = SESSION_TAG_DOT[tag as WorkbenchColorTag];
+                                            return dot ? (
+                                              <span key={tag} className={clsx(styles.sessionTagDot, dot)} title={tag} />
+                                            ) : null;
+                                          })}
+                                          {isArchived && <span className={styles.pill}>{tx("Archived")}</span>}
+                                          {isDeleted && (
+                                            <span className={clsx(styles.pill, styles.pillDeleted)}>
+                                              {tx("Deleted")}
+                                            </span>
+                                          )}
+                                          {busy && <span className={clsx(styles.dot, styles.dotLive)} />}
+                                          <span className={styles.sessionAge}>{shortAge(task.updatedMs)}</span>
+                                        </button>
+                                        {hasChildren && (
+                                          <button
+                                            type="button"
+                                            className={styles.childToggle}
+                                            title={tx("Sub-sessions")}
+                                            aria-expanded={childrenOpen}
+                                            onClick={() =>
+                                              setExpandedParents((prev) => ({
+                                                ...prev,
+                                                [task.id]: !childrenOpen,
+                                              }))
+                                            }
+                                          >
+                                            <Icon name={childrenOpen ? "chevron-down" : "chevron-right"} size={11} />
+                                            <span>{children.length}</span>
+                                          </button>
+                                        )}
+                                        <div className={styles.rowHoverActions}>
+                                          {isDeleted ? (
+                                            <IconButton
+                                              icon="undo"
+                                              title={tx("Restore Conversation")}
+                                              onClick={() => void handleRestoreDeletedTask(task)}
+                                            />
+                                          ) : isArchived ? (
+                                            <>
+                                              <IconButton
+                                                icon="undo"
+                                                title={tx("Unarchive Conversation")}
+                                                onClick={() => void handleUnarchiveLiveTask(task)}
+                                              />
+                                              <IconButton
+                                                icon="close"
+                                                title={tx("Delete Archived Conversation")}
+                                                onClick={() => void handleDeleteArchivedLiveTask(task)}
+                                              />
+                                            </>
+                                          ) : (
+                                            <IconButton
+                                              icon="archive"
+                                              title={tx("Archive Conversation")}
+                                              onClick={() => void handleArchiveLiveTask(task)}
+                                            />
+                                          )}
+                                        </div>
+                                      </div>
+                                      {hasChildren && childrenOpen && (
+                                        <div className={styles.childSessionList}>
+                                          {children.map((child) => renderLiveTaskRow(child, true))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                };
+
                                 return (
                                   <div className={styles.sessionList}>
                                     {visibleEntries.map((entry) => {
                                       if (entry.kind === "live") {
-                                        const { task } = entry;
-                                        const isActive = activeTaskId === task.id;
-                                        const isArchived = task.status === "archived";
-                                        const busy =
-                                          task.status === "running" ||
-                                          task.status === "starting" ||
-                                          task.status === "needsInput";
-                                        return (
-                                          <div
-                                            key={task.id}
-                                            className={clsx(
-                                              styles.sessionRowWrap,
-                                              isActive && styles.sessionRowWrapActive,
-                                              isArchived && styles.archivedMeta,
-                                            )}
-                                            onContextMenu={(e) => showLiveTaskContextMenu(e, task)}
-                                          >
-                                            <button
-                                              type="button"
-                                              className={clsx(styles.sessionRow, isActive && styles.sessionRowActive)}
-                                              title={task.title}
-                                              onClick={() => void openLiveTask(task)}
-                                            >
-                                              <Icon name={agentBrandIcon(task.provider)} size={13} />
-                                              <span className={styles.sessionTitle}>{task.title}</span>
-                                              {isArchived && <span className={styles.pill}>{tx("Archived")}</span>}
-                                              {busy && <span className={clsx(styles.dot, styles.dotLive)} />}
-                                              <span className={styles.sessionAge}>{shortAge(task.updatedMs)}</span>
-                                            </button>
-                                            <div className={styles.rowHoverActions}>
-                                              {isArchived ? (
-                                                <>
-                                                  <IconButton
-                                                    icon="undo"
-                                                    title={tx("Unarchive Conversation")}
-                                                    onClick={() => void handleUnarchiveLiveTask(task)}
-                                                  />
-                                                  <IconButton
-                                                    icon="close"
-                                                    title={tx("Delete Archived Conversation")}
-                                                    onClick={() => void handleDeleteArchivedLiveTask(task)}
-                                                  />
-                                                </>
-                                              ) : (
-                                                <IconButton
-                                                  icon="archive"
-                                                  title={tx("Archive Conversation")}
-                                                  onClick={() => void handleArchiveLiveTask(task)}
-                                                />
-                                              )}
-                                            </div>
-                                          </div>
-                                        );
+                                        return renderLiveTaskRow(entry.task);
                                       }
                                       const { ext } = entry;
                                       const extKey = `${ext.provider}:${ext.sessionId}`;
                                       const isArchived = archivedExtSet.has(extKey);
+                                      const isDeleted = deletedExtSet.has(extKey);
                                       const busy = importingId === extKey;
                                       return (
                                         <div
                                           key={extKey}
-                                          className={clsx(styles.sessionRowWrap, isArchived && styles.archivedMeta)}
+                                          className={clsx(
+                                            styles.sessionRowWrap,
+                                            isArchived && styles.archivedMeta,
+                                            isDeleted && styles.deletedMeta,
+                                          )}
                                         >
                                           <button
                                             type="button"
                                             className={styles.sessionRow}
                                             title={`${ext.provider} · ${ext.title}`}
                                             disabled={busy}
-                                            onClick={() => void handleImportExternal(ext, wt.path)}
+                                            onClick={() => {
+                                              // 已删除的外部会话：先恢复再导入，避免导入后又从列表消失
+                                              if (isDeleted) restoreDeletedExternal(extKey);
+                                              void handleImportExternal(ext, wt.path);
+                                            }}
                                           >
                                             {busy ? (
                                               <Spinner size={12} />
@@ -3231,10 +3664,21 @@ export function TangWorksWorkbenchView() {
                                             )}
                                             <span className={styles.sessionTitle}>{ext.title}</span>
                                             {isArchived && <span className={styles.pill}>{tx("Archived")}</span>}
+                                            {isDeleted && (
+                                              <span className={clsx(styles.pill, styles.pillDeleted)}>
+                                                {tx("Deleted")}
+                                              </span>
+                                            )}
                                             <span className={styles.sessionAge}>{shortAge(ext.updatedMs)}</span>
                                           </button>
                                           <div className={styles.rowHoverActions}>
-                                            {isArchived ? (
+                                            {isDeleted ? (
+                                              <IconButton
+                                                icon="undo"
+                                                title={tx("Restore Conversation")}
+                                                onClick={() => restoreDeletedExternal(extKey)}
+                                              />
+                                            ) : isArchived ? (
                                               <>
                                                 <IconButton
                                                   icon="undo"
@@ -3363,7 +3807,6 @@ export function TangWorksWorkbenchView() {
                             <div
                               className={clsx(
                                 styles.treeRow,
-                                groupRunningCount > 0 && styles.runningParentRow,
                                 grpColor && styles[`colorRow_${grpColor}` as keyof typeof styles],
                               )}
                               onPointerDown={(e) => startPointerDrag(e, { kind: "group", id: bucket.id }, bucket.name)}
@@ -3392,7 +3835,6 @@ export function TangWorksWorkbenchView() {
                                   <span className={styles.runningBubble} title={tx("Running")}>
                                     <span className={styles.runningPulseDot} aria-hidden="true" />
                                     <Spinner size={10} />
-                                    {groupRunningCount > 1 && <span>{groupRunningCount}</span>}
                                   </span>
                                 )}
                                 <span className={styles.miniCount}>{bucket.entries.length}</span>
@@ -3467,7 +3909,9 @@ export function TangWorksWorkbenchView() {
                         styles.sessionRowWrap,
                         isActive && styles.sessionRowWrapActive,
                         isArchived && styles.archivedMeta,
+                        locateFlashId === task.id && styles.sessionRowLocated,
                       )}
+                      data-session-row={task.id}
                       onContextMenu={(e) => showLiveTaskContextMenu(e, task)}
                     >
                       <button
@@ -3629,7 +4073,9 @@ export function TangWorksWorkbenchView() {
                         styles.sessionRowWrap,
                         isActive && styles.sessionRowWrapActive,
                         item.archived && styles.archivedMeta,
+                        item.kind === "live" && locateFlashId === item.task.id && styles.sessionRowLocated,
                       )}
+                      data-session-row={item.kind === "live" ? item.task.id : undefined}
                     >
                       <button
                         type="button"
@@ -3760,67 +4206,9 @@ export function TangWorksWorkbenchView() {
                 const task = allTasks.find((t) => t.id === taskId);
                 return task ? buildLiveTaskContextMenu(task, { fromTab: true }) : [];
               }}
+              multipleRows={tabMultipleRows ?? undefined}
+              onToggleMultipleRows={() => setTabMultipleRows(!(tabMultipleRows ?? false))}
             />
-          </div>
-
-          <div className={styles.centerRightActionZone} role="toolbar" aria-label={tx("Workspace actions")}>
-            {activeTaskId && (
-              <>
-                <Button size="small" onClick={openActiveTaskChanges}>
-                  <T>Task Diff</T>
-                </Button>
-                {activeTask && activeTask.status !== "archived" && (
-                  <IconButton
-                    icon="archive"
-                    title={tx("Archive Conversation")}
-                    onClick={() => void handleArchiveLiveTask(activeTask)}
-                  />
-                )}
-                <IconButton
-                  icon="external-link"
-                  title={tx("Open in New Window")}
-                  onClick={() => void executeAction("agents.moveToNewWindow", activeTaskId)}
-                />
-              </>
-            )}
-            {isFilePreviewCanvas && activeCanvas.kind !== "cli" && (
-              <>
-                <WorkbenchTabLayoutActions inputKey={activeCanvas.key} />
-                {previewKeyState === activeCanvas.key && (
-                  <Button size="small" onClick={() => promotePreviewTab(activeCanvas.key)}>
-                    <T>Keep Tab</T>
-                  </Button>
-                )}
-                {activeCanvas.path && (
-                  <IconButton
-                    icon="toolwindow-agents"
-                    title={tx("Send to Agent")}
-                    onClick={() => void executeAction("agents.sendToAgent", [activeCanvas.path!])}
-                  />
-                )}
-              </>
-            )}
-            {activeCanvas.kind === "cli" && (
-              <IconButton
-                icon="chevron-down"
-                title={tx("Move to Terminal")}
-                onClick={() => {
-                  setBottomTerminalOpen(true);
-                  void executeAction("terminal.moveToToolWindow", activeCanvas.key);
-                }}
-              />
-            )}
-            {/* 右上角终端开关（对齐 Codeg 顶栏终端入口，控制底部可拆分终端抽屉） */}
-            <button
-              type="button"
-              className={clsx(styles.topTerminalToggle, bottomTerminalOpen && styles.topTerminalToggleActive)}
-              title={tx("Toggle Terminal")}
-              aria-label={tx("Toggle Terminal")}
-              aria-pressed={bottomTerminalOpen}
-              onClick={() => setBottomTerminalOpen((v) => !v)}
-            >
-              <Icon name="toolwindow-terminal" size={15} />
-            </button>
           </div>
         </div>
 
@@ -3897,6 +4285,66 @@ export function TangWorksWorkbenchView() {
               )}
             </div>
             <div className={styles.headerActions}>
+              <div className={styles.breadcrumbActionGroup} role="toolbar" aria-label={tx("Workspace actions")}>
+                {activeTaskId && (
+                  <>
+                    <Button size="small" onClick={openActiveTaskChanges}>
+                      <T>Task Diff</T>
+                    </Button>
+                    {activeTask && activeTask.status !== "archived" && (
+                      <IconButton
+                        icon="archive"
+                        title={tx("Archive Conversation")}
+                        onClick={() => void handleArchiveLiveTask(activeTask)}
+                      />
+                    )}
+                    <IconButton
+                      icon="external-link"
+                      title={tx("Open in New Window")}
+                      onClick={() => void executeAction("agents.moveToNewWindow", activeTaskId)}
+                    />
+                  </>
+                )}
+                {isFilePreviewCanvas && activeCanvas.kind !== "cli" && (
+                  <>
+                    <WorkbenchTabLayoutActions inputKey={activeCanvas.key} />
+                    {previewKeyState === activeCanvas.key && (
+                      <Button size="small" onClick={() => promotePreviewTab(activeCanvas.key)}>
+                        <T>Keep Tab</T>
+                      </Button>
+                    )}
+                    {activeCanvas.path && (
+                      <IconButton
+                        icon="toolwindow-agents"
+                        title={tx("Send to Agent")}
+                        onClick={() => void executeAction("agents.sendToAgent", [activeCanvas.path!])}
+                      />
+                    )}
+                  </>
+                )}
+                {activeCanvas.kind === "cli" && (
+                  <IconButton
+                    icon="chevron-down"
+                    title={tx("Move to Terminal")}
+                    onClick={() => {
+                      setBottomTerminalOpen(true);
+                      void executeAction("terminal.moveToToolWindow", activeCanvas.key);
+                    }}
+                  />
+                )}
+                {/* 底部终端抽屉开关（从顶栏迁移至工作区操作条，腾出顶部完整 Tab 栏空间） */}
+                <button
+                  type="button"
+                  className={clsx(styles.topTerminalToggle, bottomTerminalOpen && styles.topTerminalToggleActive)}
+                  title={tx("Toggle Terminal")}
+                  aria-label={tx("Toggle Terminal")}
+                  aria-pressed={bottomTerminalOpen}
+                  onClick={() => setBottomTerminalOpen((v) => !v)}
+                >
+                  <Icon name="toolwindow-terminal" size={14} />
+                </button>
+              </div>
+              <span className={styles.headerActionsSep} aria-hidden="true" />
               {isFilePreviewCanvas ? (
                 <>
                   <Button
@@ -4640,6 +5088,11 @@ export function TangWorksWorkbenchView() {
           }}
         />
       </Dialog>
+      <SessionSearchPalette
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onOpen={(hit) => void openSearchHit(hit)}
+      />
     </div>
   );
 }

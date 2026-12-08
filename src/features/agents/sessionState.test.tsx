@@ -1174,7 +1174,7 @@ describe("scrolling", () => {
     fireEvent.pointerDown(el);
     act(() =>
       useAgents.setState({
-        entries: new Map([["A", [...entries, ...entries.map((e, i) => ({ ...e, text: `New ${i}` }))]]]),
+        entries: new Map([["A", [...entries, ...entries.map((e, i) => ({ ...e, text: `New ${i}` }))] as AgentEntry[]]]),
       }),
     );
     el.scrollTop = 20;
@@ -1350,7 +1350,8 @@ describe("a pending question", () => {
     expect(within(card).getByText(question.replaceAll("\n", " "))).toBeInTheDocument();
     expect(screen.getAllByText(question.replaceAll("\n", " "))).toHaveLength(1);
     const answers = within(card).getAllByRole("button");
-    expect(answers.map((b) => b.textContent)).toEqual([
+    // 选项按钮带作用域副标签，主标签以无障碍名称断言
+    expect(answers.map((b) => b.getAttribute("aria-label"))).toEqual([
       "Ship it as is and record it (Recommended)",
       "Detect the request in code",
       "Skip",
@@ -1447,7 +1448,11 @@ describe("an asynchronous Codex question", () => {
     } as AgentEntry;
     act(() => useAgents.setState({ entries: new Map([["A", [asyncEntry, blocking]]]) }));
     expect(await screen.findByRole("form", { name: "Blocking question" })).toBeInTheDocument();
-    act(() => useAgents.setState({ entries: new Map([["A", [asyncEntry, { ...blocking, chosen: "Cancelled" }]]]) }));
+    act(() =>
+      useAgents.setState({
+        entries: new Map([["A", [asyncEntry, { ...blocking, chosen: "Cancelled" }] as AgentEntry[]]]),
+      }),
+    );
     const restored = await screen.findByRole("form", { name: "What deadline?" });
     expect(within(restored).getByPlaceholderText("Type your answer")).toHaveValue("Tomorrow");
   });
@@ -1804,8 +1809,8 @@ describe("a pending permission request above the composer", () => {
       "Decline and Stop",
     ]);
     expect(buttons.every((b) => b.tabIndex === 0)).toBe(true);
-    expect(buttons[1]?.textContent).toBe("Always Allow");
-    expect(buttons[1]?.title).toBe(options[1]?.name);
+    expect(buttons[1]?.getAttribute("aria-label")).toBe("Always Allow");
+    expect(buttons[1]?.title).toContain(options[1]?.name);
   });
 
   it.each(options)("sends the original $kind option id, then records it in the conversation", async (option) => {
@@ -1901,7 +1906,8 @@ describe("a pending permission request above the composer", () => {
       name: "codex wants to run a command",
     });
     const answers = within(line.querySelector<HTMLElement>(`.${styles.permissionAnswers}`)!).getAllByRole("button");
-    expect(answers.map((b) => b.textContent)).toEqual(["Allow Once", "Decline"]);
+    // 权限按钮现在带作用域副标签（如“仅本次调用”），用无障碍名称断言主标签
+    expect(answers.map((b) => b.getAttribute("aria-label"))).toEqual(["Allow Once", "Decline"]);
     fireEvent.click(answers[0]!);
     await waitFor(() => expect(backend.answers).toEqual([["A", 3, "once"]]));
     unmount();
@@ -1980,8 +1986,9 @@ describe("conversation loading", () => {
     backend.entryError = null;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Child answer")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.getByText("Answer A")).toBeInTheDocument();
+    expect(screen.queryByText("Child answer")).not.toBeInTheDocument();
   });
 
   it("reads a restored tab's conversation once the project's agents are connected", async () => {
@@ -2188,7 +2195,9 @@ describe("session state across tasks and hosts", () => {
     expect(stream().scrollTop).toBe(120);
     fireEvent.click(screen.getByRole("button", { name: /Explore task A/ }));
     await screen.findByText("Child answer");
-    expect(stream().scrollTop).toBe(70);
+    const streams = document.querySelectorAll<HTMLElement>(`.${styles.stream}`);
+    expect(streams[0]!.scrollTop).toBe(120);
+    expect(streams[1]!.scrollTop).toBe(70);
     view.rerender(<SessionEditor input={input("B")} />);
     await screen.findByText("Answer B");
     expect(stream().scrollTop).toBe(340);

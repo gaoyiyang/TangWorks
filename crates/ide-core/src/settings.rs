@@ -181,6 +181,63 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentAutomationSettings)]
     pub automations: AgentAutomationSettings,
+    /// Multi-agent delegation, live feedback pull channel, interactive questions, and session sharing (`[agents.collab]`).
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentCollabSettings)]
+    pub collab: AgentCollabSettings,
+    /// Custom conversation column width in pixels (`None` uses theme/fitWindowWidth default).
+    #[serde(default)]
+    #[specta(optional)]
+    pub chat_max_width_px: Option<u32>,
+}
+
+/// Multi-agent collaboration & sub-session tool settings (`[agents.collab]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentCollabSettings {
+    /// Master toggle for built-in collaboration MCP server (`tangworks-collab`).
+    pub enabled: bool,
+    /// Allow agents to spawn asynchronous delegated sub-sessions via `delegate_to_agent`.
+    pub delegation_enabled: bool,
+    /// Maximum nested delegation recursion depth allowed from root session (`1..=8`).
+    pub delegation_depth_limit: u32,
+    /// Per-parent memory budget (in MiB, `0` disables FIFO eviction) for completed delegation summaries.
+    pub delegation_cache_mb: u32,
+    /// Expose `check_user_feedback` pull-channel tool for live mid-turn user steering notes.
+    pub feedback_enabled: bool,
+    /// Expose `ask_user_question` companion tool and auto-approve its invocation wrapper.
+    pub ask_enabled: bool,
+    /// Expose `get_agent_session` across live in-memory and disk sessions.
+    pub sessions_enabled: bool,
+    /// Auto-approve read-only collaboration tools (`get_delegation_status`, `check_user_feedback`, `get_agent_session`) and `ask_user_question` without double permission prompts.
+    pub auto_approve_collab_tools: bool,
+}
+
+impl Default for AgentCollabSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            delegation_enabled: true,
+            delegation_depth_limit: 1,
+            delegation_cache_mb: 512,
+            feedback_enabled: true,
+            ask_enabled: true,
+            sessions_enabled: true,
+            auto_approve_collab_tools: true,
+        }
+    }
+}
+
+impl AgentCollabSettings {
+    /// Effective recursion depth limit clamped cleanly into `1..=8`.
+    pub fn clamped_depth_limit(&self) -> u32 {
+        self.delegation_depth_limit.clamp(1, 8)
+    }
+
+    /// True if any collaboration tool group is active when `enabled` is true.
+    pub fn any_tool_enabled(&self) -> bool {
+        self.enabled && (self.delegation_enabled || self.feedback_enabled || self.ask_enabled || self.sessions_enabled)
+    }
 }
 
 impl Default for AgentSettings {
@@ -215,6 +272,8 @@ impl Default for AgentSettings {
             memory: AgentMemorySettings::default(),
             plugins: AgentPluginSettings::default(),
             automations: AgentAutomationSettings::default(),
+            collab: AgentCollabSettings::default(),
+            chat_max_width_px: None,
         }
     }
 }

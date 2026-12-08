@@ -18,6 +18,8 @@ pub(crate) struct Timeline {
     plan: Option<usize>,
     /// Subagent cards, by the subagent's session id.
     cards: HashMap<String, usize>,
+    /// Context compaction boundary dividers, by compaction id.
+    compactions: HashMap<String, usize>,
     /// Session messages, by message id.
     messages: HashMap<String, usize>,
 }
@@ -40,6 +42,9 @@ impl Timeline {
                 AgentEntry::Plan { .. } => t.plan = Some(i),
                 AgentEntry::Subagent { id, .. } => {
                     t.cards.insert(id.clone(), i);
+                }
+                AgentEntry::Compaction { id, .. } => {
+                    t.compactions.insert(id.clone(), i);
                 }
                 _ => {}
             }
@@ -74,6 +79,66 @@ impl Timeline {
                     self.push(AgentEntry::Question { id, title: str_field(update, "title"), questions, chosen: None });
                 out.changed.push(index);
             }
+            "compaction" => {
+                let id = str_field(update, "compactionId");
+                if id.is_empty() {
+                    return out;
+                }
+                let trigger = str_field(update, "trigger");
+                let status = str_field(update, "status");
+                let pre_tokens = update.get("preTokens").and_then(Value::as_u64);
+                let post_tokens = update.get("postTokens").and_then(Value::as_u64);
+                let summary = update.get("summary").and_then(Value::as_str).map(str::to_owned);
+                let error = update.get("error").and_then(Value::as_str).map(str::to_owned);
+                let index = match self.compactions.get(&id).copied() {
+                    Some(existing) => {
+                        if let Some(AgentEntry::Compaction {
+                            trigger: t,
+                            status: st,
+                            pre_tokens: pre,
+                            post_tokens: post,
+                            summary: sum,
+                            error: err,
+                            ..
+                        }) = self.entries.get_mut(existing)
+                        {
+                            if !trigger.is_empty() {
+                                *t = trigger;
+                            }
+                            if !status.is_empty() {
+                                *st = status;
+                            }
+                            if pre_tokens.is_some() {
+                                *pre = pre_tokens;
+                            }
+                            if post_tokens.is_some() {
+                                *post = post_tokens;
+                            }
+                            if summary.is_some() {
+                                *sum = summary;
+                            }
+                            if error.is_some() {
+                                *err = error;
+                            }
+                        }
+                        existing
+                    }
+                    None => {
+                        let i = self.push(AgentEntry::Compaction {
+                            id: id.clone(),
+                            trigger: if trigger.is_empty() { "auto".into() } else { trigger },
+                            status: if status.is_empty() { "in_progress".into() } else { status },
+                            pre_tokens,
+                            post_tokens,
+                            summary,
+                            error,
+                        });
+                        self.compactions.insert(id, i);
+                        i
+                    }
+                };
+                out.changed.push(index);
+            }
             "agent_message_chunk" | "agent_thought_chunk" => {
                 let Some(text) = content_text(update.get("content")) else { return out };
                 out.changed.push(self.append_text(kind == "agent_thought_chunk", &text));
@@ -106,11 +171,17 @@ impl Timeline {
                 };
                 self.merge_tool(index, update);
                 out.changed.push(index);
+                if let Some(plan_idx) = self.maybe_update_plan_from_tool(index, update) {
+                    out.changed.push(plan_idx);
+                }
             }
             "tool_call_update" => {
                 let Some(&index) = self.tools.get(&str_field(update, "toolCallId")) else { return out };
                 self.merge_tool(index, update);
                 out.changed.push(index);
+                if let Some(plan_idx) = self.maybe_update_plan_from_tool(index, update) {
+                    out.changed.push(plan_idx);
+                }
             }
             "plan" => {
                 let items = update
@@ -122,20 +193,36 @@ impl Timeline {
                             .collect()
                     })
                     .unwrap_or_default();
-                let entry = AgentEntry::Plan { items };
-                let index = match self.plan {
-                    Some(i) => {
-                        self.entries[i] = entry;
-                        i
-                    }
-                    None => self.push(entry),
-                };
-                self.plan = Some(index);
+                let index = self.upsert_plan(items);
                 out.changed.push(index);
             }
             _ => {}
         }
         out
+    }
+
+    fn upsert_plan(&mut self, items: Vec<AgentPlanItem>) -> usize {
+        let entry = AgentEntry::Plan { items };
+        let index = match self.plan {
+            Some(i) => {
+                self.entries[i] = entry;
+                i
+            }
+            None => self.push(entry),
+        };
+        self.plan = Some(index);
+        index
+    }
+
+    /// 兼容 Google Antigravity (`update_steps` / `Run update_steps`)、Claude (`TodoWrite`)、
+    /// Codex (`update_plan`) 等不单独发送 ACP `plan` 事件的智能体：从工具调用 `rawInput` 提取步骤同步为 `AgentEntry::Plan`。
+    fn maybe_update_plan_from_tool(&mut self, tool_index: usize, update: &Value) -> Option<usize> {
+        let title = match &self.entries[tool_index] {
+            AgentEntry::Tool { title, .. } => title.as_str(),
+            _ => return None,
+        };
+        let items = extract_plan_items_from_tool(title, update)?;
+        Some(self.upsert_plan(items))
     }
 
     fn append_text(&mut self, thought: bool, text: &str) -> usize {
@@ -452,11 +539,124 @@ fn tail(mut text: String) -> String {
     text
 }
 
+fn normalize_plan_tool_name(title: &str) -> String {
+    let trimmed = title.trim();
+    let bare = trimmed.strip_prefix("Run ").or_else(|| trimmed.strip_prefix("run ")).unwrap_or(trimmed);
+    bare.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+fn normalize_plan_status(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "done" | "completed" | "complete" | "finished" | "success" => "completed".to_owned(),
+        "in_progress" | "inprogress" | "running" | "active" | "working" => "in_progress".to_owned(),
+        "skipped" | "cancelled" | "canceled" => "skipped".to_owned(),
+        "failed" | "error" => "failed".to_owned(),
+        _ => "pending".to_owned(),
+    }
+}
+
+/// 从 Antigravity `update_steps` / `Run update_steps`、Claude `TodoWrite`、Codex `update_plan`、
+/// Kimi `TodoList` 等工具的 `rawInput` 中解析出计划步骤列表。
+fn extract_plan_items_from_tool(title: &str, update: &Value) -> Option<Vec<AgentPlanItem>> {
+    let name = normalize_plan_tool_name(title);
+    if !matches!(name.as_str(), "updatesteps" | "todowrite" | "todolist" | "updateplan") {
+        return None;
+    }
+    let raw = update.get("rawInput")?;
+    let parsed_owned: Value;
+    let obj = match raw {
+        Value::Object(_) => raw,
+        Value::String(s) => {
+            parsed_owned = serde_json::from_str(s).ok()?;
+            &parsed_owned
+        }
+        _ => return None,
+    };
+    let arr = obj
+        .get("steps")
+        .or_else(|| obj.get("todos"))
+        .or_else(|| obj.get("plan"))
+        .or_else(|| obj.get("items"))
+        .and_then(Value::as_array)?;
+    let items: Vec<AgentPlanItem> = arr
+        .iter()
+        .filter_map(|item| {
+            let content = item
+                .get("title")
+                .or_else(|| item.get("content"))
+                .or_else(|| item.get("step"))
+                .and_then(Value::as_str)?
+                .trim();
+            if content.is_empty() {
+                return None;
+            }
+            let status = item
+                .get("status")
+                .and_then(Value::as_str)
+                .map(normalize_plan_status)
+                .unwrap_or_else(|| "pending".to_owned());
+            Some(AgentPlanItem { content: content.to_owned(), status })
+        })
+        .collect();
+    (!items.is_empty()).then_some(items)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::AgentImage;
     use serde_json::json;
+
+    #[test]
+    fn antigravity_update_steps_tool_call_populates_and_updates_plan() {
+        let mut t = Timeline::default();
+        let first = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "s1",
+            "title": "Run update_steps",
+            "kind": "other",
+            "status": "completed",
+            "rawInput": {
+                "steps": [
+                    { "title": "Tag v0.0.4", "status": "done" },
+                    { "title": "Fix timeout", "status": "in_progress" },
+                    { "title": "Verify build", "status": "pending" }
+                ]
+            }
+        });
+        t.apply(&first);
+        let plan_idx = t.plan.expect("plan should be created from Run update_steps");
+        assert_eq!(
+            t.entries[plan_idx],
+            AgentEntry::Plan {
+                items: vec![
+                    AgentPlanItem { content: "Tag v0.0.4".into(), status: "completed".into() },
+                    AgentPlanItem { content: "Fix timeout".into(), status: "in_progress".into() },
+                    AgentPlanItem { content: "Verify build".into(), status: "pending".into() },
+                ]
+            }
+        );
+
+        let second = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "s2",
+            "title": "update_steps",
+            "kind": "other",
+            "status": "completed",
+            "rawInput": "{\"steps\":[{\"title\":\"Tag v0.0.4\",\"status\":\"done\"},{\"title\":\"Fix timeout\",\"status\":\"done\"}]}"
+        });
+        t.apply(&second);
+        assert_eq!(t.plan, Some(plan_idx));
+        assert_eq!(
+            t.entries[plan_idx],
+            AgentEntry::Plan {
+                items: vec![
+                    AgentPlanItem { content: "Tag v0.0.4".into(), status: "completed".into() },
+                    AgentPlanItem { content: "Fix timeout".into(), status: "completed".into() },
+                ]
+            }
+        );
+    }
 
     #[test]
     fn asynchronous_questions_survive_turn_end_restart_and_duplicate_notifications() {

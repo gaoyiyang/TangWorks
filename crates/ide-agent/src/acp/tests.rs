@@ -483,20 +483,31 @@ fn item_plans_become_the_plan_and_others_are_left_to_their_tool_call() {
 }
 
 #[test]
-fn a_compaction_shows_as_a_tool_call() {
+fn a_compaction_emits_compaction_divider_with_summary() {
     let mut n = Normalizer::default();
     let mut t = Timeline::default();
     for u in [
-        json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress" }),
+        json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "trigger": "manual", "preTokens": 12000, "status": "in_progress" }),
         json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": { "type": "text", "text": "Fixed " } }),
         json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": { "type": "text", "text": "the lexer" } }),
-        json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed" }),
+        json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "postTokens": 3200, "status": "completed" }),
     ] {
         for v in n.normalize("s", &u) {
             t.apply(&v);
         }
     }
-    assert_eq!(tool(&t.entries[0]), ("Compact conversation", AgentToolStatus::Completed, Some("Fixed the lexer")));
+    assert_eq!(
+        t.entries,
+        vec![AgentEntry::Compaction {
+            id: "c1".into(),
+            trigger: "manual".into(),
+            status: "completed".into(),
+            pre_tokens: Some(12000),
+            post_tokens: Some(3200),
+            summary: Some("Fixed the lexer".into()),
+            error: None,
+        }]
+    );
 }
 
 #[test]

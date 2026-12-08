@@ -1,35 +1,59 @@
 /**
- * 锐唐阁 (TangWorks) 全局唯一独立桌面宠物悬浮窗（对齐 Codeg `PetWindow` + `usePetDrag`）：
+ * 锐唐阁 (TangWorks) 全局唯一独立桌面宠物悬浮窗（对齐 Codeg `PetWindow` + `PetBadge` + `PetPanel` + `usePetDrag`）：
  *  - 运行在独立透明、无边框、置顶、不占任务栏的 Tauri 窗口 (`tangworks-pet`) 中
+ *  - 实时订阅主工作台与编辑器窗口同步的活跃 Agent 会话状态：
+ *      · `needsInput` → `waiting` 等待提醒动画 + 琥珀色徽标
+ *      · `running` / `starting` → `running` 敲代码动画 + 蓝色运行数徽标
+ *      · 任务完成 → 自动播放 `jumping` 庆祝动画；任务失败 → 播放 `failed` 沮丧动画 + 红色异常徽标
+ *  - 点击右上角状态徽标原地向上展开「活跃会话面板」（自动扩展窗口并锚定桌宠屏幕位置不动），
+ *    点击任意会话即可一键唤起并聚焦 TangWorks 工作台窗口跳转到对应会话
  *  - 通过 Pointer Events + `getCurrentWindow().setPosition(PhysicalPosition)` 实现跨全屏/多显示器自由拖拽，
- *    拖动过程中不阻塞 JS 定时器，能够丝滑切换 `running_left` / `running_right` 奔跑动画
- *  - 短按触发开心跳跃、悬停触发挥手打招呼，右键菜单支持快速切换动作/缩放/隐藏
- *  - 与所有 IDE 窗口通过 `localStorage` `storage` 事件实时同步开关、皮肤与缩放
+ *    拖动过程中丝滑切换 `running_left` / `running_right` 奔跑动画；短按触发开心跳跃、空闲悬停挥手打招呼
  */
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import clsx from "clsx";
 import { invoke } from "@tauri-apps/api/core";
 import { LogicalSize, PhysicalPosition } from "@tauri-apps/api/dpi";
+import { emit, listen } from "@tauri-apps/api/event";
 import { Menu } from "@tauri-apps/api/menu";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getAllWebviewWindows } from "@tauri-apps/api/webviewWindow";
 import { useTx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
-import { ContextMenuHost, showContextMenu } from "@/ui";
+import { ContextMenuHost, Icon, T, showContextMenu } from "@/ui";
 import { SPRITE_FRAME_HEIGHT, SPRITE_FRAME_WIDTH, sumStateDurations, type PetState } from "./animation";
 import { PetSprite } from "./PetSprite";
+import {
+  buildMergedPetSessionsSnapshot,
+  PET_FOCUS_TASK_EVENT,
+  PET_ONESHOT_EVENT,
+  PET_SESSIONS_EVENT,
+  PET_SESSIONS_STORAGE_KEY,
+  type PetFocusTaskPayload,
+  type PetOneShotPayload,
+  type PetSessionsSnapshot,
+} from "./sessionSync";
 import { useDesktopPet } from "./store";
+import styles from "./DesktopPet.module.css";
 
 const CLICK_THRESHOLD_PX = 5;
 const DIRECTION_IDLE_MS = 160;
 const INTERACTION_LOOPS = 3;
 const JUMP_MS = sumStateDurations("jumping") * INTERACTION_LOOPS + 80;
 const WAVE_MS = sumStateDurations("waving") * INTERACTION_LOOPS + 80;
+const CELEBRATE_MS = sumStateDurations("jumping") * 3 + 80;
+const FAIL_MS = sumStateDurations("failed") * 2 + 80;
+
+const PANEL_MIN_WIDTH = 272;
+const PANEL_EXTRA_HEIGHT = 244;
 
 export function petWindowDimensions(scale: number): { width: number; height: number } {
   return {
@@ -51,25 +75,135 @@ export function DesktopPetWindow() {
   const [spriteUrl, setSpriteUrl] = useState<string | null>(null);
   const [dragState, setDragState] = useState<PetState | null>(null);
   const [interactionState, setInteractionState] = useState<PetState | null>(null);
+  const [oneShotState, setOneShotState] = useState<PetState | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [sessionSnapshot, setSessionSnapshot] = useState<PetSessionsSnapshot>(() => buildMergedPetSessionsSnapshot());
 
   const interactionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const oneShotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draggingRef = useRef(false);
   const dirIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 记录展开面板前桌宠的物理像素坐标，收起面板时精确还原回原位，不漂移
+  const collapsedAnchorRef = useRef<{ x: number; y: number } | null>(null);
 
   // 若用户在任意主窗口或设置窗口关闭了桌宠，则隐藏（而非销毁）窗口，保留已解码精灵图以便下次 0ms 秒出
   useEffect(() => {
     if (!enabled) {
+      queueMicrotask(() => setPanelOpen(false));
       void invoke("window_close_tangworks_pet").catch(() => void getCurrentWindow().hide());
     }
   }, [enabled]);
 
-  // 缩放比例变化时自动调整透明悬浮窗尺寸
+  // 订阅跨窗口活跃会话快照（Tauri 事件 + localStorage storage 双通道，确保零延迟且重启即恢复）
   useEffect(() => {
-    const { width, height } = petWindowDimensions(scale);
-    void getCurrentWindow()
-      .setSize(new LogicalSize(width, height))
+    let disposed = false;
+    let unlistenSessions: (() => void) | null = null;
+    let unlistenOneShot: (() => void) | null = null;
+
+    const refreshFromStorage = () => {
+      if (!disposed) setSessionSnapshot(buildMergedPetSessionsSnapshot());
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === PET_SESSIONS_STORAGE_KEY) refreshFromStorage();
+    };
+    window.addEventListener("storage", onStorage);
+    refreshFromStorage();
+
+    void Promise.all([
+      listen<PetSessionsSnapshot>(PET_SESSIONS_EVENT, (ev) => {
+        if (disposed || !ev.payload || !Array.isArray(ev.payload.sessions)) return;
+        setSessionSnapshot(ev.payload);
+      }),
+      listen<PetOneShotPayload>(PET_ONESHOT_EVENT, (ev) => {
+        if (disposed || draggingRef.current || !ev.payload?.kind) return;
+        const kind = ev.payload.kind;
+        const dur = kind === "failed" ? FAIL_MS : CELEBRATE_MS;
+        if (oneShotTimerRef.current) clearTimeout(oneShotTimerRef.current);
+        setOneShotState(kind);
+        oneShotTimerRef.current = setTimeout(() => {
+          setOneShotState(null);
+          oneShotTimerRef.current = null;
+        }, dur);
+      }),
+    ])
+      .then(([offSessions, offOneShot]) => {
+        if (disposed) {
+          offSessions();
+          offOneShot();
+        } else {
+          unlistenSessions = offSessions;
+          unlistenOneShot = offOneShot;
+        }
+      })
       .catch(() => {});
-  }, [scale]);
+
+    return () => {
+      disposed = true;
+      window.removeEventListener("storage", onStorage);
+      unlistenSessions?.();
+      unlistenOneShot?.();
+    };
+  }, []);
+
+  // 动态调整透明悬浮窗尺寸：收起时贴合精灵图，展开「活跃会话面板」时原地向上向左扩展且锚定桌宠不动
+  useEffect(() => {
+    const win = getCurrentWindow();
+    const { width: baseW, height: baseH } = petWindowDimensions(scale);
+
+    if (!panelOpen) {
+      const anchor = collapsedAnchorRef.current;
+      collapsedAnchorRef.current = null;
+      void (async () => {
+        await win.setSize(new LogicalSize(baseW, baseH)).catch(() => {});
+        if (anchor) {
+          await win.setPosition(new PhysicalPosition(anchor.x, anchor.y)).catch(() => {});
+        }
+      })();
+      return;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      const expandedW = Math.max(baseW, PANEL_MIN_WIDTH);
+      const expandedH = baseH + PANEL_EXTRA_HEIGHT;
+      try {
+        const [pos, sf] = await Promise.all([win.outerPosition(), win.scaleFactor()]);
+        if (cancelled) return;
+        const factor = Number.isFinite(sf) && sf > 0 ? sf : window.devicePixelRatio || 1;
+        if (!collapsedAnchorRef.current) {
+          collapsedAnchorRef.current = { x: pos.x, y: pos.y };
+        }
+        const anchor = collapsedAnchorRef.current;
+        const nextX = Math.max(0, Math.round(anchor.x - (expandedW - baseW) * factor));
+        const nextY = Math.max(0, Math.round(anchor.y - (expandedH - baseH) * factor));
+        await win.setSize(new LogicalSize(expandedW, expandedH));
+        await win.setPosition(new PhysicalPosition(nextX, nextY));
+      } catch {
+        if (!cancelled) {
+          await win.setSize(new LogicalSize(expandedW, expandedH)).catch(() => {});
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [scale, panelOpen]);
+
+  // 面板展开时按 Esc 或点击桌面其他区域（blur）自动收起
+  useEffect(() => {
+    if (!panelOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPanelOpen(false);
+    };
+    const onBlur = () => setPanelOpen(false);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [panelOpen]);
 
   // 加载当前启用的真实精灵图宠物（隐藏时不释放已解码纹理，下次显示无需重新解码直接秒出）
   useEffect(() => {
@@ -118,17 +252,58 @@ export function DesktopPetWindow() {
   useEffect(
     () => () => {
       if (interactionTimerRef.current) clearTimeout(interactionTimerRef.current);
+      if (oneShotTimerRef.current) clearTimeout(oneShotTimerRef.current);
       if (dirIdleTimerRef.current) clearTimeout(dirIdleTimerRef.current);
     },
     [],
   );
+
+  /** 点击某个活跃会话：收起面板 → 优先聚焦已打开的工作台窗口（主窗口或独立工作台） → 切换到对应会话 */
+  const focusTaskInWorkbench = useCallback(async (taskId: string) => {
+    setPanelOpen(false);
+    const payload: PetFocusTaskPayload = { taskId, ts: Date.now() };
+    let focused = false;
+    try {
+      const windows = await getAllWebviewWindows();
+      const target = windows.find((w) => w.label === "tangworks-workbench") ?? windows.find((w) => w.label === "main");
+      if (target) {
+        // A minimized window must be restored before it can take focus; the pet panel closes on blur.
+        await target.unminimize().catch(() => {});
+        await target.show().catch(() => {});
+        await target.setFocus().catch(() => {});
+        focused = true;
+      }
+    } catch {
+      // Fall through to opening the workbench window.
+    }
+    if (!focused) {
+      await invoke("window_open_tangworks_workbench", { project: null }).catch(() => {});
+    }
+    void emit(PET_FOCUS_TASK_EVENT, payload).catch(() => {});
+    // 若工作台刚从后台恢复，补发一次确保事件必达
+    window.setTimeout(() => {
+      void emit(PET_FOCUS_TASK_EVENT, { taskId, ts: Date.now() }).catch(() => {});
+    }, 120);
+  }, []);
+
+  const { runningCount, waitingCount, errorCount, sessions } = sessionSnapshot;
+  const ambientState: PetState = waitingCount > 0 ? "waiting" : runningCount > 0 ? "running" : "idle";
+
+  // 对齐 Codeg PetBadge 优先级：error / waiting / running
+  const badge = useMemo<{ kind: "waiting" | "running" | "error"; count: number } | null>(() => {
+    if (waitingCount > 0) return { kind: "waiting", count: waitingCount };
+    if (runningCount > 0) return { kind: "running", count: runningCount };
+    if (errorCount > 0) return { kind: "error", count: errorCount };
+    return null;
+  }, [waitingCount, runningCount, errorCount]);
 
   /**
    * 复刻 Codeg `usePetDrag`：使用物理像素 `setPosition` 驱动无边框窗口在全桌面自由移动，
    * 拖动时实时判定水平方向并切换 `running_left` / `running_right`，短按 (< 5px) 触发跳跃动画。
    */
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || panelOpen) return;
+    if ((e.target as HTMLElement).closest("[data-pet-interactive='true']")) return;
     e.preventDefault();
     const target = e.currentTarget;
     try {
@@ -226,24 +401,48 @@ export function DesktopPetWindow() {
   const onContextMenu = (e: ReactMouseEvent<HTMLDivElement>) => {
     e.preventDefault();
     const hidePet = () => {
+      setPanelOpen(false);
       setEnabled(false);
       void invoke("window_close_tangworks_pet").catch(() => void getCurrentWindow().hide());
     };
+
+    const busySessions = sessions
+      .filter((s) => s.status === "needsInput" || s.status === "running" || s.status === "starting")
+      .slice(0, 5);
+
+    const nativeItems: NonNullable<Parameters<typeof Menu.new>[0]>["items"] = [
+      ...(busySessions.length > 0
+        ? [
+            ...busySessions.map((s) => ({
+              id: `pet.session.${s.id}`,
+              text: `${s.status === "needsInput" ? "[!] " : ""}${s.title}`,
+              action: () => void focusTaskInWorkbench(s.id),
+            })),
+            { item: "Separator" as const },
+          ]
+        : []),
+      {
+        id: "pet.panel",
+        text: tx("Agent Activity"),
+        action: () => setPanelOpen((v) => !v),
+      },
+      { item: "Separator" },
+      { id: "pet.wave", text: tx("Wave Hello"), action: () => triggerInteraction("waving", WAVE_MS) },
+      { id: "pet.jump", text: tx("Jump & Celebrate"), action: () => triggerInteraction("jumping", JUMP_MS) },
+      { item: "Separator" },
+      { id: "pet.smaller", text: tx("Smaller"), action: () => setScale(scale - 0.1) },
+      { id: "pet.larger", text: tx("Larger"), action: () => setScale(scale + 0.1) },
+      { item: "Separator" },
+      { id: "pet.hide", text: tx("Hide Desktop Pet"), action: hidePet },
+    ];
+
     // 优先弹出系统原生右键菜单：可突破桌宠小窗边界，不会被裁剪也不会遮挡桌宠本体
-    void Menu.new({
-      items: [
-        { id: "pet.wave", text: tx("Wave Hello"), action: () => triggerInteraction("waving", WAVE_MS) },
-        { id: "pet.jump", text: tx("Jump & Celebrate"), action: () => triggerInteraction("jumping", JUMP_MS) },
-        { item: "Separator" },
-        { id: "pet.smaller", text: tx("Smaller"), action: () => setScale(scale - 0.1) },
-        { id: "pet.larger", text: tx("Larger"), action: () => setScale(scale + 0.1) },
-        { item: "Separator" },
-        { id: "pet.hide", text: tx("Hide Desktop Pet"), action: hidePet },
-      ],
-    })
+    void Menu.new({ items: nativeItems })
       .then((menu) => menu.popup())
       .catch(() => {
         showContextMenu({ x: e.clientX, y: e.clientY }, [
+          { label: tx("Agent Activity"), run: () => setPanelOpen((v) => !v) },
+          { kind: "separator" },
           { label: tx("Wave Hello"), run: () => triggerInteraction("waving", WAVE_MS) },
           { label: tx("Jump & Celebrate"), run: () => triggerInteraction("jumping", JUMP_MS) },
           { kind: "separator" },
@@ -257,28 +456,109 @@ export function DesktopPetWindow() {
 
   if (!enabled || !spriteUrl) return null;
 
-  const visualState: PetState = dragState ?? interactionState ?? "idle";
+  const visualState: PetState = dragState ?? interactionState ?? oneShotState ?? ambientState;
+  const badgeTooltip =
+    badge?.kind === "waiting"
+      ? tx("Waiting for your input")
+      : badge?.kind === "running"
+        ? tx("Agent Activity")
+        : tx("Agent Activity");
 
   return (
     <div
-      style={{
-        width: "100vw",
-        height: "100vh",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        background: "transparent",
-        userSelect: "none",
-        cursor: dragState ? "grabbing" : "grab",
-        overflow: "hidden",
-      }}
+      className={clsx(styles.petWindowRoot, !panelOpen && styles.petWindowCompact)}
+      style={{ cursor: panelOpen ? "default" : dragState ? "grabbing" : "grab" }}
       onPointerDown={onPointerDown}
       onMouseEnter={() => {
-        if (!draggingRef.current) triggerInteraction("waving", WAVE_MS);
+        if (!draggingRef.current && !panelOpen && ambientState === "idle") {
+          triggerInteraction("waving", WAVE_MS);
+        }
       }}
       onContextMenu={onContextMenu}
     >
-      <PetSprite spritesheetUrl={spriteUrl} state={visualState} scale={scale} label={tx("Desktop Pet")} />
+      {/* 悬浮活跃任务面板（点击右上角状态徽标原地向上展开，点击条目直达主工作台对应会话） */}
+      {panelOpen && (
+        <div className={styles.petWindowPanelWrap} data-pet-interactive="true">
+          <div className={styles.petPanel}>
+            <div className={styles.petPanelHeader}>
+              <span className={styles.petPanelTitle}>
+                <T>Agent Activity</T>
+                {sessions.length > 0 ? ` (${sessions.length})` : ""}
+              </span>
+              <button
+                type="button"
+                className={styles.petPanelClose}
+                aria-label={tx("Close")}
+                onClick={() => setPanelOpen(false)}
+              >
+                <Icon name="close" size={12} />
+              </button>
+            </div>
+            {sessions.length === 0 ? (
+              <div className={styles.petPanelEmpty}>
+                <T>No active agent tasks</T>
+              </div>
+            ) : (
+              <div className={styles.petPanelList}>
+                {sessions.slice(0, 8).map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={styles.petTaskRow}
+                    title={s.title}
+                    onClick={() => void focusTaskInWorkbench(s.id)}
+                  >
+                    <span
+                      className={clsx(
+                        styles.petTaskDot,
+                        s.status === "needsInput"
+                          ? styles.dotWarn
+                          : s.status === "running" || s.status === "starting"
+                            ? clsx(styles.dotRun, styles.dotRunPulse)
+                            : s.status === "failed"
+                              ? styles.dotError
+                              : styles.dotIdle,
+                      )}
+                    />
+                    <span className={styles.petTaskTitle}>{s.title}</span>
+                    <span className={styles.petTaskProvider}>{s.provider}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 桌宠本体 + 右上角实时会话状态徽标 */}
+      <div className={styles.petBody}>
+        <PetSprite spritesheetUrl={spriteUrl} state={visualState} scale={scale} label={tx("Desktop Pet")} />
+
+        {badge && (
+          <button
+            type="button"
+            data-pet-interactive="true"
+            className={clsx(
+              styles.statusBadge,
+              badge.kind === "waiting" && styles.statusBadgeWarn,
+              badge.kind === "error" && styles.statusBadgeError,
+            )}
+            aria-label={badgeTooltip}
+            title={badgeTooltip}
+            onPointerDown={(e) => {
+              // 阻止冒泡到宠物本体的拖拽处理器
+              e.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              setPanelOpen((v) => !v);
+            }}
+          >
+            {badge.count}
+          </button>
+        )}
+      </div>
+
       <ContextMenuHost />
     </div>
   );

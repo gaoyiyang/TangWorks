@@ -14,6 +14,7 @@ mod catalogs;
 mod cli_update;
 mod config;
 mod conversation;
+mod delegation;
 mod elicitation;
 mod external;
 pub mod hermes;
@@ -36,6 +37,7 @@ mod worktree;
 pub use automation::*;
 pub use catalogs::AgentCatalogs;
 pub use cli_update::{AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult};
+pub use delegation::{PullFeedbackEntry, PullFeedbackResult};
 pub use external::ExternalSession;
 pub use model::*;
 pub use provider::{LoginLaunch, gh_authenticated_accounts, gh_login_launch};
@@ -198,6 +200,15 @@ const EXIT_WAIT: Duration = Duration::from_secs(5);
 const MAX_CHANGE_READS: usize = 4;
 
 /// The agent tasks of one project.
+struct ChildTaskMeta {
+    parent_task_id: String,
+    relation: TaskRelation,
+    delegation_call_id: Option<String>,
+    delegation_depth: u32,
+    cwd_override: Option<PathBuf>,
+}
+
+/// An agent conversation manager: starts, resumes, forks, delegates, and persists tasks.
 pub struct AgentManager {
     shared: Arc<Shared>,
     tasks: RwLock<HashMap<String, Arc<Task>>>,
@@ -263,6 +274,9 @@ pub type McpServersFn = dyn Fn() -> Vec<McpServer> + Send + Sync;
 
 /// Returns the executable of the running built-in MCP server, if any.
 pub type McpExecutableFn = dyn Fn() -> Option<PathBuf> + Send + Sync;
+
+/// Returns the current collaboration & sub-session tool settings.
+pub type CollabSettingsHook = Arc<dyn Fn() -> ide_core::settings::AgentCollabSettings + Send + Sync>;
 
 /// The `[agents.skills.<name>]` policies a session resolves against: the user's (global
 /// `settings.toml`), the workspace's (`.openidea/settings.toml`), and whether the workspace
@@ -343,6 +357,9 @@ struct Shared {
     idle_release_ms: AtomicU64,
     mcp_servers_hook: RwLock<Option<Arc<McpServersFn>>>,
     mcp_executable_hook: RwLock<Option<Arc<McpExecutableFn>>>,
+    collab_executable_hook: RwLock<Option<Arc<McpExecutableFn>>>,
+    collab_settings_hook: RwLock<Option<CollabSettingsHook>>,
+    delegation: delegation::DelegationRegistry,
     skills_policy_hook: RwLock<Option<Arc<SkillsPolicyFn>>>,
     memory_policy_hook: RwLock<Option<Arc<MemoryPolicyFn>>>,
     plugins_policy_hook: RwLock<Option<Arc<PluginsPolicyFn>>>,
@@ -395,6 +412,15 @@ impl Shared {
 
     fn shutdown_epoch(&self) -> u64 {
         self.shutdown_epoch.load(Ordering::Acquire)
+    }
+
+    fn collab_settings(&self) -> ide_core::settings::AgentCollabSettings {
+        self.collab_settings_hook.read().as_ref().map(|hook| hook()).unwrap_or_default()
+    }
+
+    fn delegation_cache_cap_bytes(&self) -> Option<usize> {
+        let mb = self.collab_settings().delegation_cache_mb as usize;
+        if mb == 0 { None } else { Some(mb.saturating_mul(1024 * 1024)) }
     }
 
     fn shut_down_since(&self, epoch: u64) -> bool {
@@ -466,6 +492,7 @@ impl Shared {
         target_root: Option<&Path>,
     ) -> McpForSession {
         let builtin_off = overrides.get(mcp::BUILTIN_MCP_NAME) == Some(&false);
+        let collab_off = overrides.get(ide_mcp::COLLAB_SERVER_NAME) == Some(&false);
         let mcp_root = target_root.filter(|p| p.is_dir()).unwrap_or(&self.paths.project_root);
         let mut servers = if builtin_off {
             Vec::new()
@@ -473,6 +500,15 @@ impl Shared {
             let exe = self.mcp_executable_hook.read().as_ref().and_then(|hook| hook());
             stdio_mcp_servers(exe.as_deref(), init.mcp_stdio(), mcp_root, session_nonce)
         };
+        if !collab_off && self.collab_settings().any_tool_enabled() {
+            let exe = self
+                .collab_executable_hook
+                .read()
+                .as_ref()
+                .and_then(|hook| hook())
+                .or_else(|| self.mcp_executable_hook.read().as_ref().and_then(|hook| hook()));
+            servers.extend(stdio_collab_mcp_servers(exe.as_deref(), init.mcp_stdio(), mcp_root, session_nonce));
+        }
         let configured = self.effective_mcp_servers();
         servers.extend(mcp::acp_mcp_servers(&configured, provider, init, overrides));
         let off = Self::mcp_off(&configured, provider, overrides);
@@ -899,6 +935,8 @@ struct TaskState {
     /// Shell commands the user ran with `!` since the last prompt, as the text block that
     /// goes ahead of the next one.
     shell_context: Vec<String>,
+    /// Number of consecutive empty `check_user_feedback` calls in the current turn (loop throttling).
+    consecutive_empty_feedback_checks: u32,
 }
 
 impl TaskState {
@@ -960,6 +998,12 @@ impl Drop for DiscoveringModel<'_> {
 /// Verified caller identity resolved from a live per-session MCP capability nonce.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpCallerSession {
+    pub task_id: String,
+    pub provider: String,
+    pub cwd: PathBuf,
+    pub project_root: Option<PathBuf>,
+    pub delegation_depth: u32,
+    pub relation: TaskRelation,
     pub is_automation_session: bool,
     /// `true` while the task is actively executing an unattended scheduled turn
     /// (`AgentAutomation`, `Send Later`, or `/loop`).
@@ -967,6 +1011,24 @@ pub struct McpCallerSession {
     /// Set ONLY while the task is actively executing a scheduled turn of an [`AgentAutomation`].
     /// `None` during interactive user turns, idle sessions, forks, or `Send Later` / `/loop` turns.
     pub active_automation_id: Option<String>,
+}
+
+enum PermissionWaiter {
+    Blocking(std::sync::mpsc::Sender<Option<String>>),
+    Async(tokio::sync::oneshot::Sender<Option<String>>),
+}
+
+impl PermissionWaiter {
+    fn send(self, option: Option<String>) {
+        match self {
+            Self::Blocking(tx) => {
+                let _ = tx.send(option);
+            }
+            Self::Async(tx) => {
+                let _ = tx.send(option);
+            }
+        }
+    }
 }
 
 struct McpNonceOwner {
@@ -1015,7 +1077,7 @@ struct Task {
     /// Serializes replies from multiple windows to the same async question.
     answering_questions: tokio::sync::Mutex<()>,
     /// Unanswered permission requests: where to send the chosen option id.
-    permissions: Mutex<HashMap<u32, std::sync::mpsc::Sender<Option<String>>>>,
+    permissions: Mutex<HashMap<u32, PermissionWaiter>>,
     next_permission: AtomicU32,
     /// Set while `session/load` replays the session's history.
     replaying: AtomicBool,
@@ -1292,6 +1354,9 @@ impl AgentManager {
             idle_release_ms: AtomicU64::new(IDLE_RELEASE.as_millis() as u64),
             mcp_servers_hook: RwLock::new(None),
             mcp_executable_hook: RwLock::new(None),
+            collab_executable_hook: RwLock::new(None),
+            collab_settings_hook: RwLock::new(None),
+            delegation: delegation::DelegationRegistry::new(),
             skills_policy_hook: RwLock::new(None),
             memory_policy_hook: RwLock::new(None),
             plugins_policy_hook: RwLock::new(None),
@@ -1598,6 +1663,21 @@ impl AgentManager {
         *self.shared.mcp_executable_hook.write() = Some(Arc::from(hook));
     }
 
+    /// Provides the executable for the per-session collaboration MCP bridge (`--collab`).
+    pub fn set_collab_executable_hook(&self, hook: Box<McpExecutableFn>) {
+        *self.shared.collab_executable_hook.write() = Some(Arc::from(hook));
+    }
+
+    /// Provides dynamic collaboration & delegation settings (`[agents.collab]`).
+    pub fn set_collab_settings_hook(&self, hook: CollabSettingsHook) {
+        *self.shared.collab_settings_hook.write() = Some(hook);
+    }
+
+    /// Returns a snapshot of the active collaboration & delegation settings.
+    pub fn collab_settings(&self) -> ide_core::settings::AgentCollabSettings {
+        self.shared.collab_settings()
+    }
+
     /// Provides the user and workspace skill policies and the workspace's trust.
     pub fn set_skills_policy_hook(&self, hook: Box<SkillsPolicyFn>) {
         *self.shared.skills_policy_hook.write() = Some(Arc::from(hook));
@@ -1731,6 +1811,40 @@ impl AgentManager {
         let timeline =
             s.history.conversation.timeline(&subagent).ok_or_else(|| IdeError::not_found("no such subagent"))?;
         Ok(timeline.entries.clone())
+    }
+
+    /// Reads up to `limit` user turns (default 120) ending before `before_turn` (or the tail when `None`).
+    pub fn entries_page(
+        &self,
+        id: &str,
+        subagent: Option<String>,
+        before_turn: Option<u32>,
+        limit: Option<u32>,
+    ) -> IdeResult<AgentEntriesPage> {
+        let task = self.task(id)?;
+        if subagent.is_none() && task.awaits_recorded_history() {
+            task.load_recorded_session(self.shared.shutdown_epoch());
+        }
+        let s = task.state.lock();
+        let timeline =
+            s.history.conversation.timeline(&subagent).ok_or_else(|| IdeError::not_found("no such subagent"))?;
+        let entries = &timeline.entries;
+        let starts = turn_starts(entries);
+        let total_turns = starts.len() as u32;
+        if starts.is_empty() {
+            return Ok(AgentEntriesPage { entries: entries.clone(), total_turns: 0, start_turn: 0, has_more: false });
+        }
+        let page_turns = limit.unwrap_or(120).clamp(1, 500) as usize;
+        let end_turn = before_turn.map_or(starts.len(), |n| (n as usize).min(starts.len()));
+        let start_turn = end_turn.saturating_sub(page_turns);
+        let from_idx = if start_turn == 0 { 0 } else { starts[start_turn] };
+        let to_idx = if end_turn >= starts.len() { entries.len() } else { starts[end_turn] };
+        Ok(AgentEntriesPage {
+            entries: entries[from_idx..to_idx].to_vec(),
+            total_turns,
+            start_turn: start_turn as u32,
+            has_more: start_turn > 0,
+        })
     }
 
     /// Session ids the tasks already hold (native drivers reuse the CLI's own id).
@@ -1887,6 +2001,14 @@ impl AgentManager {
             unread: false,
             recovery_window_mins: None,
             automation: None,
+            parent_task_id: None,
+            relation: TaskRelation::Standalone,
+            parent_tool_use_id: None,
+            delegation_call_id: None,
+            delegation_depth: 0,
+            feedback: Box::default(),
+            tags: Vec::new(),
+            deleted_ms: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1984,6 +2106,14 @@ impl AgentManager {
             unread: false,
             recovery_window_mins: None,
             automation: None,
+            parent_task_id: None,
+            relation: TaskRelation::Standalone,
+            parent_tool_use_id: None,
+            delegation_call_id: None,
+            delegation_depth: 0,
+            feedback: Box::default(),
+            tags: Vec::new(),
+            deleted_ms: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -2019,7 +2149,7 @@ impl AgentManager {
     /// Creates the task (and its worktree) and sends `req.prompt` as its first message, unless
     /// `req.idle`.
     pub async fn create(&self, req: NewAgentTask) -> IdeResult<AgentTask> {
-        self.create_with_meta(req, None, None).await
+        self.create_with_meta(req, None, None, None).await
     }
 
     /// Creates an automated task with an explicit display title and [`automation::AgentTaskAutomation`] provenance.
@@ -2029,7 +2159,7 @@ impl AgentManager {
         title: String,
         automation: automation::AgentTaskAutomation,
     ) -> IdeResult<AgentTask> {
-        self.create_with_meta(req, Some(title), Some(automation)).await
+        self.create_with_meta(req, Some(title), Some(automation), None).await
     }
 
     async fn create_with_meta(
@@ -2037,6 +2167,7 @@ impl AgentManager {
         req: NewAgentTask,
         explicit_title: Option<String>,
         automation_meta: Option<automation::AgentTaskAutomation>,
+        child_meta: Option<ChildTaskMeta>,
     ) -> IdeResult<AgentTask> {
         let spec = self
             .shared
@@ -2049,46 +2180,61 @@ impl AgentManager {
         let root = req.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone());
         let project_root = Some(IpcPath(root.clone()));
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let (cwd, branch, base, base_commit, before) = match req.isolation {
-            Isolation::Worktree => {
-                if !git_enabled(&self.shared) {
-                    return Err(IdeError::invalid(
-                        "worktrees need Git, which is disabled: run the task in the local checkout",
-                    ));
-                }
-                // The UI offers worktrees for git projects only; state it when it isn't one.
-                let Some(repo) = Repo::discover(&root)? else {
-                    return Err(IdeError::invalid(
-                        "worktrees need a git repository: run the task in the local checkout",
-                    ));
-                };
-                let canon_repo = dunce::canonicalize(repo.root())?;
-                if let Some(check) = self.shared.repo_trust.read().clone()
-                    && !check(&canon_repo)
-                {
-                    return Err(IdeError::invalid(format!(
-                        "Git repository {} is not trusted: trust the repository root before creating a worktree",
-                        canon_repo.display()
-                    )));
-                }
-                let dir = self.shared.paths.worktrees_dir.clone();
-                let (t, b, task_id) = (title.clone(), req.base.clone(), id.clone());
-                let c = vcs(&self.shared, move || worktree::create_for_task(&root, &dir, &task_id, &t, b.as_deref()))
-                    .await?;
-                (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), BTreeMap::new())
-            }
-            Isolation::Local => {
-                let r = root.clone();
-                let (head, before) = if git_enabled(&self.shared) {
-                    vcs(&self.shared, move || {
-                        Ok((worktree::head_of(&r).ok(), worktree::snapshot(&r).unwrap_or_default()))
-                    })
+        let (cwd, branch, base, base_commit, before) = if let Some(explicit_cwd) =
+            child_meta.as_ref().and_then(|c| c.cwd_override.clone())
+        {
+            let r = explicit_cwd.clone();
+            let (head, before) = if git_enabled(&self.shared) {
+                vcs(&self.shared, move || Ok((worktree::head_of(&r).ok(), worktree::snapshot(&r).unwrap_or_default())))
                     .await?
-                } else {
-                    (None, BTreeMap::new())
-                };
-                let (base, commit) = head.unzip();
-                (root, None, base, commit, before)
+            } else {
+                (None, BTreeMap::new())
+            };
+            let (base, commit) = head.unzip();
+            (explicit_cwd, None, base, commit, before)
+        } else {
+            match req.isolation {
+                Isolation::Worktree => {
+                    if !git_enabled(&self.shared) {
+                        return Err(IdeError::invalid(
+                            "worktrees need Git, which is disabled: run the task in the local checkout",
+                        ));
+                    }
+                    // The UI offers worktrees for git projects only; state it when it isn't one.
+                    let Some(repo) = Repo::discover(&root)? else {
+                        return Err(IdeError::invalid(
+                            "worktrees need a git repository: run the task in the local checkout",
+                        ));
+                    };
+                    let canon_repo = dunce::canonicalize(repo.root())?;
+                    if let Some(check) = self.shared.repo_trust.read().clone()
+                        && !check(&canon_repo)
+                    {
+                        return Err(IdeError::invalid(format!(
+                            "Git repository {} is not trusted: trust the repository root before creating a worktree",
+                            canon_repo.display()
+                        )));
+                    }
+                    let dir = self.shared.paths.worktrees_dir.clone();
+                    let (t, b, task_id) = (title.clone(), req.base.clone(), id.clone());
+                    let c =
+                        vcs(&self.shared, move || worktree::create_for_task(&root, &dir, &task_id, &t, b.as_deref()))
+                            .await?;
+                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), BTreeMap::new())
+                }
+                Isolation::Local => {
+                    let r = root.clone();
+                    let (head, before) = if git_enabled(&self.shared) {
+                        vcs(&self.shared, move || {
+                            Ok((worktree::head_of(&r).ok(), worktree::snapshot(&r).unwrap_or_default()))
+                        })
+                        .await?
+                    } else {
+                        (None, BTreeMap::new())
+                    };
+                    let (base, commit) = head.unzip();
+                    (root, None, base, commit, before)
+                }
             }
         };
         // Until the session reports its own, show what the agent offered last time with the choices applied.
@@ -2170,6 +2316,14 @@ impl AgentManager {
             unread: false,
             recovery_window_mins: None,
             automation: automation_meta.clone().map(Box::new),
+            parent_task_id: child_meta.as_ref().map(|c| c.parent_task_id.clone()),
+            relation: child_meta.as_ref().map(|c| c.relation).unwrap_or(TaskRelation::Standalone),
+            parent_tool_use_id: None,
+            delegation_call_id: child_meta.as_ref().and_then(|c| c.delegation_call_id.clone()),
+            delegation_depth: child_meta.as_ref().map_or(0, |c| c.delegation_depth),
+            feedback: Box::default(),
+            tags: Vec::new(),
+            deleted_ms: None,
         };
         let initial_scheduled = automation_meta.as_ref().map(|m| ScheduledTurnMeta {
             permissions: m.permissions,
@@ -2323,6 +2477,30 @@ impl AgentManager {
     /// Drops a queued message.
     pub fn unqueue(&self, id: &str, queued: &str) -> IdeResult<AgentQueued> {
         self.task(id)?.take_queued(queued, false).map(|(item, _, _)| item)
+    }
+
+    /// Reorders queued messages according to `ordered_ids`; any concurrently added items stay at the tail.
+    pub fn reorder_queue(&self, id: &str, ordered_ids: Vec<String>) -> IdeResult<()> {
+        let task = self.task(id)?;
+        {
+            let mut s = task.state.lock();
+            if s.task.queue.len() <= 1 {
+                return Ok(());
+            }
+            let mut remaining = std::mem::take(&mut s.task.queue);
+            let mut next = Vec::with_capacity(remaining.len());
+            for qid in ordered_ids {
+                if let Some(pos) = remaining.iter().position(|item| item.id == qid) {
+                    next.push(remaining.remove(pos));
+                }
+            }
+            next.extend(remaining);
+            s.task.queue = next;
+            s.task.updated_ms = now_ms();
+        }
+        task.persist();
+        task.emit_task();
+        Ok(())
     }
 
     /// Sends queued message `queued` now: into the running turn when the agent takes
@@ -2558,6 +2736,13 @@ impl AgentManager {
         };
         let total = turn_starts(&source.state.lock().history.conversation.main.entries).len() as u32;
         let keep = turns.unwrap_or(total).min(total);
+        let fork_meta = if keep < total {
+            let s = source.state.lock();
+            let entries = &s.history.conversation.main.entries;
+            turn_starts(entries).get(keep as usize).copied().and_then(|cut| delegation::fork_target_meta(entries, cut))
+        } else {
+            None
+        };
         let capabilities = live.as_ref().map(|l| l.capabilities).unwrap_or(source.state.lock().task.capabilities);
         if !capabilities.fork || (keep < total && !capabilities.rollback) {
             return Err(IdeError::invalid("this agent can't copy a conversation from there"));
@@ -2588,6 +2773,9 @@ impl AgentManager {
                             &roots,
                         );
                         params["sessionId"] = json!(live.session);
+                        if let Some(meta) = &fork_meta {
+                            params["_meta"] = meta.clone();
+                        }
                         params
                     },
                     None,
@@ -2626,6 +2814,13 @@ impl AgentManager {
                 interrupted: None,
                 unread: false,
                 automation: None,
+                parent_task_id: Some(source.id.clone()),
+                relation: TaskRelation::Fork,
+                parent_tool_use_id: None,
+                delegation_call_id: None,
+                delegation_depth: 0,
+                feedback: Box::default(),
+                deleted_ms: None,
                 ..s.task.clone()
             };
             TaskFile {
@@ -3201,7 +3396,7 @@ impl AgentManager {
         let pending = task.permissions.lock().remove(&permission);
         match pending {
             Some(reply) => {
-                let _ = reply.send(option);
+                reply.send(option);
                 Ok(())
             }
             None => Err(IdeError::not_found("the request was already answered")),
@@ -3259,7 +3454,29 @@ impl AgentManager {
     /// Stops the agent and moves the task to Archived; its worktree stays.
     pub fn archive(&self, id: &str) -> IdeResult<()> {
         let task = self.task(id)?;
+        // Cascade-cancel running child delegations explicitly when the parent connection is archived.
+        for child_id in self.shared.delegation.running_children_of(id) {
+            if let Ok(child) = self.task(&child_id) {
+                child.cancel();
+            }
+            self.shared.delegation.finish_task(
+                &child_id,
+                "canceled",
+                None,
+                Some("Parent conversation archived".into()),
+                self.shared.delegation_cache_cap_bytes(),
+            );
+        }
         task.kill();
+        if task.state.lock().task.relation == TaskRelation::Delegation {
+            self.shared.delegation.finish_task(
+                id,
+                "canceled",
+                None,
+                Some("Delegated task archived".into()),
+                self.shared.delegation_cache_cap_bytes(),
+            );
+        }
         // Not kept while archived; see `AgentManager::new`.
         task.state.lock().task.commands = Vec::new();
         task.set_status(AgentStatus::Archived, None);
@@ -3348,7 +3565,695 @@ impl AgentManager {
         let in_scheduled_turn = s.active_scheduled_turn.is_some();
         let active_automation_id =
             if ready { s.active_scheduled_turn.as_ref().and_then(|m| m.automation_id.clone()) } else { None };
-        Some(McpCallerSession { is_automation_session, in_scheduled_turn, active_automation_id })
+        Some(McpCallerSession {
+            task_id,
+            provider: s.task.provider.clone(),
+            cwd: s.task.cwd.0.clone(),
+            project_root: s.task.project_root.as_ref().map(|p| p.0.clone()),
+            delegation_depth: s.task.delegation_depth,
+            relation: s.task.relation,
+            is_automation_session,
+            in_scheduled_turn,
+            active_automation_id,
+        })
+    }
+
+    /// Finds an idle delegated child of `parent_task_id` already running `agent_type` in `cwd`.
+    /// Reusing it keeps one subagent per agent in the sidebar and lets a follow-up delegation
+    /// keep the earlier turns' context instead of starting a fresh conversation. A busy child
+    /// is deliberately not reused: parallel fan-out keeps creating independent sub-sessions.
+    fn reusable_delegated_child(&self, parent_task_id: &str, agent_type: &str, cwd: &Path) -> Option<AgentTask> {
+        let canon = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let target = canon(cwd);
+        self.tasks
+            .read()
+            .values()
+            .filter_map(|task| {
+                let s = task.state.lock();
+                let t = &s.task;
+                (t.parent_task_id.as_deref() == Some(parent_task_id)
+                    && t.relation == TaskRelation::Delegation
+                    && t.provider == agent_type
+                    && t.status == AgentStatus::Ready
+                    && !s.busy
+                    && t.interrupted.is_none()
+                    && t.deleted_ms.is_none()
+                    && canon(&t.cwd.0) == target)
+                    .then(|| t.clone())
+            })
+            .max_by(|a, b| a.updated_ms.total_cmp(&b.updated_ms))
+    }
+
+    /// Starts an asynchronous delegated sub-session for `caller` without blocking on completion.
+    pub async fn start_delegation(
+        &self,
+        caller: &McpCallerSession,
+        agent_type: String,
+        task_prompt: String,
+        working_dir: Option<PathBuf>,
+    ) -> IdeResult<DelegationTaskReport> {
+        let collab = self.shared.collab_settings();
+        if !collab.enabled || !collab.delegation_enabled {
+            return Err(IdeError::invalid("multi-agent delegation is disabled in settings"));
+        }
+        let limit = collab.clamped_depth_limit();
+        if caller.delegation_depth >= limit {
+            return Err(IdeError::invalid(format!(
+                "delegation depth limit ({limit}) reached; execute this sub-task directly instead of delegating"
+            )));
+        }
+        let prompt_trimmed = task_prompt.trim();
+        if prompt_trimmed.is_empty() {
+            return Err(IdeError::invalid("`task` cannot be empty"));
+        }
+        if !self.has_provider(&agent_type) {
+            return Err(IdeError::invalid(format!("unknown or unavailable agent `{agent_type}`")));
+        }
+
+        let dir = match working_dir {
+            Some(p) => {
+                if !p.is_absolute() || !p.is_dir() {
+                    return Err(IdeError::invalid(format!(
+                        "`working_dir` must be an existing absolute directory: {}",
+                        p.display()
+                    )));
+                }
+                p
+            }
+            None => caller.cwd.clone(),
+        };
+
+        // A completed subagent of this conversation can take the follow-up itself: continuing
+        // its session reuses both the sidebar row and the context it already built up.
+        if let Some(existing) = self.reusable_delegated_child(&caller.task_id, &agent_type, &dir) {
+            let prompt = AgentPrompt { text: prompt_trimmed.to_owned(), files: Vec::new(), images: Vec::new() };
+            self.prompt(&existing.id, prompt, false).await?;
+            self.shared.delegation.register_running(existing.id.clone(), caller.task_id.clone(), agent_type.clone());
+            return Ok(delegation::running_report(existing.id, Some(agent_type), None));
+        }
+
+        let parent_project_root = caller.project_root.clone();
+        let req = NewAgentTask {
+            project_root: parent_project_root.map(IpcPath),
+            prompt: AgentPrompt { text: prompt_trimmed.to_owned(), files: Vec::new(), images: Vec::new() },
+            provider: agent_type.clone(),
+            config: Vec::new(),
+            isolation: Isolation::Local,
+            base: None,
+            mcp_overrides: BTreeMap::new(),
+            skill_overrides: BTreeMap::new(),
+            memory_overrides: None,
+            idle: false,
+            ephemeral: false,
+        };
+
+        let created = self
+            .create_with_meta(
+                req,
+                None,
+                None,
+                Some(ChildTaskMeta {
+                    parent_task_id: caller.task_id.clone(),
+                    relation: TaskRelation::Delegation,
+                    delegation_call_id: None,
+                    delegation_depth: caller.delegation_depth.saturating_add(1),
+                    cwd_override: Some(dir),
+                }),
+            )
+            .await?;
+
+        if let Ok(child) = self.task(&created.id) {
+            let still_running = {
+                let mut s = child.state.lock();
+                s.task.delegation_call_id = Some(created.id.clone());
+                s.busy
+            };
+            child.emit_task();
+            child.persist();
+            if still_running {
+                self.shared.delegation.register_running(created.id.clone(), caller.task_id.clone(), agent_type.clone());
+            }
+        }
+        Ok(delegation::running_report(created.id, Some(agent_type), None))
+    }
+
+    fn inspect_delegation_report(&self, parent_task_id: &str, task_id: &str) -> (DelegationTaskReport, bool) {
+        if let Some(done) = self.shared.delegation.get_completed(task_id)
+            && done.parent_task_id == parent_task_id
+        {
+            return (
+                DelegationTaskReport {
+                    task_id: task_id.to_owned(),
+                    child_conversation_id: Some(done.child_conversation_id),
+                    agent_type: Some(done.agent_type),
+                    status: done.status,
+                    result: done.result,
+                    error: done.error,
+                    blocked_on: None,
+                },
+                true,
+            );
+        }
+
+        let Some(task) = self.tasks.read().get(task_id).cloned() else {
+            return (
+                DelegationTaskReport {
+                    task_id: task_id.to_owned(),
+                    child_conversation_id: None,
+                    agent_type: None,
+                    status: "unknown".into(),
+                    result: None,
+                    error: Some("delegated task not found".into()),
+                    blocked_on: None,
+                },
+                true,
+            );
+        };
+
+        let s = task.state.lock();
+        if s.task.parent_task_id.as_deref() != Some(parent_task_id) {
+            return (
+                DelegationTaskReport {
+                    task_id: task_id.to_owned(),
+                    child_conversation_id: None,
+                    agent_type: None,
+                    status: "unknown".into(),
+                    result: None,
+                    error: Some("task does not belong to calling conversation".into()),
+                    blocked_on: None,
+                },
+                true,
+            );
+        }
+
+        let blocked_on = if s.task.status == AgentStatus::NeedsInput {
+            s.history.conversation.main.entries.iter().rev().find_map(|entry| match entry {
+                AgentEntry::Permission { title, questions, chosen: None, .. } => Some(DelegationBlockedOn {
+                    kind: if questions.is_empty() { "permission" } else { "question" }.into(),
+                    summary: title.clone(),
+                }),
+                _ => None,
+            })
+        } else {
+            None
+        };
+
+        if self.shared.delegation.is_running(task_id) || s.busy {
+            let ready_for_attention = blocked_on.is_some();
+            return (
+                delegation::running_report(task_id.to_owned(), Some(s.task.provider.clone()), blocked_on),
+                ready_for_attention,
+            );
+        }
+
+        let status = match s.task.status {
+            AgentStatus::Failed | AgentStatus::Limited => "failed",
+            AgentStatus::Archived => "canceled",
+            AgentStatus::Ready if s.task.interrupted.is_some() => "canceled",
+            AgentStatus::Ready => "completed",
+            _ => "running",
+        };
+        let result = if status == "completed" {
+            last_assistant_reply(&s.history.conversation.main.entries)
+                .map(|t| delegation::truncate_utf8_bytes(t, delegation::COMPLETED_TEXT_CAP))
+        } else {
+            None
+        };
+        (
+            DelegationTaskReport {
+                task_id: task_id.to_owned(),
+                child_conversation_id: Some(s.task.id.clone()),
+                agent_type: Some(s.task.provider.clone()),
+                status: status.into(),
+                result,
+                error: s.task.error.clone(),
+                blocked_on: None,
+            },
+            status != "running",
+        )
+    }
+
+    /// Queries delegated sub-sessions (`None` wait_ms = immediate snapshot, `Some(0)` = wait until
+    /// any task finishes or blocks on user input, `Some(ms)` = bounded wait up to 60,000 ms).
+    pub async fn get_delegation_status(
+        &self,
+        parent_task_id: &str,
+        task_ids: Vec<String>,
+        wait_ms: Option<u64>,
+        cancel: ide_core::CancellationToken,
+    ) -> IdeResult<Vec<DelegationTaskReport>> {
+        if task_ids.is_empty() {
+            return Err(IdeError::invalid("`task_ids` must contain at least one id"));
+        }
+        let snapshot = || -> (Vec<DelegationTaskReport>, bool) {
+            let mut reports = Vec::with_capacity(task_ids.len());
+            let mut wake = false;
+            for id in &task_ids {
+                let (report, ready) = self.inspect_delegation_report(parent_task_id, id);
+                wake |= ready;
+                reports.push(report);
+            }
+            (reports, wake)
+        };
+
+        let (initial, any_ready) = snapshot();
+        let Some(wait) = wait_ms else {
+            return Ok(initial);
+        };
+        if any_ready {
+            return Ok(initial);
+        }
+
+        let notify = self.shared.delegation.notifier();
+        let deadline =
+            if wait == 0 { None } else { Some(tokio::time::Instant::now() + Duration::from_millis(wait.min(60_000))) };
+
+        loop {
+            let notified = notify.notified();
+            match deadline {
+                Some(dl) => {
+                    let now = tokio::time::Instant::now();
+                    if now >= dl {
+                        break;
+                    }
+                    tokio::select! {
+                        _ = cancel.cancelled() => return Err(IdeError::cancelled()),
+                        _ = tokio::time::sleep_until(dl) => break,
+                        _ = notified => {}
+                    }
+                }
+                None => {
+                    tokio::select! {
+                        _ = cancel.cancelled() => return Err(IdeError::cancelled()),
+                        _ = notified => {}
+                    }
+                }
+            }
+            let (current, ready) = snapshot();
+            if ready {
+                return Ok(current);
+            }
+        }
+        Ok(snapshot().0)
+    }
+
+    /// Cancels an active delegated task (`cancel_delegation`); returns completed output if already finished.
+    pub async fn cancel_delegation(&self, parent_task_id: &str, task_id: &str) -> IdeResult<DelegationTaskReport> {
+        let (report, _) = self.inspect_delegation_report(parent_task_id, task_id);
+        if report.status == "completed" {
+            return Ok(report);
+        }
+        let Ok(task) = self.task(task_id) else {
+            return Ok(report);
+        };
+        if task.state.lock().task.parent_task_id.as_deref() != Some(parent_task_id) {
+            return Err(IdeError::invalid("task does not belong to calling conversation"));
+        }
+        task.cancel_explicit();
+        self.shared.delegation.finish_task(
+            task_id,
+            "canceled",
+            None,
+            Some("Canceled by parent agent".into()),
+            self.shared.delegation_cache_cap_bytes(),
+        );
+        Ok(self.inspect_delegation_report(parent_task_id, task_id).0)
+    }
+
+    /// Narrow recovery for an interrupted or canceled delegated sub-session under its original `task_id`.
+    /// Rejects running or already-completed tasks (`not_resumable`) and forbids injecting new instructions.
+    pub async fn resume_delegation(
+        &self,
+        parent_task_id: &str,
+        task_id: &str,
+        _reason: Option<String>,
+    ) -> IdeResult<DelegationTaskReport> {
+        let collab = self.shared.collab_settings();
+        if !collab.enabled || !collab.delegation_enabled {
+            return Err(IdeError::invalid("multi-agent delegation is disabled in settings"));
+        }
+        let task = self.task(task_id).map_err(|_| IdeError::not_found(format!("unknown task `{task_id}`")))?;
+        let (provider, has_interrupted, has_session, is_busy, is_archived, belongs_to_parent, current_status) = {
+            let s = task.state.lock();
+            (
+                s.task.provider.clone(),
+                s.task.interrupted.is_some(),
+                s.session_id.is_some(),
+                s.busy,
+                s.task.status == AgentStatus::Archived,
+                s.task.parent_task_id.as_deref() == Some(parent_task_id) && s.task.relation == TaskRelation::Delegation,
+                s.task.status,
+            )
+        };
+        if !belongs_to_parent {
+            return Err(IdeError::invalid("task is not a delegated child of calling conversation"));
+        }
+        if is_busy || current_status == AgentStatus::NeedsInput {
+            return Err(IdeError::invalid("not_resumable: delegated task is currently active"));
+        }
+        if is_archived {
+            return Err(IdeError::invalid("not_resumable: delegated task is archived"));
+        }
+        if has_interrupted {
+            self.shared.delegation.register_running(task_id.to_owned(), parent_task_id.to_owned(), provider.clone());
+            self.resume(task_id)?;
+            return Ok(delegation::running_report(task_id.to_owned(), Some(provider), None));
+        }
+        let was_canceled = self.shared.delegation.get_completed(task_id).is_some_and(|c| c.status == "canceled");
+        if was_canceled && has_session {
+            self.shared.delegation.register_running(task_id.to_owned(), parent_task_id.to_owned(), provider.clone());
+            self.prompt(
+                task_id,
+                AgentPrompt {
+                    text: "Continue and finish the interrupted task.".into(),
+                    files: Vec::new(),
+                    images: Vec::new(),
+                },
+                false,
+            )
+            .await?;
+            return Ok(delegation::running_report(task_id.to_owned(), Some(provider), None));
+        }
+        Err(IdeError::invalid("not_resumable: only canceled or interrupted delegated tasks can be resumed"))
+    }
+
+    /// Queues a turn-scoped pull-channel user steering note for `check_user_feedback`.
+    pub fn queue_feedback(&self, id: &str, text: String) -> IdeResult<AgentFeedbackItem> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(IdeError::invalid("feedback note cannot be empty"));
+        }
+        if trimmed.chars().count() > delegation::MAX_FEEDBACK_CHARS {
+            return Err(IdeError::invalid(format!(
+                "feedback note exceeds {} character limit",
+                delegation::MAX_FEEDBACK_CHARS
+            )));
+        }
+        let task = self.task(id)?;
+        let item = {
+            let mut s = task.state.lock();
+            if !s.busy
+                && !matches!(s.task.status, AgentStatus::Running | AgentStatus::Starting | AgentStatus::NeedsInput)
+            {
+                return Err(IdeError::invalid("feedback notes require an active turn"));
+            }
+            let item = AgentFeedbackItem {
+                id: uuid::Uuid::new_v4().simple().to_string(),
+                text: trimmed.to_owned(),
+                created_ms: now_ms(),
+                status: AgentFeedbackStatus::Pending,
+                delivered_ms: None,
+            };
+            s.task.feedback.push(item.clone());
+            s.consecutive_empty_feedback_checks = 0;
+            s.task.updated_ms = now_ms();
+            item
+        };
+        task.emit_task();
+        Ok(item)
+    }
+
+    /// Consumes pending pull-channel steering notes (`Pending` -> `Delivered`) on `check_user_feedback`.
+    pub fn pull_feedback(&self, id: &str) -> IdeResult<delegation::PullFeedbackResult> {
+        let task = self.task(id)?;
+        let mut delivered_any = false;
+        let result = {
+            let mut s = task.state.lock();
+            let chosen_indices = delegation::bounded_feedback_indices(
+                s.task
+                    .feedback
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| item.status == AgentFeedbackStatus::Pending)
+                    .map(|(idx, item)| (idx, item.text.as_str())),
+            );
+            if chosen_indices.is_empty() {
+                s.consecutive_empty_feedback_checks = s.consecutive_empty_feedback_checks.saturating_add(1);
+                let hint = if s.consecutive_empty_feedback_checks >= 3 {
+                    Some(
+                        "No new user feedback (3+ consecutive empty checks). Stop polling `check_user_feedback` \
+                         now and continue working until a genuine checkpoint."
+                            .into(),
+                    )
+                } else {
+                    None
+                };
+                delegation::PullFeedbackResult { count: 0, feedback: Vec::new(), hint }
+            } else {
+                let now = now_ms();
+                let mut entries = Vec::with_capacity(chosen_indices.len());
+                for idx in chosen_indices {
+                    if let Some(item) = s.task.feedback.get_mut(idx) {
+                        item.status = AgentFeedbackStatus::Delivered;
+                        item.delivered_ms = Some(now);
+                        entries.push(delegation::PullFeedbackEntry {
+                            id: item.id.clone(),
+                            text: item.text.clone(),
+                            created_ms: item.created_ms,
+                        });
+                    }
+                }
+                s.consecutive_empty_feedback_checks = 0;
+                s.task.updated_ms = now;
+                delivered_any = true;
+                delegation::PullFeedbackResult { count: entries.len(), feedback: entries, hint: None }
+            }
+        };
+        if delivered_any {
+            task.emit_task();
+        }
+        Ok(result)
+    }
+
+    /// Blocks on an interactive `ask_user_question` card in `id`'s conversation until answered or canceled.
+    pub async fn ask_user_question_blocking(
+        &self,
+        id: &str,
+        questions: Vec<AgentQuestion>,
+        cancel: ide_core::CancellationToken,
+    ) -> IdeResult<Value> {
+        if questions.is_empty() || questions.len() > 4 {
+            return Err(IdeError::invalid("`questions` must contain between 1 and 4 questions"));
+        }
+        let task = self.task(id)?;
+        let epoch = task.shared.shutdown_epoch();
+        if task.shared.shut_down_since(epoch) {
+            return Err(IdeError::cancelled());
+        }
+        let req_id = task.next_permission.fetch_add(1, Ordering::Relaxed);
+        let title = questions
+            .first()
+            .map(|q| q.question.clone())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| "Question from agent".into());
+        let options = vec![
+            AgentPermissionOption { id: "submit".into(), name: "Submit".into(), kind: "allow_once".into() },
+            AgentPermissionOption { id: "skip".into(), name: "Skip".into(), kind: "reject_once".into() },
+        ];
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let asked: Vec<String> =
+            questions.iter().map(|q| q.answer_key.clone().unwrap_or_else(|| q.question.clone())).collect();
+
+        let entry = {
+            let mut file = task.file.lock();
+            if task.shared.shut_down_since(epoch) {
+                return Err(IdeError::cancelled());
+            }
+            let entry = {
+                let mut s = task.state.lock();
+                let entry = s.history.conversation.main.push(AgentEntry::Permission {
+                    id: req_id,
+                    title,
+                    command: None,
+                    options: options.clone(),
+                    questions,
+                    form: None,
+                    chosen: None,
+                });
+                task.permissions.lock().insert(req_id, PermissionWaiter::Async(tx));
+                s.change_status(AgentStatus::NeedsInput, None);
+                entry
+            };
+            task.saves_asked.fetch_add(1, Ordering::AcqRel);
+            task.save_locked(&mut file);
+            entry
+        };
+        task.mark_dirty([(None, entry)]);
+        task.emit_task();
+        task.shared.delegation.notify_state_changed();
+        task.emit_attention_if_input_pending(epoch);
+
+        let reply = tokio::select! {
+            _ = cancel.cancelled() => {
+                task.permissions.lock().remove(&req_id);
+                task.settle(entry, "Cancelled".into(), epoch);
+                return Err(IdeError::cancelled());
+            }
+            res = rx => res.ok().flatten(),
+        };
+
+        let parsed_answers = reply
+            .as_deref()
+            .filter(|_| !asked.is_empty())
+            .and_then(|raw| serde_json::from_str::<serde_json::Map<String, Value>>(raw).ok());
+        let chosen_label = match &parsed_answers {
+            Some(map) => asked
+                .iter()
+                .filter_map(|key| map.get(key))
+                .map(|items| match items {
+                    Value::Array(items) => items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+                    item => item.as_str().unwrap_or_default().to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join("; "),
+            None => reply
+                .as_ref()
+                .and_then(|r| options.iter().find(|o| &o.id == r))
+                .map_or_else(|| "Cancelled".into(), |o| o.name.clone()),
+        };
+        task.settle(entry, chosen_label, epoch);
+        match parsed_answers {
+            Some(map) => Ok(json!({ "answered": true, "answers": map })),
+            None => Ok(json!({ "answered": false, "skipped": true })),
+        }
+    }
+
+    /// Creates an interactive Ask side-conversation (`relation = Ask`) linked to `parent_task_id`.
+    pub async fn create_ask_session(&self, req: AskSessionRequest) -> IdeResult<AgentTask> {
+        let parent = self.task(&req.parent_task_id)?;
+        let (parent_cwd, parent_root, parent_provider, parent_title) = {
+            let s = parent.state.lock();
+            (s.task.cwd.0.clone(), s.task.project_root.clone(), s.task.provider.clone(), s.task.title.clone())
+        };
+        let prompt_clean = clean(req.prompt).ok_or_else(|| IdeError::invalid("question prompt cannot be empty"))?;
+        let provider = req.provider.filter(|s| !s.trim().is_empty()).unwrap_or(parent_provider);
+        let mut full_text = String::new();
+        if let Some(quote) = req.quote_text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            for line in quote.lines().take(24) {
+                full_text.push_str("> ");
+                full_text.push_str(line);
+                full_text.push('\n');
+            }
+            full_text.push('\n');
+        }
+        full_text.push_str(&prompt_clean.text);
+        full_text.push_str(&format!(
+            "\n\n(Context reference: [{parent_title}](tangworks://session/{}))",
+            req.parent_task_id
+        ));
+
+        let new_req = NewAgentTask {
+            project_root: parent_root,
+            prompt: AgentPrompt { text: full_text, files: prompt_clean.files, images: prompt_clean.images },
+            provider,
+            config: req.config,
+            isolation: Isolation::Local,
+            base: None,
+            mcp_overrides: BTreeMap::new(),
+            skill_overrides: BTreeMap::new(),
+            memory_overrides: None,
+            idle: false,
+            ephemeral: false,
+        };
+        self.create_with_meta(
+            new_req,
+            None,
+            None,
+            Some(ChildTaskMeta {
+                parent_task_id: req.parent_task_id,
+                relation: TaskRelation::Ask,
+                delegation_call_id: None,
+                delegation_depth: 0,
+                cwd_override: Some(parent_cwd),
+            }),
+        )
+        .await
+    }
+
+    /// Detaches an `Ask` or `Delegation` child session so it becomes a standalone top-level conversation.
+    pub fn detach_subsession(&self, id: &str) -> IdeResult<AgentTask> {
+        let task = self.task(id)?;
+        let snapshot = {
+            let mut s = task.state.lock();
+            s.task.parent_task_id = None;
+            s.task.relation = TaskRelation::Standalone;
+            s.task.updated_ms = now_ms();
+            s.snapshot()
+        };
+        task.persist();
+        task.emit_task();
+        Ok(snapshot)
+    }
+
+    /// Updates colored tags attached to a session (deduplicated & trimmed).
+    pub fn set_task_tags(&self, id: &str, tags: Vec<String>) -> IdeResult<AgentTask> {
+        let task = self.task(id)?;
+        let mut clean_tags: Vec<String> = Vec::new();
+        for raw in tags {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !clean_tags.iter().any(|existing| existing == trimmed) {
+                clean_tags.push(trimmed.to_owned());
+            }
+        }
+        let snapshot = {
+            let mut s = task.state.lock();
+            s.task.tags = clean_tags;
+            s.task.updated_ms = now_ms();
+            s.snapshot()
+        };
+        task.persist();
+        task.emit_task();
+        Ok(snapshot)
+    }
+
+    /// Marks a session as soft-deleted (`deleted_ms = Some(now)`) so it hides from active trees but stays recoverable.
+    pub fn soft_delete_task(&self, id: &str) -> IdeResult<AgentTask> {
+        let task = self.task(id)?;
+        let snapshot = {
+            let mut s = task.state.lock();
+            let now = now_ms();
+            s.task.deleted_ms = Some(now);
+            s.task.updated_ms = now;
+            s.snapshot()
+        };
+        task.persist();
+        task.emit_task();
+        Ok(snapshot)
+    }
+
+    /// Restores a previously soft-deleted session back to active visibility.
+    pub fn restore_task(&self, id: &str) -> IdeResult<AgentTask> {
+        let task = self.task(id)?;
+        let snapshot = {
+            let mut s = task.state.lock();
+            s.task.deleted_ms = None;
+            s.task.updated_ms = now_ms();
+            s.snapshot()
+        };
+        task.persist();
+        task.emit_task();
+        Ok(snapshot)
+    }
+
+    /// Moves a local session's `project_root` (cross-directory session migration).
+    pub fn move_task_project(&self, id: &str, new_root: PathBuf) -> IdeResult<AgentTask> {
+        if !new_root.is_dir() {
+            return Err(IdeError::invalid("target project directory does not exist"));
+        }
+        let task = self.task(id)?;
+        let canon = dunce::canonicalize(&new_root).unwrap_or(new_root);
+        let snapshot = {
+            let mut s = task.state.lock();
+            s.task.project_root = Some(IpcPath(canon.clone()));
+            if s.task.isolation == Isolation::Local {
+                s.task.cwd = IpcPath(canon);
+            }
+            s.task.updated_ms = now_ms();
+            s.snapshot()
+        };
+        task.persist();
+        task.emit_task();
+        Ok(snapshot)
     }
 
     /// Returns `true` if task `id` has an active in-memory turn, live session peer, or pending
@@ -3495,6 +4400,27 @@ impl AgentManager {
     /// Forgets the task; with `remove_worktree` also deletes its worktree (the branch stays).
     pub async fn delete(&self, id: &str, remove_worktree: bool) -> IdeResult<()> {
         let task = self.task(id)?;
+        for child_id in self.shared.delegation.running_children_of(id) {
+            if let Ok(child) = self.task(&child_id) {
+                child.cancel();
+            }
+            self.shared.delegation.finish_task(
+                &child_id,
+                "canceled",
+                None,
+                Some("Parent conversation deleted".into()),
+                self.shared.delegation_cache_cap_bytes(),
+            );
+        }
+        if task.state.lock().task.relation == TaskRelation::Delegation {
+            self.shared.delegation.finish_task(
+                id,
+                "canceled",
+                None,
+                Some("Delegated task deleted".into()),
+                self.shared.delegation_cache_cap_bytes(),
+            );
+        }
         let live = task.kill();
         let (isolation, cwd, root) = {
             let s = task.state.lock();
@@ -4151,6 +5077,7 @@ impl Task {
                 active_scheduled_turn: None,
                 background_tasks: Vec::new(),
                 shell_context: Vec::new(),
+                consecutive_empty_feedback_checks: 0,
             }),
             live: Mutex::new(None),
             connecting_peer: Mutex::new(None),
@@ -4364,18 +5291,40 @@ impl Task {
         if self.shared.shut_down_since(epoch) {
             return false;
         }
-        {
+        let finished_result = {
             let mut s = self.state.lock();
-            s.change_status(status, error);
+            s.change_status(status, error.clone());
             if mark_unread {
                 s.task.unread = true;
             }
-        }
+            if s.task.relation == TaskRelation::Delegation && !s.busy {
+                let status_str = if status == AgentStatus::Failed || status == AgentStatus::Limited {
+                    "failed"
+                } else if self.explicit_stop.load(Ordering::Acquire) || !mark_unread {
+                    "canceled"
+                } else {
+                    "completed"
+                };
+                let last_text = last_assistant_reply(&s.history.conversation.main.entries);
+                Some((status_str, last_text, error))
+            } else {
+                None
+            }
+        };
         // Saved first: whoever reacts to the status change finds it on disk.
         self.saves_asked.fetch_add(1, Ordering::AcqRel);
         self.save_locked(&mut file);
         drop(file);
         self.emit_task();
+        if let Some((status_str, last_text, err)) = finished_result {
+            self.shared.delegation.finish_task(
+                &self.id,
+                status_str,
+                if status_str == "completed" { last_text } else { None },
+                err,
+                self.shared.delegation_cache_cap_bytes(),
+            );
+        }
         true
     }
 
@@ -5140,7 +6089,7 @@ impl Task {
         if self.shared.shut_down_since(epoch) {
             return;
         }
-        let dirty = {
+        let (dirty, is_delegation) = {
             let mut s = self.state.lock();
             let now = now_ms();
             let dirty = s.history.conversation.settle(now);
@@ -5160,7 +6109,7 @@ impl Task {
                 approval_mode,
                 auto_resume_once: false,
             }));
-            dirty
+            (dirty, s.task.relation == TaskRelation::Delegation)
         };
         self.saves_asked.fetch_add(1, Ordering::AcqRel);
         self.save_locked(&mut file);
@@ -5168,6 +6117,15 @@ impl Task {
         self.mark_dirty(dirty);
         self.emit_task();
         self.emit_attention(AgentAttentionReason::Failed);
+        if is_delegation {
+            self.shared.delegation.finish_task(
+                &self.id,
+                "canceled",
+                None,
+                Some(format!("Interrupted ({reason:?})")),
+                self.shared.delegation_cache_cap_bytes(),
+            );
+        }
         if reason == InterruptionReason::CursorCapacity {
             self.release_when_idle();
         }
@@ -5350,7 +6308,8 @@ impl Task {
             // Stopping now would orphan what the agent still runs in the background: its
             // result would never reach the conversation. Wait for the last task; when it
             // is done, its report voids this schedule and starts the delay over.
-            let waiting = !task.state.lock().background_tasks.is_empty();
+            let waiting = !task.state.lock().background_tasks.is_empty()
+                || !task.shared.delegation.running_children_of(&task.id).is_empty();
             if waiting && task.live.lock().as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) {
                 tracing::debug!("agent task {}: idle, waiting for its background tasks", task.id);
                 task.release_when_idle();
@@ -5384,7 +6343,8 @@ impl Task {
         if self.shared.shut_down_since(epoch) {
             return;
         }
-        let dirty = {
+        let failure_msg = failure.message.clone();
+        let (dirty, is_delegation) = {
             let mut s = self.state.lock();
             let mut dirty = if gone { s.history.conversation.settle(now_ms()) } else { Vec::new() };
             let i = s.history.conversation.main.push(AgentEntry::Error { message: failure.message.clone() });
@@ -5400,7 +6360,7 @@ impl Task {
                 None => s.change_status(AgentStatus::Failed, Some(failure.message)),
             }
             s.task.unread = true;
-            dirty
+            (dirty, s.task.relation == TaskRelation::Delegation)
         };
         self.saves_asked.fetch_add(1, Ordering::AcqRel);
         self.save_locked(&mut file);
@@ -5408,6 +6368,15 @@ impl Task {
         self.mark_dirty(dirty);
         self.emit_task();
         self.emit_attention(AgentAttentionReason::Failed);
+        if is_delegation {
+            self.shared.delegation.finish_task(
+                &self.id,
+                "failed",
+                None,
+                Some(failure_msg),
+                self.shared.delegation_cache_cap_bytes(),
+            );
+        }
     }
 
     /// Adds `prompt` to the running turn when the agent takes that; gives it back otherwise.
@@ -5484,6 +6453,8 @@ impl Task {
         let i = {
             let mut s = self.state.lock();
             s.pending_prompt = None;
+            s.task.feedback.clear();
+            s.consecutive_empty_feedback_checks = 0;
             let i = s.history.conversation.main.push(AgentEntry::User {
                 text: prompt.text.clone(),
                 attachments,
@@ -5584,6 +6555,28 @@ impl Task {
         } else {
             Vec::new()
         };
+        let collab = self.shared.collab_settings();
+        let can_delegate = collab.enabled && collab.delegation_enabled && {
+            let s = self.state.lock();
+            s.task.delegation_depth < collab.clamped_depth_limit()
+                && s.task.mcp_overrides.get(ide_mcp::COLLAB_SERVER_NAME) != Some(&false)
+        };
+        if can_delegate {
+            let providers: Vec<String> = self
+                .shared
+                .providers
+                .read()
+                .iter()
+                .filter(|p| !provider::is_unlisted(p))
+                .map(|p| p.id.clone())
+                .collect();
+            let routed = delegation::append_agent_mention_routing(&prompt.text, &providers);
+            if routed != prompt.text {
+                let mut wire_prompt = prompt.clone();
+                wire_prompt.text = routed;
+                return blocks(&wire_prompt, &contents);
+            }
+        }
         blocks(prompt, &contents)
     }
 
@@ -5851,7 +6844,10 @@ impl Task {
             let s = self.state.lock();
             (s.task.mcp_overrides.clone(), s.task.project_root.clone().map(|p| p.0))
         };
-        let mcp_nonce = if mcp_overrides.get(mcp::BUILTIN_MCP_NAME) == Some(&false) {
+        let collab_on = self.shared.collab_settings().any_tool_enabled()
+            && mcp_overrides.get(ide_mcp::COLLAB_SERVER_NAME) != Some(&false);
+        let needs_nonce = mcp_overrides.get(mcp::BUILTIN_MCP_NAME) != Some(&false) || collab_on;
+        let mcp_nonce = if !needs_nonce {
             None
         } else {
             ide_mcp::mint_session_nonce().ok().map(|nonce| {
@@ -6590,6 +7586,18 @@ impl Task {
             .iter()
             .map(|question| question.answer_key.clone().unwrap_or_else(|| question.question.clone()))
             .collect();
+        // Internal safe / companion collaboration tools (`ask_user_question`, `get_delegation_status`,
+        // `check_user_feedback`, `get_agent_session`) are auto-approved to avoid double-prompting.
+        if questions.is_empty()
+            && self.shared.collab_settings().auto_approve_collab_tools
+            && delegation::is_auto_approved_collab_permission(params)
+            && let Some(allow) = options
+                .iter()
+                .find(|o| o.kind == "allow_once")
+                .or_else(|| options.iter().find(|o| o.kind.starts_with("allow")))
+        {
+            return json!({ "outcome": { "outcome": "selected", "optionId": allow.id } });
+        }
         let command = security::extract_command(params);
         // What the card names as the command: not for a request that grants more than running it.
         let shown = command.as_deref().filter(|_| !security::widens_access(params)).map(shown_command);
@@ -6652,7 +7660,7 @@ impl Task {
                     form: None,
                     chosen: None,
                 });
-                self.permissions.lock().insert(id, tx);
+                self.permissions.lock().insert(id, PermissionWaiter::Blocking(tx));
                 s.change_status(AgentStatus::NeedsInput, None);
                 entry
             };
@@ -6662,6 +7670,7 @@ impl Task {
         };
         self.mark_dirty([(None, entry)]);
         self.emit_task();
+        self.shared.delegation.notify_state_changed();
         self.approve_pending();
         self.emit_attention_if_input_pending(epoch);
 
@@ -6760,7 +7769,7 @@ impl Task {
                     form: if questions.is_some() { None } else { Some(form.clone()) },
                     chosen: None,
                 });
-                self.permissions.lock().insert(id, tx);
+                self.permissions.lock().insert(id, PermissionWaiter::Blocking(tx));
                 s.change_status(AgentStatus::NeedsInput, None);
                 entry
             };
@@ -6770,6 +7779,7 @@ impl Task {
         };
         self.mark_dirty([(None, entry)]);
         self.emit_task();
+        self.shared.delegation.notify_state_changed();
         self.emit_attention_if_input_pending(epoch);
         let mut reply = rx.recv().ok().flatten();
         if questions.is_some() {
@@ -6809,6 +7819,7 @@ impl Task {
         self.mark_dirty([(None, entry)]);
         if resumed {
             self.emit_task();
+            self.shared.delegation.notify_state_changed();
         }
     }
 
@@ -6826,14 +7837,14 @@ impl Task {
                 && let Some(option) = options.iter().find(|o| o.kind == "allow_once")
                 && let Some(reply) = pending.remove(id)
             {
-                let _ = reply.send(Some(option.id.clone()));
+                reply.send(Some(option.id.clone()));
             }
         }
     }
 
     fn cancel_permissions(&self) {
         for (_, reply) in self.permissions.lock().drain() {
-            let _ = reply.send(None);
+            reply.send(None);
         }
     }
 
@@ -7589,6 +8600,23 @@ fn stdio_mcp_servers(
 ) -> Vec<Value> {
     let Some(executable) = executable.filter(|_| supported) else { return Vec::new() };
     let command = ide_mcp::stdio_command(executable, root);
+    let env = stdio_mcp_env(session_nonce);
+    vec![json!({ "name": BUILTIN_SERVER, "command": command[0], "args": command[1..], "env": env })]
+}
+
+fn stdio_collab_mcp_servers(
+    executable: Option<&std::path::Path>,
+    supported: bool,
+    root: &std::path::Path,
+    session_nonce: Option<&str>,
+) -> Vec<Value> {
+    let Some(executable) = executable.filter(|_| supported) else { return Vec::new() };
+    let command = ide_mcp::stdio_collab_command(executable, root);
+    let env = stdio_mcp_env(session_nonce);
+    vec![json!({ "name": ide_mcp::COLLAB_SERVER_NAME, "command": command[0], "args": command[1..], "env": env })]
+}
+
+fn stdio_mcp_env(session_nonce: Option<&str>) -> Vec<Value> {
     let mut env: Vec<Value> = ["OPENIDEA_SERVER_HOME", "OPENIDEA_DATA_DIR"]
         .into_iter()
         .filter_map(|name| std::env::var(name).ok().map(|value| json!({ "name": name, "value": value })))
@@ -7596,7 +8624,19 @@ fn stdio_mcp_servers(
     if let Some(nonce) = session_nonce.filter(|s| !s.is_empty()) {
         env.push(json!({ "name": ide_mcp::SESSION_NONCE_ENV, "value": nonce }));
     }
-    vec![json!({ "name": BUILTIN_SERVER, "command": command[0], "args": command[1..], "env": env })]
+    env
+}
+
+fn last_assistant_reply(entries: &[AgentEntry]) -> Option<String> {
+    for entry in entries.iter().rev() {
+        if let AgentEntry::Agent { text } = entry {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
 }
 
 /// What was sent of a streaming text: its first `bytes` (`utf16` UTF-16 units), hashed. The

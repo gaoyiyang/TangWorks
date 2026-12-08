@@ -1131,8 +1131,161 @@ pub fn scan_all_local_sessions(
         }
     }
 
+    // 6. 对齐 Codeg 18+ CLI 解析器生态：OpenCode (SQLite+JSON), Cursor, Cline, Kimi, Qoder,
+    //    DeepSeek, Grok, Hermes, CodeBuddy, Kiro, OpenClaw, Pi, Goose, Vibe, Auggie
+    if let Some(home) = home {
+        scan_opencode_sessions(home, &mut all);
+        scan_extra_filesystem_clis(home, &mut all);
+    }
+
     all.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
     all
+}
+
+/// 扫描 OpenCode 会话（~/.local/share/opencode/opencode.db + 旧版 storage/session JSON）。
+fn scan_opencode_sessions(home: &Path, all: &mut Vec<ExternalSession>) {
+    let base = home.join(".local").join("share").join("opencode");
+    let db = base.join("opencode.db");
+    if db.is_file() {
+        let rows = match tokio::runtime::Handle::try_current() {
+            Ok(h) => tokio::task::block_in_place(|| h.block_on(read_opencode_rows(&db))),
+            Err(_) => tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map(|rt| rt.block_on(read_opencode_rows(&db)))
+                .unwrap_or_default(),
+        };
+        for (session_id, title, cwd, updated_ms) in rows {
+            all.push(ExternalSession {
+                provider: "opencode".to_owned(),
+                session_id,
+                title: short(&title),
+                cwd: cwd.filter(|s| !s.trim().is_empty()),
+                updated_ms,
+                in_use: false,
+            });
+        }
+    }
+    scan_json_dir_provider(&base.join("storage").join("session"), "opencode", 3, all);
+}
+
+async fn read_opencode_rows(db_path: &Path) -> Vec<(String, String, Option<String>, f64)> {
+    use sqlx::{Connection, Row, sqlite::SqliteConnectOptions};
+    let options = SqliteConnectOptions::new()
+        .filename(db_path)
+        .read_only(true)
+        .create_if_missing(false)
+        .busy_timeout(std::time::Duration::from_millis(120));
+    let Ok(mut conn) = sqlx::SqliteConnection::connect_with(&options).await else {
+        return Vec::new();
+    };
+    let rows = sqlx::query(
+        "SELECT id, COALESCE(NULLIF(trim(title), ''), id), directory, COALESCE(time_updated, 0) FROM session ORDER BY COALESCE(time_updated, 0) DESC LIMIT 200",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap_or_default();
+    let _ = conn.close().await;
+    rows.into_iter()
+        .filter_map(|r| {
+            Some((
+                r.try_get::<String, _>(0).ok()?,
+                r.try_get::<String, _>(1).unwrap_or_default(),
+                r.try_get::<Option<String>, _>(2).ok().flatten(),
+                r.try_get::<f64, _>(3).unwrap_or(0.0),
+            ))
+        })
+        .collect()
+}
+
+/// 统一扫描基于本地 JSON / JSONL 存储的历史 CLI 会话（表驱动 14 个 CLI，避免重复逻辑）。
+fn scan_extra_filesystem_clis(home: &Path, all: &mut Vec<ExternalSession>) {
+    const EXTRA_CLIS: &[(&str, &[&str], usize)] = &[
+        ("cursor", &[".cursor/chats"], 3),
+        ("cline", &[".cline/data/tasks"], 2),
+        ("kimi-code", &[".kimi/sessions"], 3),
+        ("qoder", &[".qoder/projects", ".qoder/sessions"], 3),
+        ("deepseek-harness", &[".deepseek/sessions"], 2),
+        ("grok-build", &[".grok/sessions", ".xai/sessions"], 2),
+        ("hermes", &[".hermes/sessions"], 2),
+        ("codebuddy-code", &[".codebuddy/projects", ".codebuddy/sessions"], 3),
+        ("kiro", &[".kiro/sessions"], 2),
+        ("openclaw", &[".openclaw/agents", ".openclaw/sessions"], 4),
+        ("pi-acp", &[".pi/sessions"], 2),
+        ("goose", &[".local/share/goose/sessions"], 2),
+        ("vibe", &[".vibe/sessions"], 2),
+        ("auggie", &[".augment/sessions"], 2),
+    ];
+    for &(provider, rel_dirs, depth) in EXTRA_CLIS {
+        for rel in rel_dirs {
+            let mut dir = home.to_path_buf();
+            for seg in rel.split('/') {
+                dir.push(seg);
+            }
+            if dir.is_dir() {
+                scan_json_dir_provider(&dir, provider, depth, all);
+            }
+        }
+    }
+}
+
+fn scan_json_dir_provider(dir: &Path, provider: &str, depth: usize, all: &mut Vec<ExternalSession>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if depth > 0 {
+                scan_json_dir_provider(&path, provider, depth - 1, all);
+            }
+            continue;
+        }
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default();
+        if !matches!(ext, "json" | "jsonl") {
+            continue;
+        }
+        let Some(sess) = parse_generic_session_file(&path, provider) else {
+            continue;
+        };
+        all.push(sess);
+    }
+}
+
+fn parse_generic_session_file(path: &Path, provider: &str) -> Option<ExternalSession> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut head = String::new();
+    std::io::BufReader::new(file).take(16 * 1024).read_to_string(&mut head).ok()?;
+    let fallback_id = path.file_stem()?.to_string_lossy().into_owned();
+    let first_json = serde_json::from_str::<serde_json::Value>(&head)
+        .ok()
+        .or_else(|| head.lines().find_map(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok()));
+    let session_id = first_json
+        .as_ref()
+        .and_then(|v| v.get("sessionId").or_else(|| v.get("session_id")).or_else(|| v.get("id")))
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| fallback_id.clone());
+    let title = first_json
+        .as_ref()
+        .and_then(|v| v.get("title").or_else(|| v.get("name")).or_else(|| v.get("summary")))
+        .and_then(serde_json::Value::as_str)
+        .map(short)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{provider} session {}", &session_id[..session_id.len().min(8)]));
+    let cwd = first_json
+        .as_ref()
+        .and_then(|v| v.get("cwd").or_else(|| v.get("directory")).or_else(|| v.get("projectPath")))
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
+    Some(ExternalSession {
+        provider: provider.to_owned(),
+        session_id,
+        title,
+        cwd,
+        updated_ms: mtime(path),
+        in_use: false,
+    })
 }
 
 #[cfg(test)]

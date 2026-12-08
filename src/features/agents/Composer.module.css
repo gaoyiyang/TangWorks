@@ -537,6 +537,40 @@
   border-radius: var(--radius-popup);
   cursor: default;
 }
+.popupTabs {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+.popupTab {
+  flex: none;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-subtle);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+.popupTab:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+.popupTabActive {
+  background: var(--bg-selected, var(--bg-hover));
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+.popupEmpty {
+  padding: 12px 14px;
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  text-align: center;
+}
 .items {
   max-height: 300px;
   margin: 4px 0;

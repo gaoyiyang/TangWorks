@@ -2,6 +2,7 @@
 mod automations;
 mod background;
 mod check;
+mod collab;
 mod debug;
 mod devcontainer;
 mod edit;
@@ -272,6 +273,26 @@ impl ToolRegistry for Registry {
             }
             _ => None,
         }
+    }
+    fn collab_tools_for_session_nonce(&self, session_nonce: &str) -> Option<Vec<ide_mcp::Tool>> {
+        let (caller, mgr) = self.0.automations.resolve_mcp_caller_and_manager(&self.0, session_nonce)?;
+        Some(collab::tools_for_session(&self.0, &caller, &mgr))
+    }
+    fn collab_call_for_session_nonce(
+        &self,
+        session_nonce: &str,
+        name: &str,
+        arguments: &str,
+        cancel: CancellationToken,
+        _client: &str,
+    ) -> Option<Result<String, ToolCallError>> {
+        let Some((caller, mgr)) = self.0.automations.resolve_mcp_caller_and_manager(&self.0, session_nonce) else {
+            return Some(Err(ToolCallError::Failed("invalid or expired MCP session nonce".into())));
+        };
+        collab::call_tool(&self.0, &caller, &mgr, name, arguments, cancel)
+    }
+    fn is_ide_mcp_enabled(&self) -> bool {
+        self.0.global_settings.effective().mcp_server.enabled
     }
     fn call(
         &self,

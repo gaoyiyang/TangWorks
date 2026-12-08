@@ -1,0 +1,127 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card, 8px);
+  background: var(--bg-surface, var(--bg-app));
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.title {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  color: var(--fg-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-small, 4px);
+  background: var(--bg-hover);
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+}
+
+.badgeWarn {
+  background: color-mix(in srgb, var(--fg-warning, #d97706) 15%, transparent);
+  color: var(--fg-warning, #d97706);
+}
+
+.badgeOk {
+  background: color-mix(in srgb, var(--fg-added, #16a34a) 15%, transparent);
+  color: var(--fg-added, #16a34a);
+}
+
+.badgeErr {
+  background: color-mix(in srgb, var(--fg-removed, #dc2626) 15%, transparent);
+  color: var(--fg-removed, #dc2626);
+}
+
+.taskList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.taskRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: 6px 8px;
+  border-radius: var(--radius-small, 6px);
+  background: var(--bg-app);
+  border: 1px solid var(--border-subtle, var(--border));
+}
+
+.taskHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.taskName {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: var(--fs-small);
+  font-weight: 500;
+  color: var(--fg-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snippet {
+  font-size: var(--fs-small);
+  color: var(--fg-subtle);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 96px;
+  overflow: auto;
+}
+
+.bubbleZone {
+  border-top: 1px dashed var(--border);
+  padding-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.bubbleHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--fs-small);
+  font-weight: 500;
+  color: var(--fg-warning, #d97706);
+}
+
+.pager {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--fs-small);
+  color: var(--fg-subtle);
+}
+
+.noteItem {
+  padding: 4px 8px;
+  border-radius: var(--radius-small, 4px);
+  background: var(--bg-hover);
+  font-size: var(--fs-small);
+  color: var(--fg);
+}

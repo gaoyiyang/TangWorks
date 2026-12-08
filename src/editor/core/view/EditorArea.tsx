@@ -436,6 +436,7 @@ function PaneView({ paneId }: { paneId: string }) {
       dnd={stripDnd}
       layout={tabPrefs.multipleRows ? "wrap" : tabPrefs.oneRowOverflow === "squeeze" ? "squeeze" : "scroll"}
       hiddenTabsOnly
+      showScrollButtons
       closePosition={tabPrefs.closeButtonPosition === "left" ? "left" : "right"}
       onSelect={(id) => ctrl.activate(paneId, id)}
       onClose={(id) => void ctrl.closeTab(paneId, id)}
@@ -834,6 +835,8 @@ export function WorkbenchTabStrip({
   onNewTask,
   onOpenInEditorWindow,
   buildTaskMenu,
+  multipleRows,
+  onToggleMultipleRows,
 }: {
   workbenchKinds: ReadonlySet<string>;
   workbenchFileKeys: ReadonlySet<string>;
@@ -848,9 +851,12 @@ export function WorkbenchTabStrip({
   onNewTask: () => void;
   onOpenInEditorWindow?: (path: string) => void;
   buildTaskMenu?: (taskId: string) => MenuItem[];
+  multipleRows?: boolean;
+  onToggleMultipleRows?: () => void;
 }) {
   const ctrl = editorController();
   const tabPrefs = useEditorPrefs().tabs;
+  const useMultipleRows = multipleRows ?? tabPrefs.multipleRows;
   const paneId = useTabs((s) => s.activePane);
   const rawTabs = useTabs((s) => s.panes[s.activePane]?.tabs ?? EMPTY_TABS);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -961,6 +967,15 @@ export function WorkbenchTabStrip({
         });
       }
     }
+    if (onToggleMultipleRows) {
+      menu.push({ kind: "separator" });
+      menu.push({
+        label: "Multiple rows",
+        icon: "soft-wrap",
+        checked: useMultipleRows,
+        run: onToggleMultipleRows,
+      });
+    }
     return menu;
   };
 
@@ -974,8 +989,9 @@ export function WorkbenchTabStrip({
       items={items}
       activeId={activeInput.key}
       dnd={dnd}
-      layout={tabPrefs.multipleRows ? "wrap" : tabPrefs.oneRowOverflow === "squeeze" ? "squeeze" : "scroll"}
+      layout={useMultipleRows ? "wrap" : tabPrefs.oneRowOverflow === "squeeze" ? "squeeze" : "scroll"}
       hiddenTabsOnly
+      showScrollButtons
       closePosition={tabPrefs.closeButtonPosition === "left" ? "left" : "right"}
       onSelect={(id) => {
         const match = visibleTabs.find((t) => t.input.key === id);
@@ -1008,27 +1024,39 @@ export function WorkbenchTabStrip({
             className={styles.workbenchTabPlus}
             onClick={onNewTask}
           />
-          {activeVisibleTab && (
-            <>
+          <div className={styles.workbenchTabRightTools}>
+            {onToggleMultipleRows && (
               <IconButton
-                ref={moreRef}
-                icon="more"
-                title="Tab Actions"
+                icon="soft-wrap"
+                title="Multiple rows"
                 size="small"
-                aria-haspopup="menu"
-                aria-expanded={moreOpen}
-                onClick={() => setMoreOpen((v) => !v)}
+                iconSize={13}
+                pressed={useMultipleRows}
+                onClick={onToggleMultipleRows}
               />
-              <Menu
-                open={moreOpen}
-                onClose={() => setMoreOpen(false)}
-                anchor={moreRef}
-                placement="bottom-end"
-                aria-label="Tab actions"
-                items={moreOpen ? buildTabMenu(activeVisibleTab) : []}
-              />
-            </>
-          )}
+            )}
+            {activeVisibleTab && (
+              <>
+                <IconButton
+                  ref={moreRef}
+                  icon="more"
+                  title="Tab Actions"
+                  size="small"
+                  aria-haspopup="menu"
+                  aria-expanded={moreOpen}
+                  onClick={() => setMoreOpen((v) => !v)}
+                />
+                <Menu
+                  open={moreOpen}
+                  onClose={() => setMoreOpen(false)}
+                  anchor={moreRef}
+                  placement="bottom-end"
+                  aria-label="Tab actions"
+                  items={moreOpen ? buildTabMenu(activeVisibleTab) : []}
+                />
+              </>
+            )}
+          </div>
         </div>
       }
     />

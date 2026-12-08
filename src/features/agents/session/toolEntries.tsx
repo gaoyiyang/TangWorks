@@ -4,7 +4,7 @@ import { basename } from "@/platform/project";
 import { Icon, IconButton, Spinner, T } from "@/ui";
 import { AnsiStream, spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
-import { memo, useLayoutEffect } from "react";
+import { memo, useLayoutEffect, useState } from "react";
 import { AgentReply } from "../AgentReply";
 import styles from "../Session.module.css";
 import { useAgentSettings } from "../agentSettings";
@@ -18,6 +18,8 @@ import { openChangeDiff } from "./ChangesTab";
 import { Fold } from "./Folds";
 import { liveTool } from "./conversationRows";
 import { commandTitle, type RowTask, shortTitle, useNow } from "./shared";
+import { collabToolKind, CollabToolRow } from "./CollabRows";
+import { JsonTree, tryParseStructuredJson } from "./JsonTree";
 
 const TOOL_ICONS: Record<string, string> = {
   read: "file",
@@ -55,7 +57,9 @@ export function ThoughtEntry({
   onDiagramDrawn: () => void;
 }) {
   const { thinking, smoothText } = useAgentSettings();
-  const open = thinking === "expanded" || (thinking === "auto" && working);
+  // 手动点开的思考块保持展开；手动收起后同样尊重用户选择，不再被流式状态自动重开
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const open = userOpen ?? (thinking === "expanded" || (thinking === "auto" && working));
   // Streaming reasoning in view is revealed at the reply's pace; folded, nothing is painted.
   const shown = useRevealedText(text, working && smoothText && open);
   useLayoutEffect(() => {
@@ -67,7 +71,13 @@ export function ThoughtEntry({
         className={clsx(styles.thought, thinking === "auto" && working && styles.thoughtLive)}
         open={open}
         summary={
-          <summary>
+          <summary
+            onClick={(e) => {
+              // Fold 的点击处理在冒泡阶段切换 details.open；这里读切换前的状态取反
+              const details = e.currentTarget.parentElement;
+              setUserOpen(details instanceof HTMLDetailsElement ? !details.open : true);
+            }}
+          >
             <Icon name="chevron-right" size={12} className={styles.thoughtChevron} />
             {working ? (
               <span className={styles.shimmer}>
@@ -125,12 +135,27 @@ export const ToolEntry = memo(function ToolEntry({
 }) {
   const { expandToolOutput } = useAgentSettings();
   const tx = useTx();
+  if (collabToolKind(entry.title)) {
+    return (
+      <div className={clsx(styles.process, styles.toolEntry)}>
+        <CollabToolRow entry={entry} />
+      </div>
+    );
+  }
   const live = liveTool(entry);
   const took = toolDuration(entry);
   const run = entry.kind === "execute" ? toolRun(entry) : null;
   // Commands lose the `cd <dir> &&` agents start them with; another folder shows as a tag.
   // The structured command, when the agent sent one, names what ran better than a generic title ("Run command").
   const commandText = entry.kind === "execute" ? entry.command?.trim() || run?.command || null : null;
+  // 对齐 Codeg：`rg` / `grep` 返回 exit 1 且无错误输出代表“无匹配项”，中性提示而非红色失败
+  const isSearchNoMatch =
+    entry.kind === "execute" &&
+    run?.exitCode === 1 &&
+    !!commandText &&
+    /(?:^|\s|\/)(?:rg|grep|ag|ack|findstr)\b/i.test(commandText) &&
+    !(run.output && /error:|fatal:|permission denied/i.test(run.output));
+  const jsonOutput = !commandText ? tryParseStructuredJson(entry.output) : undefined;
   const fullTitle = commandText ?? (entry.title || entry.kind);
   const { title, dir } =
     entry.kind === "execute"
@@ -202,19 +227,26 @@ export const ToolEntry = memo(function ToolEntry({
           <span className={styles.added}>+{d.added}</span> <span className={styles.removed}>−{d.removed}</span>
         </button>
       ))}
-      {run?.exitCode != null && run.exitCode !== 0 && (
+      {run?.exitCode != null && run.exitCode !== 0 && !isSearchNoMatch && (
         <span className={styles.exitCode} title={tx("Exit code")}>
           {run.exitCode}
+        </span>
+      )}
+      {isSearchNoMatch && (
+        <span className={styles.muted} title={tx("Search exited with 1 (no matches)")}>
+          {tx("No matches")}
         </span>
       )}
       <span className={styles.toolEnd}>
         {took != null && <span className={styles.muted}>{formatDuration(took)}</span>}
         {live ? (
           <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />
-        ) : entry.status === "failed" ? (
+        ) : entry.status === "failed" && !isSearchNoMatch ? (
           <Icon name="error" size={12} />
         ) : (
-          entry.status === "completed" && <Icon name="check" size={12} className={styles.toolDone} />
+          (entry.status === "completed" || isSearchNoMatch) && (
+            <Icon name="check" size={12} className={styles.toolDone} />
+          )
         )}
       </span>
     </>
@@ -254,6 +286,8 @@ export const ToolEntry = memo(function ToolEntry({
               </pre>
             )}
           </div>
+        ) : jsonOutput !== undefined ? (
+          <JsonTree data={jsonOutput} raw={entry.output} />
         ) : (
           <pre className={styles.output}>
             <ToolOutput text={entry.output} />

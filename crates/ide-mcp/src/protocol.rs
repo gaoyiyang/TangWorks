@@ -64,6 +64,7 @@ pub(crate) fn handle_body(
     registry: &dyn ToolRegistry,
     project: Option<&str>,
     session_nonce: Option<&str>,
+    is_collab: bool,
     body: &[u8],
     requests: &Requests,
     scope: &str,
@@ -71,7 +72,7 @@ pub(crate) fn handle_body(
 ) -> Result<Option<Value>, Value> {
     let message: Value = serde_json::from_slice(body)
         .map_err(|e| error_response(Value::Null, PARSE_ERROR, &format!("not JSON: {e}")))?;
-    let session = Session { registry, project, session_nonce, requests, scope, cancel };
+    let session = Session { registry, project, session_nonce, is_collab, requests, scope, cancel };
     Ok(match message {
         Value::Array(batch) if batch.is_empty() => Some(error_response(Value::Null, INVALID_REQUEST, "an empty batch")),
         Value::Array(batch) => {
@@ -86,6 +87,7 @@ struct Session<'a> {
     registry: &'a dyn ToolRegistry,
     project: Option<&'a str>,
     session_nonce: Option<&'a str>,
+    is_collab: bool,
     requests: &'a Requests,
     scope: &'a str,
     cancel: CancellationToken,
@@ -152,6 +154,16 @@ impl Session<'_> {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
             "tools/list" => {
+                if self.is_collab {
+                    let Some(tools) = self.session_nonce.and_then(|n| self.registry.collab_tools_for_session_nonce(n))
+                    else {
+                        return Err(RpcError::new(NOT_OPEN, "collaboration tools require a valid live session nonce"));
+                    };
+                    return Ok(json!({ "tools": tools.iter().map(tool_json).collect::<Vec<_>>() }));
+                }
+                if !self.registry.is_ide_mcp_enabled() {
+                    return Err(RpcError::new(NOT_OPEN, "IDE MCP server is disabled in Settings"));
+                }
                 let tools = match self.project() {
                     Ok(project) => self.registry.tools(&project).map_err(|e| RpcError::new(NOT_OPEN, e))?,
                     Err(_) => match self.session_nonce.and_then(|n| self.registry.tools_for_session_nonce(n)) {
@@ -163,6 +175,18 @@ impl Session<'_> {
             }
             "tools/call" => self.call(params, cancel),
             SERVES_FOLDER => {
+                if self.is_collab {
+                    let root = self
+                        .session_nonce
+                        .and_then(|n| {
+                            self.project.filter(|_| self.registry.collab_tools_for_session_nonce(n).is_some())
+                        })
+                        .map(PathBuf::from);
+                    return Ok(json!({ "root": root.map(|r| r.display().to_string()) }));
+                }
+                if !self.registry.is_ide_mcp_enabled() {
+                    return Ok(json!({ "root": null }));
+                }
                 // A root without tools here (a remote window's) is another server's to serve;
                 // a headless or ChatOnly automation session owned by this server claims its folder.
                 let root = match self.session_nonce {
@@ -187,6 +211,20 @@ impl Session<'_> {
         }
         let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(LATEST);
         let version = if SUPPORTED.contains(&asked) { asked } else { LATEST };
+        if self.is_collab {
+            return json!({
+                "protocolVersion": version,
+                "capabilities": { "tools": { "listChanged": false } },
+                "serverInfo": { "name": crate::COLLAB_SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
+                "instructions": "Built-in TangWorks collaboration and sub-session tools (`tangworks-collab`): \
+                    use `delegate_to_agent` to asynchronously delegate self-contained sub-tasks to another local \
+                    agent (`@AgentName` mentions require `delegate_to_agent`), `get_delegation_status` to wait for \
+                    or inspect delegated tasks, `cancel_delegation` to stop one, `resume_delegation` to resume an \
+                    interrupted/canceled child task under its original id, `check_user_feedback` at checkpoints to \
+                    read live user steering notes, `ask_user_question` only when a user decision is required, and \
+                    `get_agent_session` to inspect referenced TangWorks conversations."
+            });
+        }
         let (about, without_project) = match self.project() {
             Ok(root) => (format!("the project TangWorks serves at {}", root.display()), ""),
             Err(_) => (
@@ -237,6 +275,15 @@ impl Session<'_> {
             self.requests.0.lock().unwrap().clients.get(self.scope).cloned().unwrap_or_else(|| "MCP client".into());
         let outcome = if cancel.is_cancelled() {
             Err(ToolCallError::Failed("cancelled".into()))
+        } else if self.is_collab {
+            match self.session_nonce.and_then(|nonce| {
+                self.registry.collab_call_for_session_nonce(nonce, name, &arguments, cancel.clone(), &client)
+            }) {
+                Some(handled) => handled,
+                None => Err(ToolCallError::UnknownTool(format!("unknown or disabled collaboration tool: {name}"))),
+            }
+        } else if !self.registry.is_ide_mcp_enabled() {
+            Err(ToolCallError::Failed("IDE MCP server is disabled in Settings".into()))
         } else if let Some(nonce) = self.session_nonce
             && requested.is_none()
             && let Some(handled) =

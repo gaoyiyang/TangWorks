@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AgentConfigOption, AgentProvider, CustomAgentInput, NewAgentTask, ProjectInfo } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { useTangWorksMode } from "@/workbench/tangworksMode";
 import { HomeEditor } from "./HomeEditor";
 import { closeAutomationDialog, useAutomations } from "./automationsModel";
 import homeStyles from "./Home.module.css";
@@ -14,6 +15,8 @@ const backend = vi.hoisted(() => ({
   saveCustom: vi.fn(),
   hermesProfiles: [] as { name: string; label: string }[],
   branches: [] as { name: string; remote: boolean }[],
+  workbenchBranches: vi.fn(),
+  workbenchCheckout: vi.fn(),
 }));
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok", data });
 vi.mock("@/platform/ipc", async (original) => ({
@@ -33,6 +36,9 @@ vi.mock("@/platform/ipc", async (original) => ({
     agentProbe: (provider: string, refresh: boolean) => backend.probe(provider, refresh),
     vcsBranchInfo: () => ok({ head: "main" }),
     vcsBranches: () => ok(backend.branches),
+    workbenchGitBranches: (path: string) => backend.workbenchBranches(path),
+    workbenchGitCheckout: (path: string, branch: string, create: boolean, base: string | null) =>
+      backend.workbenchCheckout(path, branch, create, base),
     agentCreate: (req: NewAgentTask) => backend.create(req),
     agentHermesProfiles: () => ok(backend.hermesProfiles),
     agentCustomSave: (input: CustomAgentInput) => {
@@ -64,6 +70,19 @@ beforeEach(() => {
   backend.branches = [];
   backend.create.mockReset().mockImplementation((req: NewAgentTask) => ok({ id: "new", config: req.config }));
   backend.probe.mockReset().mockImplementation(() => ok(null));
+  backend.workbenchBranches
+    .mockReset()
+    .mockImplementation((path: string) =>
+      ok({ isGit: true, current: path.endsWith("-feature") ? "siyuan_test" : "main", branches: backend.branches }),
+    );
+  backend.workbenchCheckout.mockReset().mockImplementation(() => ok({}));
+  useTangWorksMode.setState({
+    mode: "editor",
+    targetProjectRoot: null,
+    targetBranch: null,
+    workbenchProjects: [],
+    standaloneChatRoot: null,
+  });
   backend.providers = [
     {
       id: "fake",
@@ -470,4 +489,41 @@ it("shows workspace folder and branch names as written in Chinese", async () => 
     _resetI18nForTests();
     useProject.setState({ project: null });
   }
+});
+
+it("switches to a worktree that already holds the selected branch", async () => {
+  useTangWorksMode.setState({
+    mode: "workbench",
+    targetProjectRoot: "D:/work/repo-feature",
+    targetBranch: "siyuan_test",
+    workbenchProjects: [
+      {
+        path: "D:/work/repo",
+        name: "repo",
+        branch: "main",
+        worktrees: [
+          { path: "D:/work/repo", name: "repo", branch: "main", main: true },
+          { path: "D:/work/repo-feature", name: "repo-feature", branch: "siyuan_test", main: false },
+        ],
+      },
+    ],
+    standaloneChatRoot: "D:/work/chats",
+  });
+  useAgents.setState({
+    draft: { ...useAgents.getState().draft, isolation: "local", isolationChosen: true },
+  });
+  backend.branches = [
+    { name: "main", remote: false },
+    { name: "siyuan_test", remote: false },
+  ];
+  render(<HomeEditor />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "Switch Branch" }));
+  const options = within(screen.getByRole("listbox")).getAllByRole("option");
+  fireEvent.click(options.find((o) => o.textContent === "main")!);
+
+  // Git refuses to check out main in the linked worktree; selecting it moves to the main
+  // checkout instead, which is what the workbench header's picker does.
+  await waitFor(() => expect(useTangWorksMode.getState().targetProjectRoot).toBe("D:/work/repo"));
+  expect(backend.workbenchCheckout).not.toHaveBeenCalled();
 });

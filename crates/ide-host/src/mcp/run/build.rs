@@ -12,9 +12,12 @@ use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-const DEFAULT_TIMEOUT_MS: usize = 60_000;
+/// 默认给 Java/Maven/Cargo 构建留足 120 秒窗口（仍安全低于 MCP 客户端 180 秒硬超时）。
+const DEFAULT_TIMEOUT_MS: usize = 120_000;
+/// 触发超时或取消后最多等待底层构建清理 3 秒，防止不响应取消的步骤把整次 MCP 调用拖爆 180 秒。
+const CANCEL_GRACE_PERIOD: Duration = Duration::from_secs(3);
 const MAX_PROBLEMS: usize = 300;
 /// Console lines attached to a failure whose messages were not parsed.
 const CONSOLE_LINES: usize = 200;
@@ -63,12 +66,12 @@ pub async fn build_once(
         r = &mut build => r.map(Some),
         _ = tokio::time::sleep(remaining) => {
             host.cancel_request(request);
-            let _ = build.await;
+            let _ = tokio::time::timeout(CANCEL_GRACE_PERIOD, &mut build).await;
             Ok(None)
         }
         _ = call.cancel.cancelled() => {
             host.cancel_request(request);
-            let _ = build.await;
+            let _ = tokio::time::timeout(CANCEL_GRACE_PERIOD, &mut build).await;
             Err(IdeError::cancelled())
         }
     }
@@ -176,7 +179,7 @@ specified.",
         ParamType::StringList,
         "If specified, only compile files with the specified paths. Paths are relative to the project root.",
     ))
-    .param(Param::optional("timeout", ParamType::Integer, "Timeout in milliseconds"))
+    .param(Param::optional("timeout", ParamType::Integer, "Timeout in milliseconds (default 120000)"))
 }
 
 /// JetBrains' `isSuccess`: finished in time, every build succeeded and no ERROR was reported

@@ -48,6 +48,17 @@ describe("agent chat settings", () => {
         autoCleanWorktrees: true,
         maxDirtyWorktrees: 5,
       },
+      collab: {
+        enabled: true,
+        delegationEnabled: true,
+        delegationDepthLimit: 1,
+        delegationCacheMb: 512,
+        feedbackEnabled: true,
+        askEnabled: true,
+        sessionsEnabled: true,
+        autoApproveCollabTools: true,
+      },
+      chatMaxWidthPx: null,
     });
     const stored = validateSettings({
       agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", fitWindowWidth: true },

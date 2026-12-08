@@ -1,5 +1,5 @@
 /** Status bar widget: tasks waiting for the user / running, plus active scheduler host popover. */
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useTx } from "@/platform/i18n";
 import { Button, Icon, Popup, Spinner, T } from "@/ui";
 import { notifications } from "@/workbench/contributions";
@@ -19,7 +19,12 @@ import autoStyles from "./Automations.module.css";
 export function AgentsStatus() {
   useAutomationsSync();
   const tx = useTx();
-  const tasks = useAgents((s) => s.tasks);
+  const tasksSignature = useAgents((s) => {
+    let signature = "";
+    for (const t of s.tasks.values()) signature += `${t.id}\u0000${t.status}\u0000${t.updatedMs}\u0000${t.title}\n`;
+    return signature;
+  });
+  const tasks = useMemo(() => useAgents.getState().tasks, [tasksSignature]);
   const unread = useAgents((s) => s.unread);
   const host = useAutomations((s) => s.snapshot.host);
   const schedulerBtnRef = useRef<HTMLButtonElement>(null);

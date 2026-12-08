@@ -1,6 +1,6 @@
 /** New Task page: one prompt box with the agent and its settings; where it works in a quiet line under it. */
 import clsx from "clsx";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentProbe, Branch } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
@@ -10,6 +10,7 @@ import { Icon, IconButton, Select, T, tooltipAttrs, type SelectOption } from "@/
 import { defaultTaskProject } from "./project";
 import { maybeEditorService, useEditorShown, type EditorInput } from "@/workbench/contributions";
 import { isStandaloneChatPath, useTangWorksMode } from "@/workbench/tangworksMode";
+import { localBranchName, normWorkspacePath, worktreeHoldingBranch } from "@/workbench/worktreeTargets";
 import { Composer } from "./Composer";
 import { SubmitButton } from "./SubmitButton";
 import { canSend, emptyDraft } from "./composerModel";
@@ -23,6 +24,8 @@ import { useEffortFocus } from "./effortFocus";
 import { useAgentFontZoomSurface } from "./fontZoom";
 import { HOME_KEY, providerIcon } from "./model";
 import { ADD_AGENT, providerOptions as agentOptions } from "./providerOptions";
+import { useAgentPreferences, sortProvidersByPreferences } from "./agentPreferences";
+import { updateComposer } from "./store";
 import {
   HOME,
   NO_COMMANDS,
@@ -203,6 +206,29 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const openMcp = () => setMcpOpenRequest((n) => n + 1);
   const openSkills = () => setSkillsOpenRequest((n) => n + 1);
   const openMemory = () => setMemoryOpenRequest((n) => n + 1);
+  // 欢迎页快捷技能模板与可拖拽 Agent 胶囊条状态
+  const agentPrefOrder = useAgentPreferences((s) => s.order);
+  const reorderAgentPref = useAgentPreferences((s) => s.reorderAgent);
+  const orderedInstalled = useMemo(
+    () =>
+      sortProvidersByPreferences(
+        providers.filter((p) => p.installed),
+        agentPrefOrder,
+      ),
+    [providers, agentPrefOrder],
+  );
+  const [draggingAgentId, setDraggingAgentId] = useState<string | null>(null);
+  const [tipIndex, setTipIndex] = useState(0);
+  useEffect(() => {
+    if (docked) return;
+    const timer = window.setInterval(() => setTipIndex((n) => (n + 1) % 3), 12_000);
+    return () => window.clearInterval(timer);
+  }, [docked]);
+  const WELCOME_TIPS = [
+    tx("Tip: Type `@` in Composer to mention files, @Agents (delegation), or @Sessions (context)."),
+    tx("Tip: Drag agent pills above to reorder priority across the app."),
+    tx("Tip: Select any reply text to Copy, Quote, or open an Ask side-drawer."),
+  ];
   // The agent shows as its icon; its name and version are in the tooltip.
   const agentTitle = [provider?.name ?? tx("Agent"), probe?.version].filter(Boolean).join(" ");
 
@@ -231,9 +257,45 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
       )}
       <div className={styles.inner}>
         {!docked && (
-          <h1 className={styles.heading}>
-            <T>What should the agent do?</T>
-          </h1>
+          <>
+            <h1 className={styles.heading}>
+              <T>What should the agent do?</T>
+            </h1>
+            {orderedInstalled.length > 0 && (
+              <div className={styles.agentPillsBar} role="list" aria-label={tx("Agents")}>
+                {orderedInstalled.slice(0, 7).map((p) => {
+                  const selectedPill = p.id === provider?.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      draggable
+                      className={clsx(styles.agentPill, selectedPill && styles.agentPillActive)}
+                      title={tx("Click to select · Drag to reorder")}
+                      onDragStart={() => setDraggingAgentId(p.id)}
+                      onDragEnd={() => setDraggingAgentId(null)}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (draggingAgentId && draggingAgentId !== p.id) {
+                          reorderAgentPref(
+                            orderedInstalled.map((x) => x.id),
+                            draggingAgentId,
+                            p.id,
+                          );
+                        }
+                        setDraggingAgentId(null);
+                      }}
+                      onClick={() => updateDraft({ provider: p.id, config: {} })}
+                    >
+                      <Icon name={providerIcon(p.id)} size={14} />
+                      <span>{p.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </>
         )}
         <Composer
           id={HOME}
@@ -439,14 +501,24 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               }))}
               onChange={(nextBranch) => {
                 if (!nextBranch || nextBranch === current || !root) return;
+                const picked = branches.find((b) => b.name === nextBranch);
+                const localName = localBranchName(nextBranch, picked?.remote ?? false);
+                // A branch another worktree already holds cannot be checked out here; select
+                // that worktree instead, exactly like the workbench header's branch picker.
+                const existing = worktreeHoldingBranch(wbProjects, root, localName);
+                if (existing) {
+                  if (normWorkspacePath(existing.path) !== normWorkspacePath(root)) {
+                    setWbTargetWorkspace(existing.path, existing.branch ?? localName);
+                    setSelected(existing.path);
+                    updateDraft({ projectRoot: existing.path, base: null });
+                    bumpWorkbenchRevision();
+                  }
+                  return;
+                }
                 setSwitchingBranch(true);
                 setError(null);
                 void call(commands.workbenchGitCheckout(root, nextBranch, false, null))
                   .then(() => {
-                    const localName =
-                      nextBranch.includes("/") && branches.find((b) => b.name === nextBranch)?.remote
-                        ? nextBranch.slice(nextBranch.indexOf("/") + 1)
-                        : nextBranch;
                     setWbTargetWorkspace(root, localName);
                     bumpWorkbenchRevision();
                   })
@@ -479,6 +551,37 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
             />
           )}
         </div>
+        {!docked && (
+          <>
+            <div className={styles.welcomeActionsRow}>
+              <button
+                type="button"
+                className={styles.welcomeActionBtn}
+                onClick={() => updateComposer(HOME, { text: "/review " })}
+              >
+                <Icon name="search" size={12} />
+                <span>{tx("Code Review")}</span>
+              </button>
+              <button
+                type="button"
+                className={styles.welcomeActionBtn}
+                onClick={() => updateComposer(HOME, { text: "Please explain the architecture of this project: " })}
+              >
+                <Icon name="help" size={12} />
+                <span>{tx("Explain Codebase")}</span>
+              </button>
+              <button
+                type="button"
+                className={styles.welcomeActionBtn}
+                onClick={() => updateComposer(HOME, { text: "Write unit tests covering edge cases for " })}
+              >
+                <Icon name="run" size={12} />
+                <span>{tx("Write Tests")}</span>
+              </button>
+            </div>
+            <div className={styles.welcomeTipBar}>{WELCOME_TIPS[tipIndex % WELCOME_TIPS.length]}</div>
+          </>
+        )}
         {/* Notes under the box don't take part in centring, so the box stays put as they come and go. */}
         <div className={styles.notes}>
           {effortAnnouncement && (

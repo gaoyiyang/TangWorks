@@ -29,8 +29,16 @@ struct BridgeState {
 /// Runs the bridge on this process's stdin and stdout until stdin closes.
 /// `project` defaults to the current directory. Returns the exit code.
 pub fn run(discovery: &Path, project: Option<PathBuf>) -> i32 {
+    let args: Vec<String> = std::env::args().collect();
+    let collab = crate::collab_stdio_requested(&args);
     let cwd = std::env::current_dir().unwrap_or_default();
     let project = project.map_or_else(|| cwd.clone(), |p| if p.is_absolute() { p } else { cwd.join(p) });
+    let discovery_file = if collab {
+        let collab_path = discovery.with_file_name("collab.json");
+        if collab_path.exists() { collab_path } else { discovery.to_owned() }
+    } else {
+        discovery.to_owned()
+    };
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
@@ -39,7 +47,7 @@ pub fn run(discovery: &Path, project: Option<PathBuf>) -> i32 {
         }
     };
     let stdin = tokio::io::BufReader::new(tokio::io::stdin());
-    match runtime.block_on(bridge(discovery, &project, stdin, tokio::io::stdout())) {
+    match runtime.block_on(bridge_with_collab(&discovery_file, &project, collab, stdin, tokio::io::stdout())) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("openidea --mcp-stdio: {e}");
@@ -51,7 +59,21 @@ pub fn run(discovery: &Path, project: Option<PathBuf>) -> i32 {
 /// Relays each line of `input` (a JSON-RPC message or batch) to the IDE and
 /// writes what it answers, if anything, one message per line to `output`: the
 /// answer, and before it the progress notifications of a long call.
-pub async fn bridge<R, W>(discovery: &Path, project: &Path, input: R, mut output: W) -> std::io::Result<()>
+pub async fn bridge<R, W>(discovery: &Path, project: &Path, input: R, output: W) -> std::io::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    bridge_with_collab(discovery, project, false, input, output).await
+}
+
+async fn bridge_with_collab<R, W>(
+    discovery: &Path,
+    project: &Path,
+    collab: bool,
+    input: R,
+    mut output: W,
+) -> std::io::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -78,7 +100,7 @@ where
                         let (discovery, project, scope, sent, state) =
                             (discovery.to_owned(), project.to_owned(), scope.clone(), sent.clone(), state.clone());
                         pending.spawn(async move {
-                            if let Some(reply) = relay(&discovery, &project, &message, &scope, &sent, &state).await {
+                            if let Some(reply) = relay(&discovery, &project, collab, &message, &scope, &sent, &state).await {
                                 let _ = sent.send(reply);
                             }
                         });
@@ -114,12 +136,13 @@ fn is_initialize(message: &Value) -> bool {
 async fn relay(
     discovery: &Path,
     project: &Path,
+    collab: bool,
     message: &Value,
     scope: &str,
     sent: &tokio::sync::mpsc::UnboundedSender<Value>,
     state: &Mutex<BridgeState>,
 ) -> Option<Value> {
-    let failure = match post(discovery, project, message, scope, sent, state).await {
+    let failure = match post(discovery, project, collab, message, scope, sent, state).await {
         Ok(Answer::Streamed { answered: true }) => return None,
         Ok(Answer::Streamed { answered: false }) => "OpenIDEA's answer ended early".to_owned(),
         Ok(Answer::Body(StatusCode::ACCEPTED, _)) => return None,
@@ -160,6 +183,7 @@ enum Answer {
 async fn post(
     discovery: &Path,
     project: &Path,
+    collab: bool,
     message: &Value,
     scope: &str,
     sent: &tokio::sync::mpsc::UnboundedSender<Value>,
@@ -176,7 +200,7 @@ async fn post(
         return Err(not_running());
     }
     if message.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
-        return cancel_everywhere(candidates, project, message, scope, sent).await.ok_or_else(not_running);
+        return cancel_everywhere(candidates, project, collab, message, scope, sent).await.ok_or_else(not_running);
     }
     let preferred = state.lock().unwrap().preferred.clone();
     if let Some(pos) = preferred.and_then(|preferred| candidates.iter().position(|c| *c == preferred)) {
@@ -188,7 +212,7 @@ async fn post(
     // there. A message after that server stopped, or after another one started, picks again.
     let initializing = is_initialize(message);
     if !initializing {
-        pick_again(&mut candidates, project, scope, state).await;
+        pick_again(&mut candidates, project, collab, scope, state).await;
     }
     let listed = candidates.clone();
     let mut answered = None;
@@ -206,16 +230,16 @@ async fn post(
                 if let Some(obj) = init_msg.as_object_mut() {
                     obj.insert("id".into(), Value::String(own_id("init")));
                 }
-                if post_one(&info, project, &init_msg, scope, sent).await.is_ok() {
+                if post_one(&info, project, collab, &init_msg, scope, sent).await.is_ok() {
                     state.lock().unwrap().initialized_on.insert(at);
                 }
             }
         }
-        match post_one(&info, project, message, scope, sent).await {
+        match post_one(&info, project, collab, message, scope, sent).await {
             Ok(answer) => {
                 if initializing {
                     state.lock().unwrap().initialized_on.insert(at);
-                    if total > 1 && !serves_project(&info, project, scope).await {
+                    if total > 1 && !serves_project(&info, project, collab, scope).await {
                         fallback.get_or_insert((info, answer));
                         continue;
                     }
@@ -261,6 +285,7 @@ const PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 async fn cancel_everywhere(
     candidates: Vec<Discovery>,
     project: &Path,
+    collab: bool,
     message: &Value,
     scope: &str,
     sent: &tokio::sync::mpsc::UnboundedSender<Value>,
@@ -269,7 +294,7 @@ async fn cancel_everywhere(
     for info in candidates {
         let (project, message, scope, sent) = (project.to_owned(), message.clone(), scope.to_owned(), sent.clone());
         posts.spawn(async move {
-            tokio::time::timeout(PROBE_WAIT, post_one(&info, &project, &message, &scope, &sent)).await
+            tokio::time::timeout(PROBE_WAIT, post_one(&info, &project, collab, &message, &scope, &sent)).await
         });
     }
     let mut accepted = None;
@@ -284,7 +309,13 @@ async fn cancel_everywhere(
 /// Picks the server for the connection's folder again when the one picked is gone or another
 /// server started since, as `initialize` picks it: the first of `candidates` (the one picked
 /// before leads) that serves the folder, else the first. Puts it first.
-async fn pick_again(candidates: &mut Vec<Discovery>, project: &Path, scope: &str, state: &Mutex<BridgeState>) {
+async fn pick_again(
+    candidates: &mut Vec<Discovery>,
+    project: &Path,
+    collab: bool,
+    scope: &str,
+    state: &Mutex<BridgeState>,
+) {
     {
         let state = state.lock().unwrap();
         let kept = state.preferred.as_ref().is_some_and(|preferred| candidates.contains(preferred));
@@ -295,7 +326,7 @@ async fn pick_again(candidates: &mut Vec<Discovery>, project: &Path, scope: &str
     let mut chosen = 0;
     if candidates.len() > 1 {
         for (pos, info) in candidates.iter().enumerate() {
-            if serves_project(info, project, scope).await {
+            if serves_project(info, project, collab, scope).await {
                 chosen = pos;
                 break;
             }
@@ -312,17 +343,17 @@ async fn pick_again(candidates: &mut Vec<Discovery>, project: &Path, scope: &str
 /// An IDE older than that method answers "method not found"; its `tools/list` answers "not
 /// open" for a folder it doesn't serve, so that answers instead. A server that doesn't answer
 /// in time doesn't serve it.
-async fn serves_project(info: &Discovery, project: &Path, scope: &str) -> bool {
+async fn serves_project(info: &Discovery, project: &Path, collab: bool, scope: &str) -> bool {
     let probe = |method| serde_json::json!({ "jsonrpc": "2.0", "id": own_id("probe"), "method": method });
     let (discard, _) = tokio::sync::mpsc::unbounded_channel();
     let ask = async {
-        let reply = match post_one(info, project, &probe(SERVES_FOLDER), scope, &discard).await {
+        let reply = match post_one(info, project, collab, &probe(SERVES_FOLDER), scope, &discard).await {
             Ok(Answer::Body(StatusCode::OK, body)) => serde_json::from_slice::<Value>(&body).ok(),
             _ => None,
         };
         let Some(reply) = reply else { return false };
         if reply.pointer("/error/code").and_then(Value::as_i64) == Some(METHOD_NOT_FOUND) {
-            return match post_one(info, project, &probe("tools/list"), scope, &discard).await {
+            return match post_one(info, project, collab, &probe("tools/list"), scope, &discard).await {
                 Ok(answer @ Answer::Body(StatusCode::OK, _)) => !is_not_open_reply(&answer),
                 _ => false,
             };
@@ -343,6 +374,7 @@ fn is_not_open_reply(answer: &Answer) -> bool {
 async fn post_one(
     info: &Discovery,
     project: &Path,
+    collab: bool,
     message: &Value,
     scope: &str,
     sent: &tokio::sync::mpsc::UnboundedSender<Value>,
@@ -365,6 +397,9 @@ async fn post_one(
         .header("mcp-session-id", scope)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json, text/event-stream");
+    if collab {
+        builder = builder.header(crate::MCP_SCOPE_HEADER, crate::MCP_SCOPE_COLLAB);
+    }
     if let Ok(nonce) = std::env::var(crate::SESSION_NONCE_ENV)
         && !nonce.trim().is_empty()
         && let Ok(val) = header::HeaderValue::from_str(nonce.trim())

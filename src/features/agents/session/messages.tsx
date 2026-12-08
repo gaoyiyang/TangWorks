@@ -170,7 +170,35 @@ function AgentMessage({
   onDiagramDrawn: () => void;
 }) {
   const { smoothText } = useAgentSettings();
+  const tx = useTx();
   const shown = useRevealedText(text, working && smoothText);
+  // 运行中文本估算实时生成速率（tok/s）：按约 4 字符 ≈ 1 token 计算窗口平滑速率
+  const rateWindow = useRef<{ startedAt: number; chars: number; rate: number | null }>({
+    startedAt: 0,
+    chars: 0,
+    rate: null,
+  });
+  const [liveRate, setLiveRate] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!working) {
+      rateWindow.current = { startedAt: 0, chars: 0, rate: null };
+      return;
+    }
+    const now = performance.now();
+    if (rateWindow.current.startedAt === 0 || text.length < rateWindow.current.chars) {
+      rateWindow.current = { startedAt: now, chars: text.length, rate: null };
+      return;
+    }
+    const elapsedSec = (now - rateWindow.current.startedAt) / 1000;
+    const deltaChars = text.length - rateWindow.current.chars;
+    if (elapsedSec >= 0.4 && deltaChars > 8) {
+      const tokPerSec = Math.round(deltaChars / 4 / elapsedSec);
+      if (Number.isFinite(tokPerSec) && tokPerSec > 0) {
+        rateWindow.current.rate = tokPerSec;
+        setLiveRate(tokPerSec);
+      }
+    }
+  }, [text, working]);
   // The revealed text grows the conversation between its renders: keep following the end.
   useLayoutEffect(() => {
     if (working) onDiagramDrawn();
@@ -179,6 +207,11 @@ function AgentMessage({
   return (
     <div className={styles.agentMessage}>
       <div className={styles.agentCard}>
+        {working && liveRate != null && (
+          <div className={styles.liveRateBadge} aria-label={tx("Streaming output speed")}>
+            {liveRate} tok/s
+          </div>
+        )}
         <AgentReply
           text={shown}
           cwd={task.cwd}
@@ -332,9 +365,45 @@ function EntryView({
           </div>
         </div>
       );
+    case "compaction":
+      return <CompactionDivider entry={entry} />;
     case "error":
       return <AgentErrorEntry task={task} message={entry.message} />;
   }
+}
+
+/** 上下文压缩水平分割线（展示触发类型、压缩前/后 Token 数与流式可折叠摘要）。 */
+function CompactionDivider({ entry }: { entry: Extract<AgentEntry, { type: "compaction" }> }) {
+  const tx = useTx();
+  const [summaryOpen, setSummaryOpen] = useState(entry.status === "in_progress" && !!entry.summary);
+  const failed = entry.status === "failed";
+  const triggerLabel = entry.trigger === "manual" ? tx("Manual compaction") : tx("Auto compaction");
+  const tokenText =
+    entry.preTokens != null && entry.postTokens != null
+      ? ` · ${entry.preTokens.toLocaleString()} → ${entry.postTokens.toLocaleString()} tok`
+      : "";
+  return (
+    <div className={clsx(styles.compactionDivider, failed && styles.compactionFailed)} role="separator">
+      <div className={styles.compactionLine}>
+        <span className={styles.compactionRule} />
+        <span className={styles.compactionPill} title={entry.error ?? undefined}>
+          <Icon name={failed ? "error" : "history"} size={12} />
+          <span>
+            {triggerLabel}
+            {tokenText}
+          </span>
+          {failed && entry.error && <span className={styles.compactionErrText}>· {entry.error}</span>}
+          {entry.summary && (
+            <button type="button" className={styles.compactionToggle} onClick={() => setSummaryOpen((v) => !v)}>
+              {summaryOpen ? tx("Hide summary") : tx("Show summary")}
+            </button>
+          )}
+        </span>
+        <span className={styles.compactionRule} />
+      </div>
+      {summaryOpen && entry.summary && <div className={styles.compactionSummary}>{entry.summary}</div>}
+    </div>
+  );
 }
 
 /** The reply and its times are rebuilt from the conversation with every chunk: what they say is what counts. */

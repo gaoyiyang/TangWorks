@@ -26,7 +26,8 @@ import {
   resolveTyped,
   type Mention,
 } from "./composerModel";
-import { linkInfo, linkSpans, type LinkKind } from "./composerLinks";
+import { collabLinkTarget, linkInfo, linkSpans, type LinkKind } from "./composerLinks";
+import { providerIcon } from "./model";
 import styles from "./ReferenceChip.module.css";
 
 export { styles as chipStyles };
@@ -110,17 +111,36 @@ const LINK_ICONS: Record<LinkKind, string> = {
   pr: "github-pr-open",
   issue: "github-issue-open",
   commit: "commit",
+  agent: "toolwindow-agents",
+  session: "history",
   web: "web",
 };
+
+function linkIcon(url: string, kind: LinkKind): string {
+  const collab = collabLinkTarget(url);
+  if (collab?.kind === "agent") return providerIcon(collab.provider);
+  return LINK_ICONS[kind];
+}
 
 function linkAriaLabel(text: string, kind: LinkKind): string {
   if (kind === "pr") return tx`Pull request link ${text}`;
   if (kind === "issue") return tx`Issue link ${text}`;
   if (kind === "commit") return tx`Commit link ${text}`;
+  if (kind === "agent") return tx`Agent mention ${text}`;
+  if (kind === "session") return tx`Session reference ${text}`;
   return tx`Link ${text}`;
 }
 
-const openLink = (url: string) => void openExternalUrl(url);
+const openLink = (url: string) => {
+  const collab = collabLinkTarget(url);
+  if (collab?.kind === "session") {
+    // 通知外部标签或抽屉宿主打开目标只读/关联会话
+    window.dispatchEvent(new CustomEvent("tangworks:open-session-ref", { detail: { sessionId: collab.sessionId } }));
+    return;
+  }
+  if (collab?.kind === "agent") return;
+  void openExternalUrl(url);
+};
 
 /** A web link's chip as DOM, for the composer's editor: a click opens it; `onRemove` adds its × button. */
 export function linkChipElement(url: string, label: string | null, onRemove?: () => void): HTMLElement {
@@ -130,7 +150,7 @@ export function linkChipElement(url: string, label: string | null, onRemove?: ()
   chip.dataset.linkUrl = url;
   chip.title = url;
   chip.setAttribute("aria-label", linkAriaLabel(text, kind));
-  chip.append(iconNode(LINK_ICONS[kind], 14));
+  chip.append(iconNode(linkIcon(url, kind), 14));
   const name = document.createElement("span");
   name.className = styles.name!;
   name.textContent = text;
@@ -155,7 +175,7 @@ export function LinkChip({ url, label }: { url: string; label: string | null }) 
       aria-label={linkAriaLabel(text, kind)}
       onClick={() => openLink(url)}
     >
-      <Icon name={LINK_ICONS[kind]} size={14} />
+      <Icon name={linkIcon(url, kind)} size={14} />
       <span className={styles.name}>{text}</span>
     </button>
   );

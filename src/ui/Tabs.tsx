@@ -166,6 +166,8 @@ export interface TabsProps {
   closePosition?: "right" | "left";
   /** `vertical`: a column of tabs (editor tabs placed left / right); always scrolls, `layout` is ignored. */
   orientation?: "horizontal" | "vertical";
+  /** Show left / right scroll arrow buttons when a horizontal strip overflows. */
+  showScrollButtons?: boolean;
   /**
    * Clicking a tab leaves keyboard focus where it was (a scope strip under a search field, like the
    * Find in Files scopes); keyboard navigation of a focused strip is unchanged.
@@ -194,6 +196,7 @@ export function Tabs({
   hiddenTabsOnly = false,
   closePosition = "right",
   orientation = "horizontal",
+  showScrollButtons = false,
   keepFocusOnClick = false,
   ...aria
 }: TabsProps) {
@@ -204,6 +207,8 @@ export function Tabs({
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
   const middlePressedTab = useRef<HTMLDivElement | null>(null);
   const [overflow, setOverflow] = useState(false);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = useCallback(() => setMenuOpen(false), [setMenuOpen]);
   const moreRef = useRef<HTMLButtonElement>(null);
@@ -318,6 +323,29 @@ export function Tabs({
     };
   }, [tabIds]);
 
+  const updateScrollBounds = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || vertical) {
+      setCanScrollLeft(false);
+      setCanScrollRight(false);
+      return;
+    }
+    setCanScrollLeft(el.scrollLeft > 1);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+  }, [vertical]);
+
+  const scrollStrip = useCallback((direction: -1 | 1) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const step = Math.max(120, Math.round(el.clientWidth * 0.65));
+    const delta = direction * step;
+    if (typeof el.scrollBy === "function") {
+      el.scrollBy({ left: delta, behavior: "smooth" });
+    } else {
+      el.scrollLeft += delta;
+    }
+  }, []);
+
   const observedTabs = layout === "fit" ? tabIds : null;
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -326,6 +354,7 @@ export function Tabs({
     const measure = () => {
       const overflowing = !vertical && el.scrollWidth > el.clientWidth + 1;
       setOverflow(overflowing);
+      updateScrollBounds();
       if (!overflowing && hiddenTabsOnly) closeMenu();
       // A resize (e.g. the editor area narrowing) must scroll the active tab back
       // into view instead of leaving its close button clipped until a tab switch.
@@ -338,7 +367,7 @@ export function Tabs({
     // A renamed tab can move or resize the selected slot without resizing the strip.
     if (observedTabs) for (const tab of el.children) ro.observe(tab);
     return () => ro.disconnect();
-  }, [items.length, observedTabs, revealTab, vertical, hiddenTabsOnly, closeMenu]);
+  }, [items.length, observedTabs, revealTab, vertical, hiddenTabsOnly, closeMenu, updateScrollBounds]);
 
   useEffect(() => {
     // The whole tab (label + close button) into view, without scrolling any outer container.
@@ -425,12 +454,24 @@ export function Tabs({
       }
     >
       {vertical && trailing && <div className={styles.trailing}>{trailing}</div>}
+      {showScrollButtons && !vertical && overflow && (
+        <IconButton
+          icon="chevron-left"
+          title="Scroll Left"
+          size="small"
+          iconSize={11}
+          className={styles.scrollNav}
+          disabled={!canScrollLeft}
+          onClick={() => scrollStrip(-1)}
+        />
+      )}
       <div
         ref={scrollRef}
         role="tablist"
         aria-label={given(aria["aria-label"])}
         aria-orientation={vertical ? "vertical" : undefined}
         className={styles.scroller}
+        onScroll={showScrollButtons && !vertical ? updateScrollBounds : undefined}
         onWheel={(e) => {
           const el = scrollRef.current;
           if (el && !vertical && Math.abs(e.deltaY) > Math.abs(e.deltaX)) el.scrollLeft += e.deltaY;
@@ -598,6 +639,17 @@ export function Tabs({
           );
         })}
       </div>
+      {showScrollButtons && !vertical && overflow && (
+        <IconButton
+          icon="chevron-right"
+          title="Scroll Right"
+          size="small"
+          iconSize={11}
+          className={styles.scrollNav}
+          disabled={!canScrollRight}
+          onClick={() => scrollStrip(1)}
+        />
+      )}
       {overflow && (
         <>
           <IconButton

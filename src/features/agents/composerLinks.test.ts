@@ -39,6 +39,16 @@ describe("linkSpans", () => {
   it("skips a bare scheme, other schemes and URLs inside words", () => {
     expect(urls("https:// ftp://a.dev xhttps://a.dev @https://a.dev")).toEqual([]);
   });
+
+  it("recognizes tangworks://agent and tangworks://session mention links", () => {
+    const text = `请让${markdownLink("@Codex", "tangworks://agent/codex")} 参考 ${markdownLink("@上次重构", "tangworks://session/task-99")}`;
+    expect(urls(text)).toEqual([
+      ["[@Codex](tangworks://agent/codex)", "tangworks://agent/codex", "@Codex"],
+      ["[@上次重构](tangworks://session/task-99)", "tangworks://session/task-99", "@上次重构"],
+    ]);
+    expect(linkInfo("tangworks://agent/codex", "@Codex")).toEqual({ kind: "agent", text: "@Codex" });
+    expect(linkInfo("tangworks://session/task-99", "@上次重构")).toEqual({ kind: "session", text: "@上次重构" });
+  });
 });
 
 describe("linkInfo", () => {

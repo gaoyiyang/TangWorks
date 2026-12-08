@@ -331,6 +331,17 @@ export const DEFAULT_SETTINGS: ValidSettings = {
       autoCleanWorktrees: true,
       maxDirtyWorktrees: 5,
     },
+    collab: {
+      enabled: true,
+      delegationEnabled: true,
+      delegationDepthLimit: 1,
+      delegationCacheMb: 512,
+      feedbackEnabled: true,
+      askEnabled: true,
+      sessionsEnabled: true,
+      autoApproveCollabTools: true,
+    },
+    chatMaxWidthPx: null,
   },
   mcpServer: {
     enabled: false,
@@ -642,6 +653,20 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       memory: agentMemorySettings(agents.memory),
       plugins: agentPluginSettings(agents.plugins),
       automations: agentAutomationSettings(agents.automations),
+      collab: {
+        enabled: bool(obj(agents.collab).enabled, true),
+        delegationEnabled: bool(obj(agents.collab).delegationEnabled, true),
+        delegationDepthLimit: num(obj(agents.collab).delegationDepthLimit, 1, { min: 1, max: 8 }, true),
+        delegationCacheMb: num(obj(agents.collab).delegationCacheMb, 512, { min: 0, max: 4096 }, true),
+        feedbackEnabled: bool(obj(agents.collab).feedbackEnabled, true),
+        askEnabled: bool(obj(agents.collab).askEnabled, true),
+        sessionsEnabled: bool(obj(agents.collab).sessionsEnabled, true),
+        autoApproveCollabTools: bool(obj(agents.collab).autoApproveCollabTools, true),
+      },
+      chatMaxWidthPx:
+        typeof agents.chatMaxWidthPx === "number" && Number.isFinite(agents.chatMaxWidthPx)
+          ? Math.max(0, Math.floor(agents.chatMaxWidthPx))
+          : null,
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),

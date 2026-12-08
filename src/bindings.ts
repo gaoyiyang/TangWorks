@@ -76,6 +76,8 @@ export const commands = {
 	/**  Default Copilot CLI sign-in status alongside authenticated `github.com` accounts in `gh`. */
 	agentCopilotAuthStatus: () => typedError<CopilotAuthStatus, IdeError>(__TAURI_INVOKE("agent_copilot_auth_status")),
 	agentCreate: (request: NewAgentTask_Deserialize) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_create", { request })),
+	/**  Creates an interactive Ask side-conversation referencing an existing parent conversation. */
+	agentCreateAskSession: (request: AskSessionRequest) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_create_ask_session", { request })),
 	/**  Imports a JetBrains `acp.json` file's `agent_servers` entries as custom agents. */
 	agentCustomImport: (text: string) => typedError<AcpImportOutcome[], IdeError>(__TAURI_INVOKE("agent_custom_import", { text })),
 	/**  Removes a custom agent's file (registry installs go through `agent_registry_remove`). */
@@ -86,6 +88,8 @@ export const commands = {
 	 */
 	agentCustomSave: (input: CustomAgentInput) => typedError<null, IdeError>(__TAURI_INVOKE("agent_custom_save", { input })),
 	agentDelete: (task: string, removeWorktree: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("agent_delete", { task, removeWorktree })),
+	/**  Detaches a child Ask or Delegation task so it becomes a standalone conversation. */
+	agentDetachSubsession: (task: string) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_detach_subsession", { task })),
 	/**  Clears a task's interrupted state without sending a continuation prompt. */
 	agentDismissInterrupted: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_dismiss_interrupted", { task })),
 	/**
@@ -93,7 +97,9 @@ export const commands = {
 	 *  the first read of a saved conversation parses its task file, and a long one is cloned
 	 *  and serialised.
 	 */
-	agentEntries: (task: string, subagent: string | null) => typedError<AgentEntry[], IdeError>(__TAURI_INVOKE("agent_entries", { task, subagent })),
+	agentEntries: (task: string, subagent: string | null) => typedError<AgentEntry_Serialize[], IdeError>(__TAURI_INVOKE("agent_entries", { task, subagent })),
+	/**  Paginated conversation slice (default 120 turns) starting from tail or before `before_turn`. */
+	agentEntriesPage: (task: string, subagent: string | null, beforeTurn: number | null, limit: number | null) => typedError<AgentEntriesPage_Serialize, IdeError>(__TAURI_INVOKE("agent_entries_page", { task, subagent, beforeTurn, limit })),
 	/**  Sessions of the project on this machine that no task holds yet, newest first. */
 	agentExternalSessions: () => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions")),
 	/**  Copies the task's conversation into a new task, up to its first `turns` turns (all when `None`). */
@@ -162,6 +168,8 @@ export const commands = {
 	 *  never modifying the file on disk.
 	 */
 	agentMemorySetMode: (id: string, scope: McpScope, mode: AgentMemoryMode, agents: string[]) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_mode", { id, scope, mode, agents })),
+	/**  Moves a local session's associated project root across directories. */
+	agentMoveTaskProject: (task: string, projectRoot: IpcPath) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_move_task_project", { task, projectRoot })),
 	/**  Registers a marketplace source (`owner/repo[#ref]`, GitHub URL, or local path) in `scope`. */
 	agentPluginsAddMarketplace: (scope: McpScope, source: string) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_add_marketplace", { scope, source })),
 	/**  Browses installable plugins inside a marketplace (`owner/repo[#ref]`, GitHub URL, or local directory/manifest). */
@@ -192,6 +200,12 @@ export const commands = {
 	 *  blocking pool.
 	 */
 	agentProviders: () => typedError<AgentProvider_Serialize[], IdeError>(__TAURI_INVOKE("agent_providers")),
+	/**  Enqueues a turn-scoped pull-channel user steering note consumed by `check_user_feedback`. */
+	agentQueueFeedback: (task: string, text: string) => typedError<AgentFeedbackItem_Serialize, IdeError>(__TAURI_INVOKE("agent_queue_feedback", { task, text })),
+	/**  Lists global Quick Messages stored in SQLite for instant Composer insertion. */
+	agentQuickMessagesList: () => typedError<QuickMessage[], IdeError>(__TAURI_INVOKE("agent_quick_messages_list")),
+	/**  Replaces global Quick Messages list (ordered via drag-drop in Settings). */
+	agentQuickMessagesSave: (items: QuickMessage[]) => typedError<QuickMessage[], IdeError>(__TAURI_INVOKE("agent_quick_messages_save", { items })),
 	/**
 	 *  Reconciles interrupted tasks once per `AgentManager` incarnation according to the user's
 	 *  recovery policy and safety guardrails.
@@ -212,8 +226,12 @@ export const commands = {
 	/**  Removes a registry agent: its agent file and installed files. */
 	agentRegistryRemove: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_registry_remove", { id })),
 	agentRename: (task: string, title: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_rename", { task, title })),
+	/**  Reorders queued messages in place according to `ordered_ids`. */
+	agentReorderQueue: (task: string, orderedIds: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("agent_reorder_queue", { task, orderedIds })),
 	/**  Answers a permission request; `option: null` cancels it. */
 	agentRespond: (task: string, permission: number, option: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_respond", { task, permission, option })),
+	/**  Restores a soft-deleted session back into active lists. */
+	agentRestoreTask: (task: string) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_restore_task", { task })),
 	/**  Resumes all interrupted tasks in the project and returns their IDs. */
 	agentResumeAllInterrupted: () => typedError<string[], IdeError>(__TAURI_INVOKE("agent_resume_all_interrupted")),
 	/**
@@ -238,6 +256,8 @@ export const commands = {
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn" | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_rollback_changes", { task, paths, view })),
+	/**  Cross-project SQLite FTS5 + in-memory session search (`⌘K`). */
+	agentSearchSessions: (query: string, includeDeleted: boolean | null, limit: number | null) => typedError<SessionSearchHit_Serialize[], IdeError>(__TAURI_INVOKE("agent_search_sessions", { query, includeDeleted, limit })),
 	/**  Sends a queued message now, interrupting the current turn. */
 	agentSendQueuedNow: (task: string, queued: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_send_queued_now", { task, queued })),
 	/**  Attaches a `Send Later` one-shot or `/loop` recurring schedule to an existing task session. */
@@ -275,6 +295,8 @@ export const commands = {
 	agentSetRecoveryWindow: (task: string, minutes: number | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_set_recovery_window", { task, minutes })),
 	/**  Updates per-session skill modes on `task`. */
 	agentSetSkillOverrides: (task: string, overrides: { [key in string]: AgentSkillMode }) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_set_skill_overrides", { task, overrides })),
+	/**  Updates colored tags attached to a session. */
+	agentSetTaskTags: (task: string, tags: string[]) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_set_task_tags", { task, tags })),
 	/**
 	 *  Runs a `!` line of the composer in the task's folder with the user's shell, without
 	 *  starting a turn; its output goes to the agent with the next message.
@@ -296,6 +318,8 @@ export const commands = {
 	 *  updated list. `SKILL.md` files are never touched; the default `auto` removes the entry.
 	 */
 	agentSkillsSetMode: (name: string, scope: McpScope, mode: AgentSkillMode) => typedError<AgentSkillState_Serialize[], IdeError>(__TAURI_INVOKE("agent_skills_set_mode", { name, scope, mode })),
+	/**  Soft-deletes a session so it hides from active trees while staying recoverable. */
+	agentSoftDeleteTask: (task: string) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_soft_delete_task", { task })),
 	/**  Stops one of the task's background tasks. */
 	agentStopBackground: (task: string, background: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_stop_background", { task, background })),
 	/**
@@ -3063,6 +3087,11 @@ export const commands = {
 	 *  供「导入历史会话」面板触发；同步完成后后续所有启动均直接从 SQLite 毫秒级读取。
 	 */
 	workbenchScanExternalSessions: () => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_scan_external_sessions")),
+	/**
+	 *  软删除 / 恢复已索引的外部 CLI 会话：把 `deleted_ms` 写回 `workbench_sessions`，
+	 *  让 `⌘K` 全库检索与侧栏对「已删除」状态一致（无损可恢复）。
+	 */
+	workbenchSetSessionDeleted: (provider: string, sessionId: string, deleted: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("workbench_set_session_deleted", { provider, sessionId, deleted })),
 	/**  获取多项目协同工作台的完整快照（毫秒级从本地 SQLite 读取历史会话，秒开侧边栏） */
 	workbenchSnapshot: () => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_snapshot")),
 	workspaceAttach: (path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("workspace_attach", { path })),
@@ -3458,6 +3487,26 @@ export type AgentCliUpdateResult = {
 	status: "permission",
 } & AgentCliOffer | ({ status: "current"; current: string }) & { code?: never } | ({ status: "channel"; current: string }) & { code?: never } | ({ status: "updated"; current: string }) & { code?: never } | ({ status: "unmanaged" }) & { code?: never; current?: never } | ({ status: "error"; code: string }) & { current?: never };
 
+/**  Multi-agent collaboration & sub-session tool settings (`[agents.collab]`). */
+export type AgentCollabSettings = {
+	/**  Master toggle for built-in collaboration MCP server (`tangworks-collab`). */
+	enabled?: boolean,
+	/**  Allow agents to spawn asynchronous delegated sub-sessions via `delegate_to_agent`. */
+	delegationEnabled?: boolean,
+	/**  Maximum nested delegation recursion depth allowed from root session (`1..=8`). */
+	delegationDepthLimit?: number,
+	/**  Per-parent memory budget (in MiB, `0` disables FIFO eviction) for completed delegation summaries. */
+	delegationCacheMb?: number,
+	/**  Expose `check_user_feedback` pull-channel tool for live mid-turn user steering notes. */
+	feedbackEnabled?: boolean,
+	/**  Expose `ask_user_question` companion tool and auto-approve its invocation wrapper. */
+	askEnabled?: boolean,
+	/**  Expose `get_agent_session` across live in-memory and disk sessions. */
+	sessionsEnabled?: boolean,
+	/**  Auto-approve read-only collaboration tools (`get_delegation_status`, `check_user_feedback`, `get_agent_session`) and `ask_user_question` without double permission prompts. */
+	autoApproveCollabTools?: boolean,
+};
+
 export type AgentCommand = {
 	/**  Without the leading `/`. */
 	name: string,
@@ -3558,8 +3607,30 @@ export type AgentCost = {
 	currency: string,
 };
 
+/**  Paginated slice of a long conversation timeline grouped on user turn boundaries. */
+export type AgentEntriesPage = AgentEntriesPage_Serialize | AgentEntriesPage_Deserialize;
+
+/**  Paginated slice of a long conversation timeline grouped on user turn boundaries. */
+export type AgentEntriesPage_Deserialize = {
+	entries: AgentEntry_Deserialize[],
+	totalTurns: number,
+	startTurn: number,
+	hasMore: boolean,
+};
+
+/**  Paginated slice of a long conversation timeline grouped on user turn boundaries. */
+export type AgentEntriesPage_Serialize = {
+	entries: AgentEntry_Serialize[],
+	totalTurns: number,
+	startTurn: number,
+	hasMore: boolean,
+};
+
 /**  One item of a task's conversation. */
-export type AgentEntry = { type: "user"; text: string; 
+export type AgentEntry = AgentEntry_Serialize | AgentEntry_Deserialize;
+
+/**  One item of a task's conversation. */
+export type AgentEntry_Deserialize = ({ type: "user"; text: string; 
 /**  Names of the files and images sent with it. */
 attachments: string[]; 
 /**  The images sent with it, shown in the conversation. */
@@ -3573,13 +3644,13 @@ steered?: boolean;
 /**  Set when this turn was started automatically or via 1-click Resume to recover an interrupted turn. */
 recovery?: InterruptionReason | null; 
 /**  One-based automatic retry number for this continuation. */
-retryAttempt?: number | null } | { type: "agent"; text: string } | 
+retryAttempt?: number | null }) & { activity?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; endedMs?: never; error?: never; form?: never; id?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; questions?: never; reply?: never; startedMs?: never; status?: never; summary?: never; title?: never; tools?: never; trigger?: never } | ({ type: "agent"; text: string }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; summary?: never; title?: never; tools?: never; trigger?: never } | 
 /**  A question that can be answered while the agent keeps working, or after the turn ends. */
-{ type: "question"; id: string; title: string; questions: AgentQuestion[]; 
+({ type: "question"; id: string; title: string; questions: AgentQuestion[]; 
 /**  The submitted answers, or `Skipped`; `None` while unanswered. */
-chosen: string | null } | { type: "thought"; text: string; 
+chosen: string | null }) & { activity?: never; attachments?: never; cancellable?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; summary?: never; text?: never; tools?: never; trigger?: never } | ({ type: "thought"; text: string; 
 /**  When the reasoning started (ms since the epoch); `None` in tasks saved before. */
-startedMs?: number | null } | { type: "tool"; id: string; title: string; 
+startedMs?: number | null }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; status?: never; steered?: never; summary?: never; title?: never; tools?: never; trigger?: never } | ({ type: "tool"; id: string; title: string; 
 /**  ACP tool kind: `read`, `edit`, `execute`, `search`, `fetch`, `think`… */
 kind: string; status: AgentToolStatus; locations: IpcPath[]; 
 /**  Images returned by the tool, kept separately from its truncated text. */
@@ -3589,9 +3660,9 @@ output: string | null; diffs: AgentToolDiff[];
 /**  When the call started and ended (ms since the epoch); `None` in tasks saved before. */
 startedMs?: number | null; endedMs?: number | null; 
 /**  The command an `execute` call runs, from its structured input; `None` when the agent gave none. */
-command?: string | null } | { type: "plan"; items: AgentPlanItem[] } | 
+command?: string | null }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; description?: never; doneMs?: never; error?: never; form?: never; incoming?: never; items?: never; message?: never; options?: never; postTokens?: never; preTokens?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; steered?: never; summary?: never; text?: never; tools?: never; trigger?: never } | ({ type: "plan"; items: AgentPlanItem[] }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; summary?: never; text?: never; title?: never; tools?: never; trigger?: never } | 
 /**  A subagent the agent started: its own session, whose entries are listed separately. */
-{ type: "subagent"; 
+({ type: "subagent"; 
 /**  The subagent's session id. */
 id: string; title: string | null; description: string | null; status: AgentSubagentStatus; error: string | null; 
 /**  What it was asked to do, last. */
@@ -3605,9 +3676,9 @@ activity: string | null; startedMs: number | null;
 /**  When it last stopped working; `None` while it works. */
 endedMs: number | null; 
 /**  Whether it can be stopped on its own. */
-cancellable: boolean } | 
+cancellable: boolean }) & { attachments?: never; chosen?: never; command?: never; diffs?: never; doneMs?: never; form?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; questions?: never; recovery?: never; retryAttempt?: never; sentMs?: never; steered?: never; summary?: never; text?: never; trigger?: never } | 
 /**  A message between sessions in a subagent's conversation: its task (`incoming`) or its report. */
-{ type: "message"; incoming: boolean; text: string } | { type: "permission"; id: number; title: string; 
+({ type: "message"; incoming: boolean; text: string }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; summary?: never; title?: never; tools?: never; trigger?: never } | ({ type: "permission"; id: number; title: string; 
 /**
  *  The shell command the request asks to run, from its structured input; `None` for
  *  any other request, whatever its title says.
@@ -3624,7 +3695,79 @@ questions?: AgentQuestion[];
  */
 form?: AgentForm | null; 
 /**  Name of the chosen option, or `None` while pending. Cancelled requests read "Cancelled". */
-chosen: string | null } | { type: "error"; message: string };
+chosen: string | null }) & { activity?: never; attachments?: never; cancellable?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; summary?: never; text?: never; tools?: never; trigger?: never } | 
+/**  Dedicated context compaction boundary divider with trigger/tokens/streaming summary. */
+({ type: "compaction"; id: string; trigger?: string; status?: string; preTokens?: number | null; postTokens?: number | null; summary?: string | null; error?: string | null }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; form?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; steered?: never; text?: never; title?: never; tools?: never } | ({ type: "error"; message: string }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; summary?: never; text?: never; title?: never; tools?: never; trigger?: never };
+
+/**  One item of a task's conversation. */
+export type AgentEntry_Serialize = ({ type: "user"; text: string; 
+/**  Names of the files and images sent with it. */
+attachments: string[]; 
+/**  The images sent with it, shown in the conversation. */
+images: AgentImage[]; 
+/**  When it was sent (ms since the epoch); `None` in tasks saved before this was kept. */
+sentMs: number | null; 
+/**  When the turn it started ended; `None` while it runs or when it was cut off. */
+doneMs: number | null; 
+/**  Sent into a running turn rather than starting one. */
+steered: boolean; 
+/**  Set when this turn was started automatically or via 1-click Resume to recover an interrupted turn. */
+recovery: InterruptionReason | null; 
+/**  One-based automatic retry number for this continuation. */
+retryAttempt: number | null }) & { activity?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; endedMs?: never; error?: never; form?: never; id?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; questions?: never; reply?: never; startedMs?: never; status?: never; summary?: never; title?: never; tools?: never; trigger?: never } | ({ type: "agent"; text: string }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; summary?: never; title?: never; tools?: never; trigger?: never } | 
+/**  A question that can be answered while the agent keeps working, or after the turn ends. */
+({ type: "question"; id: string; title: string; questions: AgentQuestion[]; 
+/**  The submitted answers, or `Skipped`; `None` while unanswered. */
+chosen: string | null }) & { activity?: never; attachments?: never; cancellable?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; summary?: never; text?: never; tools?: never; trigger?: never } | ({ type: "thought"; text: string; 
+/**  When the reasoning started (ms since the epoch); `None` in tasks saved before. */
+startedMs: number | null }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; status?: never; steered?: never; summary?: never; title?: never; tools?: never; trigger?: never } | ({ type: "tool"; id: string; title: string; 
+/**  ACP tool kind: `read`, `edit`, `execute`, `search`, `fetch`, `think`… */
+kind: string; status: AgentToolStatus; locations: IpcPath[]; 
+/**  Images returned by the tool, kept separately from its truncated text. */
+images: AgentImage[]; 
+/**  Text the tool reported (command output…), truncated. */
+output: string | null; diffs: AgentToolDiff[]; 
+/**  When the call started and ended (ms since the epoch); `None` in tasks saved before. */
+startedMs: number | null; endedMs: number | null; 
+/**  The command an `execute` call runs, from its structured input; `None` when the agent gave none. */
+command: string | null }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; description?: never; doneMs?: never; error?: never; form?: never; incoming?: never; items?: never; message?: never; options?: never; postTokens?: never; preTokens?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; steered?: never; summary?: never; text?: never; tools?: never; trigger?: never } | ({ type: "plan"; items: AgentPlanItem[] }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; summary?: never; text?: never; title?: never; tools?: never; trigger?: never } | 
+/**  A subagent the agent started: its own session, whose entries are listed separately. */
+({ type: "subagent"; 
+/**  The subagent's session id. */
+id: string; title: string | null; description: string | null; status: AgentSubagentStatus; error: string | null; 
+/**  What it was asked to do, last. */
+prompt: string | null; 
+/**  Its answer. */
+reply: string | null; 
+/**  Tool calls it made. */
+tools: number; 
+/**  Title of its latest tool call. */
+activity: string | null; startedMs: number | null; 
+/**  When it last stopped working; `None` while it works. */
+endedMs: number | null; 
+/**  Whether it can be stopped on its own. */
+cancellable: boolean }) & { attachments?: never; chosen?: never; command?: never; diffs?: never; doneMs?: never; form?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; questions?: never; recovery?: never; retryAttempt?: never; sentMs?: never; steered?: never; summary?: never; text?: never; trigger?: never } | 
+/**  A message between sessions in a subagent's conversation: its task (`incoming`) or its report. */
+({ type: "message"; incoming: boolean; text: string }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; summary?: never; title?: never; tools?: never; trigger?: never } | ({ type: "permission"; id: number; title: string; 
+/**
+ *  The shell command the request asks to run, from its structured input; `None` for
+ *  any other request, whatever its title says.
+ */
+command: string | null; options: AgentPermissionOption[]; 
+/**
+ *  Set when the request asks `AskUserQuestion`'s questions; answered with a JSON object
+ *  of question to answer instead of an option.
+ */
+questions: AgentQuestion[]; 
+/**
+ *  Set when the agent asks for a form (ACP elicitation); answered with a JSON object of
+ *  field name to its values, `decline`, or nothing to cancel.
+ */
+form: AgentForm | null; 
+/**  Name of the chosen option, or `None` while pending. Cancelled requests read "Cancelled". */
+chosen: string | null }) & { activity?: never; attachments?: never; cancellable?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; summary?: never; text?: never; tools?: never; trigger?: never } | 
+/**  Dedicated context compaction boundary divider with trigger/tokens/streaming summary. */
+({ type: "compaction"; id: string; trigger: string; status: string; preTokens?: number | null; postTokens?: number | null; summary?: string | null; error?: string | null }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; form?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; steered?: never; text?: never; title?: never; tools?: never } | ({ type: "error"; message: string }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; options?: never; output?: never; postTokens?: never; preTokens?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; summary?: never; text?: never; title?: never; tools?: never; trigger?: never };
 
 /**  Streamed to the window that subscribed (`AgentManager::subscribe_as`). */
 export type AgentEvent = AgentEvent_Serialize | AgentEvent_Deserialize;
@@ -3636,7 +3779,7 @@ export type AgentEvent_Deserialize =
 /**  The task's conversation was cut to its first `length` entries (turns rolled back). */
 ({ type: "truncated"; task: string; length: number }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; limits?: never; provider?: never; reason?: never; subagent?: never; text?: never } | 
 /**  Entry `index` of `task` (of its subagent `subagent`) was added or replaced. */
-({ type: "entry"; task: string; subagent: string | null; index: number; entry: AgentEntry }) & { catalog?: never; eventId?: never; from?: never; id?: never; length?: never; limits?: never; provider?: never; reason?: never; text?: never } | 
+({ type: "entry"; task: string; subagent: string | null; index: number; entry: AgentEntry_Deserialize }) & { catalog?: never; eventId?: never; from?: never; id?: never; length?: never; limits?: never; provider?: never; reason?: never; text?: never } | 
 /**
  *  Text was appended to entry `index` (an agent message or a thought): it read the first
  *  `from` UTF-16 units of its text when the previous event for it was sent.
@@ -3664,7 +3807,7 @@ export type AgentEvent_Serialize =
 /**  The task's conversation was cut to its first `length` entries (turns rolled back). */
 ({ type: "truncated"; task: string; length: number }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; limits?: never; provider?: never; reason?: never; subagent?: never; text?: never } | 
 /**  Entry `index` of `task` (of its subagent `subagent`) was added or replaced. */
-({ type: "entry"; task: string; subagent: string | null; index: number; entry: AgentEntry }) & { catalog?: never; eventId?: never; from?: never; id?: never; length?: never; limits?: never; provider?: never; reason?: never; text?: never } | 
+({ type: "entry"; task: string; subagent: string | null; index: number; entry: AgentEntry_Serialize }) & { catalog?: never; eventId?: never; from?: never; id?: never; length?: never; limits?: never; provider?: never; reason?: never; text?: never } | 
 /**
  *  Text was appended to entry `index` (an agent message or a thought): it read the first
  *  `from` UTF-16 units of its text when the previous event for it was sent.
@@ -3684,6 +3827,30 @@ export type AgentEvent_Serialize =
 ({ type: "providers" }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
 /**  The task needs attention once (finished turn, explicit input, or failure). */
 ({ type: "attention"; task: string; eventId: string; reason: AgentAttentionReason }) & { catalog?: never; entry?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; subagent?: never; text?: never };
+
+/**  Live user steering note stored on an active turn and pulled by `check_user_feedback`. */
+export type AgentFeedbackItem = AgentFeedbackItem_Serialize | AgentFeedbackItem_Deserialize;
+
+/**  Live user steering note stored on an active turn and pulled by `check_user_feedback`. */
+export type AgentFeedbackItem_Deserialize = {
+	id: string,
+	text: string,
+	createdMs: number | null,
+	status: AgentFeedbackStatus,
+	deliveredMs?: number | null,
+};
+
+/**  Live user steering note stored on an active turn and pulled by `check_user_feedback`. */
+export type AgentFeedbackItem_Serialize = {
+	id: string,
+	text: string,
+	createdMs: number | null,
+	status: AgentFeedbackStatus,
+	deliveredMs?: number | null,
+};
+
+/**  Lifecycle of a single turn-scoped user feedback note (`check_user_feedback` pull channel). */
+export type AgentFeedbackStatus = "pending" | "delivered";
 
 /**  A form the agent asks the user to fill in (ACP `elicitation/create`, form mode). */
 export type AgentForm = {
@@ -4758,6 +4925,10 @@ export type AgentSettings_Deserialize = {
 	plugins?: AgentPluginSettings_Deserialize,
 	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
 	automations?: AgentAutomationSettings_Deserialize,
+	/**  Multi-agent delegation, live feedback pull channel, interactive questions, and session sharing (`[agents.collab]`). */
+	collab?: AgentCollabSettings,
+	/**  Custom conversation column width in pixels (`None` uses theme/fitWindowWidth default). */
+	chatMaxWidthPx?: number | null,
 };
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
@@ -4842,6 +5013,10 @@ export type AgentSettings_Serialize = {
 	plugins: AgentPluginSettings_Serialize,
 	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
 	automations: AgentAutomationSettings_Serialize,
+	/**  Multi-agent delegation, live feedback pull channel, interactive questions, and session sharing (`[agents.collab]`). */
+	collab: AgentCollabSettings,
+	/**  Custom conversation column width in pixels (`None` uses theme/fitWindowWidth default). */
+	chatMaxWidthPx?: number | null,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */
@@ -5109,6 +5284,22 @@ export type AgentTask_Deserialize = {
 	recoveryWindowMins?: number | null,
 	/**  Provenance metadata when this task was created or continued by an [`crate::automation::AgentAutomation`]. */
 	automation?: AgentTaskAutomation_Deserialize | null,
+	/**  Parent task ID when this task is a delegated child, ask side-conversation, or fork. */
+	parentTaskId?: string | null,
+	/**  Relationship of this task to [`Self::parent_task_id`]. */
+	relation?: TaskRelation,
+	/**  Calling assistant tool-use id on the parent turn that spawned this child, when known. */
+	parentToolUseId?: string | null,
+	/**  Delegation broker task id matching [`Self::id`] for delegated sub-sessions. */
+	delegationCallId?: string | null,
+	/**  Recursion depth (`0` for root standalone sessions). */
+	delegationDepth?: number,
+	/**  Turn-scoped pull-channel user steering notes (`check_user_feedback`). */
+	feedback?: AgentFeedbackItem_Deserialize[],
+	/**  Colored session tags attached by the user. */
+	tags?: string[],
+	/**  Soft-delete timestamp (ms since epoch) when moved to Trash for recovery; `None` for active sessions. */
+	deletedMs?: number | null,
 };
 
 export type AgentTask_Serialize = {
@@ -5174,6 +5365,22 @@ export type AgentTask_Serialize = {
 	recoveryWindowMins?: number | null,
 	/**  Provenance metadata when this task was created or continued by an [`crate::automation::AgentAutomation`]. */
 	automation?: AgentTaskAutomation_Serialize | null,
+	/**  Parent task ID when this task is a delegated child, ask side-conversation, or fork. */
+	parentTaskId?: string | null,
+	/**  Relationship of this task to [`Self::parent_task_id`]. */
+	relation: TaskRelation,
+	/**  Calling assistant tool-use id on the parent turn that spawned this child, when known. */
+	parentToolUseId?: string | null,
+	/**  Delegation broker task id matching [`Self::id`] for delegated sub-sessions. */
+	delegationCallId?: string | null,
+	/**  Recursion depth (`0` for root standalone sessions). */
+	delegationDepth: number,
+	/**  Turn-scoped pull-channel user steering notes (`check_user_feedback`). */
+	feedback?: AgentFeedbackItem_Serialize[],
+	/**  Colored session tags attached by the user. */
+	tags: string[],
+	/**  Soft-delete timestamp (ms since epoch) when moved to Trash for recovery; `None` for active sessions. */
+	deletedMs?: number | null,
 };
 
 /**  Token pricing (Credits per 1M tokens) and context window capacity for one tier. */
@@ -5491,6 +5698,15 @@ export type ArtifactKey = {
 
 /**  Packaging type of a Project Structure artifact. */
 export type ArtifactKind = "jar" | "war" | "warExploded";
+
+/**  Request to create an interactive Ask side-conversation referencing an existing parent task. */
+export type AskSessionRequest = {
+	parentTaskId: string,
+	quoteText?: string | null,
+	prompt: AgentPrompt,
+	provider?: string | null,
+	config?: AgentConfigChoice[],
+};
 
 /**  What an askpass prompt asks for. */
 export type AskpassKind = 
@@ -15289,6 +15505,14 @@ export type PythonSuppression = {
 	range: Range,
 };
 
+/**  Reusable prompt snippet stored globally and inserted at cursor from Composer `+` menu. */
+export type QuickMessage = {
+	id: string,
+	title: string,
+	content: string,
+	sortOrder?: number,
+};
+
 /**  Color Scheme › Language Defaults › Rainbow brackets: which delimiters are coloured. */
 export type RainbowBracketKinds = {
 	round?: boolean,
@@ -16554,6 +16778,33 @@ export type SessionSchedule_Serialize = {
 	createdMs: number | null,
 };
 
+/**  Search hit returned by cross-project FTS5 + live memory session search (`⌘K`). */
+export type SessionSearchHit = SessionSearchHit_Serialize | SessionSearchHit_Deserialize;
+
+/**  Search hit returned by cross-project FTS5 + live memory session search (`⌘K`). */
+export type SessionSearchHit_Deserialize = {
+	provider: string,
+	sessionId: string,
+	title: string,
+	snippet?: string,
+	cwd?: string | null,
+	updatedMs: number | null,
+	isLive?: boolean,
+	deletedMs?: number | null,
+};
+
+/**  Search hit returned by cross-project FTS5 + live memory session search (`⌘K`). */
+export type SessionSearchHit_Serialize = {
+	provider: string,
+	sessionId: string,
+	title: string,
+	snippet: string,
+	cwd?: string | null,
+	updatedMs: number | null,
+	isLive: boolean,
+	deletedMs?: number | null,
+};
+
 export type Settings = Settings_Serialize | Settings_Deserialize;
 
 export type SettingsImport = SettingsImport_Serialize | SettingsImport_Deserialize;
@@ -17631,6 +17882,8 @@ export type TableSort = {
 
 /**  A long-running background task shown in the status bar. */
 export type TaskId = number;
+
+export type TaskRelation = "standalone" | "delegation" | "ask" | "fork";
 
 /**  Snapshot and live binding returned when reattaching to an existing session. */
 export type TerminalAttach = {

@@ -30,6 +30,7 @@ vi.mock("@/platform/project", async (orig) => {
 
 const { cancelReopen, reopenLastProject, useSession, _resetSessionForTests } = await import("./session");
 const { provideStartupLaunch, useProject } = await import("@/platform/project");
+const { setRememberedStartupMode } = await import("@/workbench/tangworksMode");
 
 beforeEach(() => {
   openProject.mockReset();
@@ -37,6 +38,8 @@ beforeEach(() => {
   connectRemote.mockReset();
   useProject.setState({ project: null, lightEdit: false });
   sessionStorage.clear();
+  // 这些用例验证的是「编辑器模式」重启恢复流程；工作台模式有独立的启动页
+  setRememberedStartupMode("editor");
   localStorage.setItem("openidea.session.openProject", "/p/last");
   _resetSessionForTests();
 });

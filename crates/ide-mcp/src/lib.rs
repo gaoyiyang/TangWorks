@@ -28,7 +28,7 @@ mod protocol;
 mod server;
 pub mod stdio;
 
-pub use discovery::{Discovery, discovery_path, kept_token, token_path};
+pub use discovery::{Discovery, collab_discovery_path, discovery_path, kept_token, token_path};
 pub use server::{McpServer, ServerOptions, local_address};
 pub use tokio_util::sync::CancellationToken;
 
@@ -41,10 +41,17 @@ use std::path::{Path, PathBuf};
 pub const PROJECT_HEADER: &str = "x-openidea-project";
 /// Header carrying the unguessable per-session capability nonce for sessions spawned by OpenIDEA.
 pub const SESSION_NONCE_HEADER: &str = "x-openidea-mcp-nonce";
+/// Optional header selecting the collaboration/sub-session tool registry (`"collab"`).
+pub const MCP_SCOPE_HEADER: &str = "x-openidea-mcp-scope";
+pub const MCP_SCOPE_COLLAB: &str = "collab";
 /// Environment variable passed to `--mcp-stdio` holding the per-session capability nonce.
 pub const SESSION_NONCE_ENV: &str = "OPENIDEA_MCP_NONCE";
 /// The command-line flag that runs the executable as the stdio bridge.
 pub const STDIO_FLAG: &str = "--mcp-stdio";
+/// Optional flag pairing with `--mcp-stdio` to expose per-session collaboration & sub-session tools.
+pub const COLLAB_FLAG: &str = "--collab";
+/// Logical server name advertised for built-in collaboration tools.
+pub const COLLAB_SERVER_NAME: &str = "tangworks-collab";
 
 /// Mints a fresh 256-bit OS CSPRNG hex capability nonce for a single live agent session.
 pub fn mint_session_nonce() -> std::io::Result<String> {
@@ -113,6 +120,26 @@ pub trait ToolRegistry: Send + Sync + 'static {
     ) -> Option<Result<String, ToolCallError>> {
         None
     }
+    /// Collaboration / sub-session tools exposed to an internal session identified by
+    /// `session_nonce` on the `--collab` channel (independent of IDE code tools toggle or window).
+    fn collab_tools_for_session_nonce(&self, _session_nonce: &str) -> Option<Vec<Tool>> {
+        None
+    }
+    /// Handles a collaboration / sub-session tool call for `session_nonce`.
+    fn collab_call_for_session_nonce(
+        &self,
+        _session_nonce: &str,
+        _name: &str,
+        _arguments: &str,
+        _cancel: CancellationToken,
+        _client: &str,
+    ) -> Option<Result<String, ToolCallError>> {
+        None
+    }
+    /// Whether the built-in IDE tool server (`tangtools`) is enabled in settings.
+    fn is_ide_mcp_enabled(&self) -> bool {
+        true
+    }
     fn call_with_client(
         &self,
         project: &Path,
@@ -160,6 +187,23 @@ pub fn stdio_command(exe: &Path, project: &Path) -> Vec<String> {
         "--project".to_owned(),
         project.to_string_lossy().into_owned(),
     ]
+}
+
+/// The stdio bridge's command line for per-session collaboration & sub-session tools.
+pub fn stdio_collab_command(exe: &Path, project: &Path) -> Vec<String> {
+    vec![
+        exe.to_string_lossy().into_owned(),
+        STDIO_FLAG.to_owned(),
+        COLLAB_FLAG.to_owned(),
+        "--project".to_owned(),
+        project.to_string_lossy().into_owned(),
+    ]
+}
+
+/// Whether `args` explicitly ask for the `--collab` scope alongside `--mcp-stdio`.
+pub fn collab_stdio_requested(args: &[String]) -> bool {
+    let rest = args.get(1..).unwrap_or_default();
+    rest.iter().any(|a| a == STDIO_FLAG) && rest.iter().any(|a| a == COLLAB_FLAG)
 }
 
 /// Whether `args` (the process's, program name first) ask for the stdio

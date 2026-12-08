@@ -75,21 +75,23 @@ const NO_COMMITS: readonly AgentCommit[] = [];
  * `<project>/.git/worktrees/<slug>`, outside the worktree itself: the watcher only reports the
  * project there, so that is the root its events match.
  */
-export function useChangesRefresh(id: string) {
+export function useChangesRefresh(id: string, active = true) {
   const connected = useAgents((s) => s.loaded);
   const task = useAgents((s) => s.tasks.get(id));
   const projectRoot = useProject((s) => s.project?.root ?? null);
   const refreshRoot = task?.isolation === "worktree" ? (task.projectRoot ?? projectRoot) : (task?.cwd ?? null);
   useEffect(() => {
-    if (connected) void refreshChanges(id);
-  }, [id, connected]);
+    // Only the conversation on screen reads and refreshes its changes: hidden kept-alive tabs
+    // would otherwise run a git diff for every running agent's edit.
+    if (connected && active) void refreshChanges(id);
+  }, [id, connected, active]);
   useEffect(() => {
-    if (!connected) return;
+    if (!connected || !active) return;
     return onIdeEvent("vcsChanged", (e) => {
       if (!refreshRoot || !isSameOrInside(refreshRoot, e.root)) return;
       scheduleChanges(id);
     });
-  }, [id, connected, refreshRoot]);
+  }, [id, connected, refreshRoot, active]);
 }
 
 /** Shows the task's Changes tab: a new tab the first time, where it already is after that. */

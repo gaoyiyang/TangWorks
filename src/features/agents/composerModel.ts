@@ -41,19 +41,32 @@ export const emptyDraft = (): ComposerDraft => ({
 
 export type MessageToken = { kind: "text" | "file" | "command"; value: string };
 
+// CJK, Japanese kana, Hangul, and full-width/opening punctuation characters that can immediately precede `@` without a space.
+// Kept free of JS lookbehind syntax so WebKit regex compatibility tests stay green.
+const AT_BOUNDARY =
+  "\\s(\\[\\\"'‘“（【《「『\\u3000-\\u303f\\u3040-\\u309f\\u30a0-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uac00-\\ud7af\\uf900-\\ufaff\\uff00-\\uffef";
+const MESSAGE_TOKEN_RE = new RegExp(
+  `(?:(^|[${AT_BOUNDARY}])(@[^\\s@，。；：！？、（）【】《》「」『』]+))|(?:(^|\\s)(\\/[^\\s@，。；：！？、（）【】《》「」『』]+))`,
+  "g",
+);
+const AT_COMPLETION_RE = new RegExp(`(^|[${AT_BOUNDARY}])@([^\\s@]*)$`);
+const SLASH_COMPLETION_RE = /(^|\s)\/([^\s@]*)$/;
+
 /**
  * A message's text split into plain runs, `@file` references and `/command` skills. A
- * command is a `/word` at the start or after whitespace; a reference likewise after `@`.
- * Punctuation that ends either belongs to the text.
+ * command is a `/word` at the start or after whitespace; a reference may follow whitespace or
+ * CJK text without a leading space. Punctuation that ends either belongs to the text.
  */
 export function messageTokens(text: string): MessageToken[] {
   const out: MessageToken[] = [];
   let last = 0;
   // Full-width punctuation ends one too, as Chinese text runs on without a space after it.
-  for (const match of text.matchAll(/(^|\s)([@/][^\s@，。；：！？、（）【】《》「」『』]+)/g)) {
+  for (const match of text.matchAll(MESSAGE_TOKEN_RE)) {
+    const prefix = match[2] !== undefined ? match[1]! : match[3]!;
+    const rawToken = match[2] ?? match[4]!;
     // Punctuation after it ends the sentence, not the path: "see @a.ts, then /review."
-    const token = match[2]!.replace(/^(.+?)[,.;:!?)\]}>'"，。；：！？、）】》」』]+$/, "$1");
-    const start = match.index! + match[1]!.length;
+    const token = rawToken.replace(/^(.+?)[,.;:!?)\]}>'"，。；：！？、）】》」』]+$/, "$1");
+    const start = match.index! + prefix.length;
     const command = /^\/[A-Za-z][\w:.-]*$/.test(token);
     if (token.startsWith("/") && !command) continue;
     if (start > last) out.push({ kind: "text", value: text.slice(last, start) });
@@ -73,9 +86,9 @@ export type Completion =
   | { kind: "shell"; query: string; from: number; to: number; command: boolean };
 
 /**
- * The `@file` or `/command` being typed at `caret`, if any; both may follow other text. In a
- * `!` command line, the word at `caret` instead. After a leading `/command `, completes the
- * command's first (or second) argument.
+ * The `@file` or `/command` being typed at `caret`, if any; both may follow other text
+ * (including CJK text without a preceding space for `@`). In a `!` command line, the word at
+ * `caret` instead. After a leading `/command `, completes the command's first (or second) argument.
  */
 export function completionAt(text: string, caret: number): Completion | null {
   const before = text.slice(0, caret);
@@ -85,13 +98,23 @@ export function completionAt(text: string, caret: number): Completion | null {
     const from = caret - query.length;
     return { kind: "shell", query, from, to: caret, command: !before.slice(1, from).trim() };
   }
-  const word = /(^|\s)([@/])([^\s@]*)$/.exec(before);
-  if (word) {
-    const from = caret - word[3]!.length - 1;
+  const atWord = AT_COMPLETION_RE.exec(before);
+  if (atWord) {
+    const query = atWord[2]!;
     return {
-      kind: word[2] === "/" ? "command" : "file",
-      query: word[3]!,
-      from,
+      kind: "file",
+      query,
+      from: caret - query.length - 1,
+      to: caret,
+    };
+  }
+  const slashWord = SLASH_COMPLETION_RE.exec(before);
+  if (slashWord) {
+    const query = slashWord[2]!;
+    return {
+      kind: "command",
+      query,
+      from: caret - query.length - 1,
       to: caret,
     };
   }

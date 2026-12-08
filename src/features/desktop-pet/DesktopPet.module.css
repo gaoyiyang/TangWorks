@@ -152,6 +152,67 @@
   background: var(--warning, hsl(32 85% 50%));
 }
 
+.statusBadgeError {
+  background: var(--danger);
+}
+
+.petWindowRoot {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: var(--space-1-5);
+  padding: 6px;
+  box-sizing: border-box;
+  background: transparent;
+  user-select: none;
+  overflow: hidden;
+}
+
+.petWindowCompact {
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.petWindowPanelWrap {
+  width: 100%;
+  display: flex;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+.petTaskProvider {
+  flex: none;
+  font-size: 10px;
+  color: var(--fg-subtle);
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+}
+
+.dotError {
+  background: var(--danger);
+}
+
+@keyframes petDotPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+.dotRunPulse {
+  animation: petDotPulse 1.4s ease-in-out infinite;
+}
+
 .petPanel {
   width: 248px;
   padding: var(--space-2);
@@ -207,7 +268,7 @@
 .petPanelList {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
   max-height: 180px;
   overflow-y: auto;
 }
@@ -445,7 +506,7 @@
 .petTabs {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-0-5);
   padding: 2px;
   border-radius: var(--radius-sm, 8px);
   background: var(--bg-hover);

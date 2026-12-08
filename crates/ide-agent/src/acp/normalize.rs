@@ -151,20 +151,33 @@ impl Normalizer {
                 s.plan = None;
                 vec![json!({ "sessionUpdate": "plan", "entries": [] })]
             }
-            // The agent compacting its context, as v1 agents report it: a tool call.
+            // The agent compacting its context -> dedicated `compaction` timeline boundary event.
             "compaction_update" | "compaction_summary_chunk" => {
                 let Some(id) = str_of(update, "compactionId") else { return Vec::new() };
-                let tool = format!("compaction:{id}");
-                let first = !s.compactions.contains_key(id);
                 let summary = s.compactions.entry(id.to_owned()).or_default();
-                let mut out = json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool });
+                let mut out = json!({
+                    "sessionUpdate": "compaction",
+                    "compactionId": id,
+                });
+                if let Some(trigger) = str_of(update, "trigger") {
+                    out["trigger"] = json!(trigger);
+                }
+                if let Some(pre) = update.get("preTokens").or_else(|| update.get("pre_tokens")) {
+                    out["preTokens"] = pre.clone();
+                }
+                if let Some(post) = update.get("postTokens").or_else(|| update.get("post_tokens")) {
+                    out["postTokens"] = post.clone();
+                }
                 if kind == "compaction_summary_chunk" {
                     if let Some(text) = update.pointer("/content/text").and_then(Value::as_str) {
                         summary.push_str(text);
                     }
+                    out["status"] = json!("in_progress");
                 } else {
                     if let Some(blocks) = update.get("summary").filter(|v| v.is_array()) {
                         *summary = message_text(Some(blocks));
+                    } else if let Some(text) = update.get("summary").and_then(Value::as_str) {
+                        *summary = text.to_owned();
                     }
                     let status = match str_of(update, "status") {
                         Some("completed") => "completed",
@@ -173,16 +186,11 @@ impl Normalizer {
                     };
                     out["status"] = json!(status);
                     if let Some(error) = str_of(update, "error") {
-                        summary.push_str(error);
+                        out["error"] = json!(error);
                     }
                 }
                 if !summary.is_empty() {
-                    out["content"] = json!([{ "type": "content", "content": { "type": "text", "text": summary } }]);
-                }
-                if first {
-                    out["sessionUpdate"] = json!("tool_call");
-                    out["title"] = json!("Compact conversation");
-                    out["kind"] = json!("other");
+                    out["summary"] = json!(summary);
                 }
                 vec![out]
             }

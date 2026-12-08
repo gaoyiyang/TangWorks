@@ -1357,11 +1357,14 @@ pub async fn build_run(
     host.end_request(request);
     let outcome = result?;
     // Maven generated sources (protobuf, gRPC) stay invisible to jdtls until the
-    // folders the build wrote are attached. An up-to-date build skips Maven and
-    // still needs this: the classes can already be on disk. The IDE's Java build
-    // generates them with Maven too.
+    // folders the build wrote are attached. Run this best-effort sync in the background
+    // so compiling/building returns immediately without blocking up to 120s on a busy jdtls.
     if matches!(outcome.system, ide_build::compile::BuildSystem::Maven | ide_build::compile::BuildSystem::Javac) {
-        project.lsp.sync_maven_generated_sources(&project.root).await;
+        let lsp = project.lsp.clone();
+        let root = project.root.clone();
+        tokio::spawn(async move {
+            lsp.sync_maven_generated_sources(&root).await;
+        });
     }
     Ok(outcome)
 }

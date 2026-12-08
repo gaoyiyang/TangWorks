@@ -12,6 +12,7 @@ import type {
   AgentConfigOption,
   AgentEntry,
   AgentEvent,
+  AgentFeedbackItem,
   AgentImage,
   AgentLimit,
   AgentMemoryOverrides,
@@ -20,6 +21,7 @@ import type {
   AgentProvider,
   AgentSkillMode,
   AgentTask,
+  AskSessionRequest,
   ExternalSession,
   Isolation,
   RequestId,
@@ -126,6 +128,8 @@ interface AgentsState {
   /** Entries of the tasks (and subagents) opened in this window, by `entriesKey`. */
   entries: Map<string, AgentEntry[]>;
   entryLoads: Map<string, { error: string | null }>;
+  /** Paginated history window: which turn the loaded entries start at and whether earlier turns exist. */
+  entryPages: Map<string, { startTurn: number; totalTurns: number; hasMore: boolean }>;
   changes: Map<string, AgentChange[]>;
   /** The task's uncommitted changes and commits, when the Changes pane groups by commit. */
   groupedChanges: Map<string, AgentChanges>;
@@ -218,6 +222,7 @@ export const useAgents = create<AgentsState>(() => ({
   unread: new Set(),
   entries: new Map(),
   entryLoads: new Map(),
+  entryPages: new Map(),
   changes: new Map(),
   groupedChanges: new Map(),
   turnChanges: new Map(),
@@ -614,6 +619,7 @@ export async function connect(): Promise<void> {
     unread: initialUnread,
     entries: new Map(),
     entryLoads: new Map(),
+    entryPages: new Map(),
     changes: new Map(),
     groupedChanges: new Map(),
     turnChanges: new Map(),
@@ -715,6 +721,10 @@ function withoutTaskCache(s: AgentsState, taskId: string): Partial<AgentsState> 
   for (const key of s.entryLoads.keys()) {
     if (isTaskKey(key, taskId)) (entryLoads ??= new Map(s.entryLoads)).delete(key);
   }
+  let entryPages: typeof s.entryPages | undefined;
+  for (const key of s.entryPages.keys()) {
+    if (isTaskKey(key, taskId)) (entryPages ??= new Map(s.entryPages)).delete(key);
+  }
   let changes: Map<string, AgentChange[]> | undefined;
   if (s.changes.has(taskId)) {
     changes = new Map(s.changes);
@@ -730,10 +740,11 @@ function withoutTaskCache(s: AgentsState, taskId: string): Partial<AgentsState> 
     turnChanges = new Map(s.turnChanges);
     turnChanges.delete(taskId);
   }
-  if (!entries && !entryLoads && !changes && !groupedChanges && !turnChanges) return null;
+  if (!entries && !entryLoads && !entryPages && !changes && !groupedChanges && !turnChanges) return null;
   return {
     ...(entries ? { entries } : {}),
     ...(entryLoads ? { entryLoads } : {}),
+    ...(entryPages ? { entryPages } : {}),
     ...(changes ? { changes } : {}),
     ...(groupedChanges ? { groupedChanges } : {}),
     ...(turnChanges ? { turnChanges } : {}),
@@ -803,6 +814,7 @@ export function disconnect() {
     unread: new Set(),
     entries: new Map(),
     entryLoads: new Map(),
+    entryPages: new Map(),
     changes: new Map(),
     groupedChanges: new Map(),
     turnChanges: new Map(),
@@ -990,13 +1002,18 @@ export async function loadEntries(task: string, subagent: string | null = null):
       }),
     ]);
     if (useAgents.getState().entryLoads.get(key) !== load) return;
-    let loaded = entries;
+    // 序列化类型（`AgentEntry_Serialize`）与反序列化类型在 TS 上是两个分支联合：
+    // 后端返回的 JSON 形状与 `AgentEntry` 完全一致（必填字段一定有值），这里只做类型收窄。
+    let loaded = entries as unknown as AgentEntry[];
     for (const event of arrivedWhileLoading.get(key) ?? []) loaded = applyEntryEvent(loaded, event) ?? loaded;
     arrivedWhileLoading.delete(key);
     useAgents.setState((s) => {
       const entryLoads = new Map(s.entryLoads);
       entryLoads.delete(key);
-      return { entries: new Map(s.entries).set(key, loaded), entryLoads };
+      // A full load supersedes any paginated window.
+      const entryPages = new Map(s.entryPages);
+      entryPages.delete(key);
+      return { entries: new Map(s.entries).set(key, loaded), entryLoads, entryPages };
     });
   } catch (e) {
     if (useAgents.getState().entryLoads.get(key) !== load) return;
@@ -1008,6 +1025,76 @@ export async function loadEntries(task: string, subagent: string | null = null):
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Loads the newest page (120 turns by default) of a long, idle conversation instead of its
+ * whole history. Running tasks keep the full load: their entry events carry absolute indices.
+ */
+export async function loadEntriesTail(task: string, subagent: string | null = null): Promise<void> {
+  // Older hosts (and test doubles) only expose the full-history command: use it.
+  if (typeof (commands as Partial<typeof commands>).agentEntriesPage !== "function") {
+    return loadEntries(task, subagent);
+  }
+  const key = entriesKey(task, subagent);
+  if (useAgents.getState().entryLoads.get(key)?.error === null) return;
+  const load = { error: null };
+  useAgents.setState((s) => ({
+    entryLoads: new Map(s.entryLoads).set(key, load),
+  }));
+  try {
+    const page = await call(commands.agentEntriesPage(task, subagent, null, 120));
+    if (useAgents.getState().entryLoads.get(key) !== load) return;
+    let loaded = page.entries as unknown as AgentEntry[];
+    // Rare while idle: apply what arrived meanwhile, as the full loader does.
+    for (const event of arrivedWhileLoading.get(key) ?? []) {
+      loaded = applyEntryEvent(loaded, event) ?? loaded;
+    }
+    arrivedWhileLoading.delete(key);
+    useAgents.setState((s) => {
+      const entryLoads = new Map(s.entryLoads);
+      entryLoads.delete(key);
+      return {
+        entries: new Map(s.entries).set(key, loaded),
+        entryLoads,
+        entryPages: new Map(s.entryPages).set(key, {
+          startTurn: page.startTurn,
+          totalTurns: page.totalTurns,
+          hasMore: page.hasMore,
+        }),
+      };
+    });
+  } catch (e) {
+    if (useAgents.getState().entryLoads.get(key) !== load) return;
+    arrivedWhileLoading.delete(key);
+    const error = (e instanceof Error ? e.message : String(e)).trim() || tx("Unknown error");
+    useAgents.setState((s) => ({
+      entryLoads: new Map(s.entryLoads).set(key, { error }),
+    }));
+  }
+}
+
+/** Prepends the turns before `beforeTurn` to the loaded window; returns how many entries were added. */
+export async function loadEarlierEntries(task: string, subagent: string | null, beforeTurn: number): Promise<number> {
+  if (typeof (commands as Partial<typeof commands>).agentEntriesPage !== "function") return 0;
+  const key = entriesKey(task, subagent);
+  const page = await call(commands.agentEntriesPage(task, subagent, beforeTurn, 120));
+  // The conversation was reloaded in full meanwhile (e.g. its turn started): this page is stale.
+  const currentPage = useAgents.getState().entryPages.get(key);
+  if (!currentPage || currentPage.startTurn !== beforeTurn) return 0;
+  const added = page.entries as unknown as AgentEntry[];
+  useAgents.setState((s) => {
+    const current = s.entries.get(key) ?? [];
+    return {
+      entries: new Map(s.entries).set(key, [...added, ...current]),
+      entryPages: new Map(s.entryPages).set(key, {
+        startTurn: page.startTurn,
+        totalTurns: page.totalTurns,
+        hasMore: page.hasMore,
+      }),
+    };
+  });
+  return added.length;
 }
 
 const pendingChanges = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1930,6 +2017,9 @@ export async function editQueued(task: string, queued: string): Promise<void> {
 
 export const removeQueued = (task: string, queued: string) => call(commands.agentUnqueue(task, queued));
 export const sendQueuedNow = (task: string, queued: string) => call(commands.agentSendQueuedNow(task, queued));
+export const reorderQueue = (task: string, orderedIds: string[]) => call(commands.agentReorderQueue(task, orderedIds));
+export const queueFeedback = (task: string, text: string): Promise<AgentFeedbackItem> =>
+  call(commands.agentQueueFeedback(task, text));
 export const setTaskConfig = (task: string, option: string, value: string) =>
   call(commands.agentSetConfig(task, option, value));
 
@@ -2118,6 +2208,75 @@ export const unarchiveTask = (task: string) => call(commands.agentUnarchive(task
 export const renameTask = (task: string, title: string) => call(commands.agentRename(task, title));
 export const archiveTask = (task: string) => call(commands.agentArchive(task));
 export const deleteTask = (task: string, removeWorktree: boolean) => call(commands.agentDelete(task, removeWorktree));
+
+/** 创建针对父会话的交互式提问子会话，并立即写入本地状态以避免抽屉打开瞬间闪烁。 */
+export async function createAskSession(req: AskSessionRequest): Promise<AgentTask> {
+  const created = await call(commands.agentCreateAskSession(req));
+  useAgents.setState((state) => {
+    const tasks = new Map(state.tasks);
+    tasks.set(created.id, created);
+    return { tasks };
+  });
+  return created;
+}
+
+/** 解除子会话与父会话的关联，将其升级为独立的顶级会话。 */
+export async function detachSubsession(taskId: string): Promise<AgentTask> {
+  const updated = await call(commands.agentDetachSubsession(taskId));
+  useAgents.setState((state) => {
+    const tasks = new Map(state.tasks);
+    tasks.set(updated.id, updated);
+    return { tasks };
+  });
+  return updated;
+}
+
+/**
+ * 更新会话的彩色标签（工作台侧栏用 6 个语义色）。
+ * 后端会去重、去空白并持久化到任务 JSON，返回更新后的任务快照。
+ */
+export async function setTaskTags(taskId: string, tags: string[]): Promise<AgentTask> {
+  const updated = await call(commands.agentSetTaskTags(taskId, tags));
+  useAgents.setState((state) => {
+    const tasks = new Map(state.tasks);
+    tasks.set(updated.id, updated);
+    return { tasks };
+  });
+  return updated;
+}
+
+/** 软删除会话：只写 `deleted_ms`，随时可以 `restoreTask` 无损恢复。 */
+export async function softDeleteTask(taskId: string): Promise<AgentTask> {
+  const updated = await call(commands.agentSoftDeleteTask(taskId));
+  useAgents.setState((state) => {
+    const tasks = new Map(state.tasks);
+    tasks.set(updated.id, updated);
+    return { tasks };
+  });
+  return updated;
+}
+
+/** 恢复软删除的会话。 */
+export async function restoreTask(taskId: string): Promise<AgentTask> {
+  const updated = await call(commands.agentRestoreTask(taskId));
+  useAgents.setState((state) => {
+    const tasks = new Map(state.tasks);
+    tasks.set(updated.id, updated);
+    return { tasks };
+  });
+  return updated;
+}
+
+/** 把会话迁移到另一个项目 / Worktree 根目录（不移动磁盘文件）。 */
+export async function moveTaskProject(taskId: string, projectRoot: string): Promise<AgentTask> {
+  const updated = await call(commands.agentMoveTaskProject(taskId, projectRoot));
+  useAgents.setState((state) => {
+    const tasks = new Map(state.tasks);
+    tasks.set(updated.id, updated);
+    return { tasks };
+  });
+  return updated;
+}
 
 function withOrder(base: Omit<TaskOrganize, "order">, order: Record<string, string[]> | undefined): TaskOrganize {
   return order ? { ...base, order } : base;

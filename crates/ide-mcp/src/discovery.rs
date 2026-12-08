@@ -10,10 +10,17 @@ use std::path::{Path, PathBuf};
 
 /// The discovery file, relative to the app data directory.
 const DISCOVERY_FILE: &str = "mcp/server.json";
+/// The collaboration MCP discovery file, kept alongside `server.json` when IDE MCP is disabled.
+const COLLAB_DISCOVERY_FILE: &str = "mcp/collab.json";
 
 /// The discovery file of the IDE whose app data directory is `app_data`.
 pub fn discovery_path(app_data: &Path) -> PathBuf {
     app_data.join(DISCOVERY_FILE)
+}
+
+/// The collaboration discovery file whose app data directory is `app_data`.
+pub fn collab_discovery_path(app_data: &Path) -> PathBuf {
+    app_data.join(COLLAB_DISCOVERY_FILE)
 }
 
 /// The kept token, relative to the app data directory.

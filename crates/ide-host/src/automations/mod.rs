@@ -1066,22 +1066,46 @@ impl AutomationService {
     /// Resolves a live per-session MCP capability nonce across all in-memory [`AgentManager`]s of
     /// `host` without touching disk or running claim reconciliation.
     pub fn resolve_mcp_caller(&self, host: &Host, session_nonce: &str) -> Option<ide_agent::McpCallerSession> {
+        self.resolve_mcp_caller_and_manager(host, session_nonce).map(|(caller, _)| caller)
+    }
+
+    /// Resolves both the verified caller identity AND its owning [`AgentManager`] from memory.
+    pub fn resolve_mcp_caller_and_manager(
+        &self,
+        host: &Host,
+        session_nonce: &str,
+    ) -> Option<(ide_agent::McpCallerSession, Arc<AgentManager>)> {
         for p in host.projects() {
             if let Some(caller) = p.agents.resolve_mcp_session_nonce(session_nonce) {
-                return Some(caller);
+                return Some((caller, p.agents.clone()));
             }
         }
-        if let Some(caller) =
-            self.headless_agents.lock().values().find_map(|mgr| mgr.resolve_mcp_session_nonce(session_nonce))
+        if let Some(found) = self
+            .headless_agents
+            .lock()
+            .values()
+            .find_map(|mgr| mgr.resolve_mcp_session_nonce(session_nonce).map(|c| (c, mgr.clone())))
         {
-            return Some(caller);
+            return Some(found);
         }
-        if let Some(caller) =
-            self.chat_agents.lock().as_ref().and_then(|mgr| mgr.resolve_mcp_session_nonce(session_nonce))
+        if let Some(found) = self
+            .chat_agents
+            .lock()
+            .as_ref()
+            .and_then(|mgr| mgr.resolve_mcp_session_nonce(session_nonce).map(|c| (c, mgr.clone())))
         {
-            return Some(caller);
+            return Some(found);
         }
         None
+    }
+
+    /// Snapshot of headless & Free Chat [`AgentManager`] instances for read-only session lookup.
+    pub fn all_agent_managers(&self) -> Vec<Arc<AgentManager>> {
+        let mut out: Vec<Arc<AgentManager>> = self.headless_agents.lock().values().cloned().collect();
+        if let Some(chat) = self.chat_agents.lock().clone() {
+            out.push(chat);
+        }
+        out
     }
 
     /// Unattended self-rescheduling invoked by `schedule_next_run` ONLY while `caller` is actively

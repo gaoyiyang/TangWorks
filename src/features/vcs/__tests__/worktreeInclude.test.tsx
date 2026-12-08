@@ -156,8 +156,8 @@ it("adds only missing OpenIDEA patterns and lets closing the include tab cancel 
   fireEvent.click(await screen.findByRole("button", { name: "Edit .worktreeinclude…" }));
   await waitFor(() => expect(mocks.openFile).toHaveBeenCalled());
   await act(() => executeAction("vcs.worktree.addOpenIdeaSettings"));
-  await waitFor(() => expect(content).toContain("\n.openidea/run.local.toml\n"));
-  expect(content.match(/\.openidea\/settings\.toml/g)).toHaveLength(1);
+  await waitFor(() => expect(content).toContain("\n.tangworks/run.local.toml\n"));
+  expect(content.match(/\.tangworks\/settings\.toml/g)).toHaveLength(1);
   expect(mocks.create).not.toHaveBeenCalled();
 
   mocks.openPaths.mockReturnValue([]);

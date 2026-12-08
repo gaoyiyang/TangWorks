@@ -218,6 +218,23 @@ describe("agent composer", () => {
       to: 8,
     });
     expect(completionAt("a@b", 3)).toBeNull();
+    expect(completionAt("请让@cod", 6)).toEqual({
+      kind: "file",
+      query: "cod",
+      from: 2,
+      to: 6,
+    });
+    expect(completionAt("これ@src/a", 8)).toEqual({
+      kind: "file",
+      query: "src/a",
+      from: 2,
+      to: 8,
+    });
+    expect(messageTokens("请让@src/a.ts，继续")).toEqual([
+      { kind: "text", value: "请让" },
+      { kind: "file", value: "@src/a.ts" },
+      { kind: "text", value: "，继续" },
+    ]);
     const c = completionAt("see @le and", 7)!;
     expect(applyCompletion("see @le and", c, "@src/lexer.rs")).toEqual({
       text: "see @src/lexer.rs and",

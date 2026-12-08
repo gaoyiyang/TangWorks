@@ -57,6 +57,7 @@ pub struct McpServer {
     port_unavailable: Option<String>,
     token: String,
     discovery: Option<PathBuf>,
+    collab_discovery: Option<PathBuf>,
     shutdown: watch::Sender<bool>,
     cancel: CancellationToken,
 }
@@ -73,6 +74,9 @@ pub struct ServerOptions {
     pub port: Option<u16>,
     /// The bearer token; `None`: a new one.
     pub token: Option<String>,
+    /// Optional separate discovery file for `--mcp-stdio --collab`, written even when IDE tools
+    /// (`discovery`) are disabled in settings.
+    pub collab_discovery: Option<PathBuf>,
 }
 
 impl McpServer {
@@ -110,7 +114,8 @@ impl McpServer {
             let _entered = runtime.enter();
             tokio::net::TcpListener::from_std(listener)?
         };
-        if let Some(path) = &discovery {
+        let collab_discovery = options.collab_discovery;
+        let write_discovery = |path: &Path| {
             let info = Discovery {
                 address: local_address(address),
                 port,
@@ -118,7 +123,13 @@ impl McpServer {
                 pid: std::process::id(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),
             };
-            info.write(path)?;
+            info.write(path)
+        };
+        if let Some(path) = &discovery {
+            write_discovery(path)?;
+        }
+        if let Some(path) = &collab_discovery {
+            write_discovery(path)?;
         }
         let (shutdown, stopped) = watch::channel(false);
         let cancel = CancellationToken::new();
@@ -132,7 +143,7 @@ impl McpServer {
         });
         runtime.spawn(accept(listener, shared, stopped));
         tracing::info!("MCP server on {}", SocketAddr::new(address, port));
-        Ok(Self { address, port, port_unavailable, token, discovery, shutdown, cancel })
+        Ok(Self { address, port, port_unavailable, token, discovery, collab_discovery, shutdown, cancel })
     }
 
     /// The address listened on (`0.0.0.0` / `::`: every address).
@@ -177,6 +188,9 @@ impl Drop for McpServer {
         self.cancel.cancel();
         let _ = self.shutdown.send(true);
         if let Some(path) = &self.discovery {
+            Discovery::remove_server(path, self.port);
+        }
+        if let Some(path) = &self.collab_discovery {
             Discovery::remove_server(path, self.port);
         }
     }
@@ -260,6 +274,11 @@ async fn respond(req: Request<Incoming>, shared: &Arc<Shared>, scope: String) ->
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    let is_collab = req
+        .headers()
+        .get(crate::MCP_SCOPE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case(crate::MCP_SCOPE_COLLAB));
     let project = project_of(&req);
     let streams =
         req.headers().get_all(header::ACCEPT).iter().any(|v| v.to_str().is_ok_and(|v| v.contains("text/event-stream")));
@@ -282,6 +301,7 @@ async fn respond(req: Request<Incoming>, shared: &Arc<Shared>, scope: String) ->
             registry.as_ref(),
             project.as_deref(),
             session_nonce.as_deref(),
+            is_collab,
             &body,
             &shared.requests,
             &scope,

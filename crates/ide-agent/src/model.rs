@@ -128,6 +128,80 @@ pub enum Isolation {
     Local,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskRelation {
+    #[default]
+    Standalone,
+    Delegation,
+    Ask,
+    Fork,
+}
+
+/// Lifecycle of a single turn-scoped user feedback note (`check_user_feedback` pull channel).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentFeedbackStatus {
+    Pending,
+    Delivered,
+}
+
+/// Live user steering note stored on an active turn and pulled by `check_user_feedback`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentFeedbackItem {
+    pub id: String,
+    pub text: String,
+    pub created_ms: f64,
+    pub status: AgentFeedbackStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub delivered_ms: Option<f64>,
+}
+
+/// Why a delegated child sub-session is currently waiting for user action.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DelegationBlockedOn {
+    /// `"permission"` or `"question"`.
+    pub kind: String,
+    pub summary: String,
+}
+
+/// Status snapshot of a delegated child sub-session returned by `delegate_to_agent` /
+/// `get_delegation_status` / `cancel_delegation` / `resume_delegation`.
+/// Uses snake_case to match the `tangworks-collab` MCP JSON schema verbatim.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DelegationTaskReport {
+    pub task_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
+    /// `"running"`, `"completed"`, `"failed"`, `"canceled"`, or `"unknown"`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_on: Option<DelegationBlockedOn>,
+}
+
+/// Request to create an interactive Ask side-conversation referencing an existing parent task.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AskSessionRequest {
+    pub parent_task_id: String,
+    #[serde(default)]
+    pub quote_text: Option<String>,
+    pub prompt: AgentPrompt,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub config: Vec<AgentConfigChoice>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTask {
@@ -204,6 +278,40 @@ pub struct AgentTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub automation: Option<Box<crate::automation::AgentTaskAutomation>>,
+    /// Parent task ID when this task is a delegated child, ask side-conversation, or fork.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub parent_task_id: Option<String>,
+    /// Relationship of this task to [`Self::parent_task_id`].
+    #[serde(default)]
+    pub relation: TaskRelation,
+    /// Calling assistant tool-use id on the parent turn that spawned this child, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub parent_tool_use_id: Option<String>,
+    /// Delegation broker task id matching [`Self::id`] for delegated sub-sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub delegation_call_id: Option<String>,
+    /// Recursion depth (`0` for root standalone sessions).
+    #[serde(default)]
+    pub delegation_depth: u32,
+    /// Turn-scoped pull-channel user steering notes (`check_user_feedback`).
+    // Boxed to keep `AgentEvent::Task` within clippy's `large_enum_variant` threshold.
+    #[serde(default, skip_serializing_if = "box_vec_empty")]
+    pub feedback: Box<Vec<AgentFeedbackItem>>,
+    /// Colored session tags attached by the user.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Soft-delete timestamp (ms since epoch) when moved to Trash for recovery; `None` for active sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub deleted_ms: Option<f64>,
+}
+
+#[allow(clippy::borrowed_box)]
+fn box_vec_empty<T>(v: &Box<Vec<T>>) -> bool {
+    v.is_empty()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -734,9 +842,70 @@ pub enum AgentEntry {
         /// Name of the chosen option, or `None` while pending. Cancelled requests read "Cancelled".
         chosen: Option<String>,
     },
+    /// Dedicated context compaction boundary divider with trigger/tokens/streaming summary.
+    Compaction {
+        id: String,
+        #[serde(default)]
+        trigger: String,
+        #[serde(default)]
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        pre_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        post_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        summary: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        error: Option<String>,
+    },
     Error {
         message: String,
     },
+}
+
+/// Paginated slice of a long conversation timeline grouped on user turn boundaries.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentEntriesPage {
+    pub entries: Vec<AgentEntry>,
+    pub total_turns: u32,
+    pub start_turn: u32,
+    pub has_more: bool,
+}
+
+/// Reusable prompt snippet stored globally and inserted at cursor from Composer `+` menu.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickMessage {
+    pub id: String,
+    pub title: String,
+    pub content: String,
+    #[serde(default)]
+    pub sort_order: i32,
+}
+
+/// Search hit returned by cross-project FTS5 + live memory session search (`⌘K`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSearchHit {
+    pub provider: String,
+    pub session_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub snippet: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub cwd: Option<String>,
+    pub updated_ms: f64,
+    #[serde(default)]
+    pub is_live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub deleted_ms: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]

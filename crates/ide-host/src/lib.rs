@@ -99,6 +99,7 @@ pub struct Host {
     /// Subversion is on ([`Host::with_subversion`]); `Some(true)` shows svn's prompts in dialogs.
     pub(crate) subversion: Option<bool>,
     pub(crate) mcp_executable: Arc<RwLock<Option<PathBuf>>>,
+    pub(crate) collab_executable: Arc<RwLock<Option<PathBuf>>>,
     pub mcp: mcp::McpService,
     plugin_host: RwLock<std::sync::Weak<plugins::PluginHost>>,
     /// Every `Diagnostics` event the host ever emitted, per file and producer:
@@ -277,6 +278,7 @@ impl Host {
             vcs_providers: Vec::new(),
             subversion: None,
             mcp_executable: Arc::default(),
+            collab_executable: Arc::default(),
             mcp: Default::default(),
             diagnostics,
             mcp_reports: Default::default(),
@@ -362,6 +364,11 @@ impl Host {
     /// Publishes the executable of the running built-in MCP service (`None` while it is off).
     pub fn set_mcp_executable(&self, executable: Option<PathBuf>) {
         *self.mcp_executable.write() = executable;
+    }
+
+    /// Publishes the executable of the built-in collaboration MCP bridge (`--collab`).
+    pub fn set_collab_executable(&self, executable: Option<PathBuf>) {
+        *self.collab_executable.write() = executable;
     }
 
     /// Associates the plugin runtime that executes this host's project operations.

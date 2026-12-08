@@ -221,7 +221,7 @@
 .topLevelProjectBlock {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
 }
 
 .importPanel {
@@ -277,7 +277,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
 }
 
 .importRowTop {
@@ -396,7 +396,7 @@
 .flatSectionList {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
   padding: 0 var(--space-0-5);
 }
 
@@ -417,7 +417,7 @@
 .groupBlock {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
   border-radius: var(--radius-sm, 6px);
   border: 1px solid transparent;
 }
@@ -461,23 +461,14 @@
 }
 
 /* 底层会话正在进行时冒泡到父级分组 / 项目 / 工作树行的柔和脉冲高亮与动态气泡 */
-.runningParentRow {
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
-}
-
 .runningBubble {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   height: 16px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  /* 只保留脉冲圆点 + 旋转环，不再铺整块胶囊底色，也不显示数字 */
   color: var(--accent);
-  font-size: 10px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
 }
 
 .runningPulseDot {
@@ -533,14 +524,14 @@
 .projectBlock {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
   padding-left: var(--space-2);
 }
 
 .worktreeBlock {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
   padding-left: var(--space-2-5, 10px);
 }
 
@@ -613,14 +604,14 @@
 .sessionList {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
   padding-left: var(--space-3);
 }
 
 .sessionRowWrap {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-0-5);
   border-radius: var(--radius-sm, 5px);
 }
 
@@ -630,6 +621,26 @@
 
 .sessionRowWrapActive {
   background: var(--bg-selected);
+}
+
+/* 「定位到当前所选」：滚动到位后短暂闪一下，帮助眼睛锁定目标行 */
+.sessionRowLocated {
+  animation: tangworksLocateFlash 1.8s ease-out both;
+}
+
+@keyframes tangworksLocateFlash {
+  0% {
+    background: color-mix(in srgb, var(--accent) 26%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 65%, transparent);
+  }
+  60% {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+  100% {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px transparent;
+  }
 }
 
 .sessionRowWrap .rowHoverActions {
@@ -765,6 +776,48 @@
   opacity: 0.72;
 }
 
+/* 软删除会话：比归档更淡，配合行内「Deleted」徽标提示可在显示设置中恢复 */
+.deletedMeta {
+  opacity: 0.5;
+}
+
+/* 会话彩色标签圆点：6 个语义色，浅色/深色主题均有足够对比度 */
+.sessionTagDot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.sessionTagBlue {
+  background: var(--accent);
+}
+
+.sessionTagGreen {
+  background: var(--success, #59a869);
+}
+
+.sessionTagAmber {
+  background: var(--warning, #d6a04a);
+}
+
+.sessionTagPurple {
+  background: color-mix(in srgb, var(--accent) 55%, var(--danger));
+}
+
+.sessionTagRose {
+  background: var(--danger);
+}
+
+.sessionTagCyan {
+  background: color-mix(in srgb, var(--accent) 55%, var(--success, #59a869));
+}
+
+.pillDeleted {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  color: var(--danger);
+}
+
 .sessionTitle {
   flex: 1;
   min-width: 0;
@@ -876,7 +929,7 @@
   z-index: 40;
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) 1px minmax(220px, 0.9fr);
-  gap: var(--space-2-5, 10px);
+  gap: var(--space-2-5);
   padding: var(--space-2-5, 10px);
   margin-top: var(--space-1);
   border-radius: var(--radius-island, 10px);
@@ -899,7 +952,7 @@
 .wtPopoverList {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
   max-height: 220px;
   overflow-y: auto;
 }
@@ -937,14 +990,14 @@
   padding: var(--space-4, 16px);
   display: flex;
   flex-direction: column;
-  gap: var(--space-3, 12px);
+  gap: var(--space-3);
 }
 
 .agentsPanelHeader {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--space-3, 12px);
+  gap: var(--space-3);
   flex-wrap: wrap;
 }
 
@@ -1157,6 +1210,20 @@
   flex-shrink: 0;
 }
 
+.breadcrumbActionGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.headerActionsSep {
+  width: 1px;
+  height: 14px;
+  margin: 0 var(--space-0-5);
+  background: var(--border-strong);
+  flex: none;
+}
+
 .islandBody {
   flex: 1;
   min-height: 0;
@@ -1198,7 +1265,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
 }
 
 .detailTitle {
@@ -1222,7 +1289,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-0-5);
   min-width: 0;
 }
 
@@ -1752,7 +1819,7 @@
 .navTurnList {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -2079,7 +2146,7 @@
 .wtBranchQuickActions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-0-5);
   opacity: 0;
   transition: opacity 120ms ease;
 }
@@ -2092,7 +2159,7 @@
 .wtModeTabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 2px;
+  gap: var(--space-0-5);
   padding: 2px;
   border-radius: var(--radius-sm, 6px);
   background: var(--bg-hover);
@@ -2220,7 +2287,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
   padding: var(--space-1-5) var(--space-2);
   border: none;
   background: transparent;
@@ -2242,4 +2309,32 @@
   background: var(--bg-editor);
   color: var(--fg-strong);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--fg-strong) 12%, transparent);
+}
+
+.childSessionList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  margin-left: 14px;
+  padding-left: 8px;
+  border-left: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+}
+
+.childToggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding: 2px 5px;
+  border: 0;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  cursor: pointer;
+}
+
+.childToggle:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
 }

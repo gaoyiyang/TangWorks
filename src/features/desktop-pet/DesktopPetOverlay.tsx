@@ -16,6 +16,8 @@ import {
 } from "react";
 import clsx from "clsx";
 import { invoke } from "@tauri-apps/api/core";
+import { emit, listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -24,6 +26,15 @@ import { useAgents } from "@/features/agents/store";
 import { sumStateDurations, type PetState } from "./animation";
 import { petWindowDimensions } from "./DesktopPetWindow";
 import { PetSprite } from "./PetSprite";
+import {
+  PET_FOCUS_TASK_EVENT,
+  PET_ONESHOT_EVENT,
+  PET_SESSIONS_EVENT,
+  publishWindowPetSessions,
+  removeWindowPetSessions,
+  type PetFocusTaskPayload,
+  type PetOneShotPayload,
+} from "./sessionSync";
 import { useDesktopPet } from "./store";
 import styles from "./DesktopPet.module.css";
 
@@ -82,7 +93,15 @@ export function DesktopPetOverlay() {
     };
   }, [desktop, enabled, activePetId, scale, screenX, screenY, setActivePetId]);
 
-  const tasksMap = useAgents((s) => s.tasks);
+  // 只跟踪桌宠关心的状态字段：usage / token 等高频更新不再驱动桌宠重绘和跨窗口广播
+  const petTaskSignature = useAgents((s) => {
+    let signature = "";
+    for (const t of s.tasks.values()) {
+      signature += `${t.id}\u0000${t.status}\u0000${t.title}\u0000${t.provider}\u0000${t.cwd}\u0000${t.projectRoot}\u0000${t.updatedMs}\n`;
+    }
+    return signature;
+  });
+  const tasksMap = useMemo(() => useAgents.getState().tasks, [petTaskSignature]);
 
   const [spriteUrl, setSpriteUrl] = useState<string | null>(null);
   const [interactionState, setInteractionState] = useState<PetState | null>(null);
@@ -146,7 +165,61 @@ export function DesktopPetOverlay() {
     [activeTasks],
   );
 
-  // 监测任务完成/出错，自动触发一次庆祝或沮丧一次性动画
+  // 桌面端：实时将本窗口的活跃 Agent 任务同步到全局唯一桌宠独立窗口（tangworks-pet）
+  useEffect(() => {
+    if (!desktop) return;
+    let label = "main";
+    try {
+      label = getCurrentWindow().label;
+    } catch {
+      // ignore
+    }
+    const snapshot = publishWindowPetSessions(label, activeTasks);
+    void emit(PET_SESSIONS_EVENT, snapshot).catch(() => {});
+  }, [desktop, activeTasks]);
+
+  // 窗口卸载时清理当前窗口上报的会话桶，避免关闭编辑器窗口后桌宠残留旧状态
+  useEffect(() => {
+    if (!desktop) return;
+    let label = "main";
+    try {
+      label = getCurrentWindow().label;
+    } catch {
+      // ignore
+    }
+    return () => {
+      const snapshot = removeWindowPetSessions(label);
+      void emit(PET_SESSIONS_EVENT, snapshot).catch(() => {});
+    };
+  }, [desktop]);
+
+  // 响应桌宠窗口点击某个活跃会话：通知当前工作台切换到该会话
+  useEffect(() => {
+    if (!desktop) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void listen<PetFocusTaskPayload>(PET_FOCUS_TASK_EVENT, (ev) => {
+      if (disposed) return;
+      const taskId = ev.payload?.taskId;
+      if (!taskId) return;
+      window.dispatchEvent(new CustomEvent("tangworks:focus-task", { detail: { taskId } }));
+      const task = useAgents.getState().tasks.get(taskId);
+      if (task) {
+        void executeAction("agents.adoptTask", { task });
+      }
+    })
+      .then((off) => {
+        if (disposed) off();
+        else unlisten = off;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [desktop]);
+
+  // 监测任务完成/出错，自动触发一次庆祝或沮丧一次性动画（同时推送给桌面端独立桌宠窗口）
   useEffect(() => {
     const prev = prevBusyIdsRef.current;
     const nowBusy = new Set<string>();
@@ -166,6 +239,10 @@ export function DesktopPetOverlay() {
     if (failed || celebrated) {
       const nextState: PetState = failed ? "failed" : "jumping";
       const dur = failed ? FAIL_MS : CELEBRATE_MS;
+      if (desktop) {
+        const payload: PetOneShotPayload = { kind: failed ? "failed" : "jumping", ts: Date.now() };
+        void emit(PET_ONESHOT_EVENT, payload).catch(() => {});
+      }
       queueMicrotask(() => {
         if (oneShotTimerRef.current) clearTimeout(oneShotTimerRef.current);
         setOneShotState(nextState);
@@ -175,7 +252,7 @@ export function DesktopPetOverlay() {
         }, dur);
       });
     }
-  }, [activeTasks]);
+  }, [activeTasks, desktop]);
 
   useEffect(() => {
     return () => {

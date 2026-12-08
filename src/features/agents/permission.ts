@@ -34,8 +34,21 @@ export function permissionOption(option: AgentPermissionOption, command: boolean
     if (option.kind === "allow_once") label = tx("Allow Once");
     else if (option.kind === "reject_once") label = tx("Decline");
   }
+  const scope =
+    option.kind === "allow_always"
+      ? /for (this |the )?session/i.test(option.name)
+        ? tx("Session scope")
+        : /project/i.test(option.name)
+          ? tx("Project settings")
+          : tx("User / policy scope")
+      : option.kind === "allow_once"
+        ? tx("This call only")
+        : option.kind === "reject_always"
+          ? tx("Persistent deny")
+          : tx("Skip this call");
   return {
     label,
+    scope,
     variant:
       option.kind === "allow_once"
         ? ("primary" as const)

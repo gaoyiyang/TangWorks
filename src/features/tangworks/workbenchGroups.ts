@@ -7,6 +7,7 @@
  *  - 外部 CLI 会话归档列表（与实时任务后端归档状态统一呈现于「已归档」分区）
  */
 import { create } from "zustand";
+import { call, commands } from "@/platform/ipc";
 
 export interface WorkbenchCustomGroup {
   id: string;
@@ -29,6 +30,18 @@ function sanitizeColorMap(raw: unknown): Record<string, WorkbenchColorTag> {
     if (k && isValidColorTag(v)) out[k] = v;
   }
   return out;
+}
+
+/** 把外部会话的软删除状态同步写回 SQLite，让 FTS 检索与侧栏过滤保持一致。 */
+function syncExternalSessionDeleted(extKey: string, deleted: boolean) {
+  const sep = extKey.indexOf(":");
+  if (sep <= 0) return;
+  const provider = extKey.slice(0, sep);
+  const sessionId = extKey.slice(sep + 1);
+  if (typeof (commands as Partial<typeof commands>).workbenchSetSessionDeleted !== "function") return;
+  void call(commands.workbenchSetSessionDeleted(provider, sessionId, deleted)).catch(() => {
+    // 本地索引写回失败不影响侧栏的即时软删除；下次扫描/导入会重新同步。
+  });
 }
 
 interface StoredWorkbenchState {
@@ -55,6 +68,8 @@ interface StoredWorkbenchState {
   archivedAt: Record<string, number>;
   /** 是否在左侧项目树/聊天/最近列表中展示已归档会话（默认关闭，不单独分区） */
   showArchivedSessions: boolean;
+  /** 是否展示软删除（deleted_at）会话，便于无损打捞恢复（默认关闭） */
+  showDeletedSessions: boolean;
   /** 自动归档 N 天未活跃会话（0 表示关闭） */
   autoArchiveDays: number;
   /** 自动删除已归档 N 天会话（0 表示关闭） */
@@ -71,6 +86,8 @@ interface StoredWorkbenchState {
   rightInspectorOpen: boolean;
   /** 右侧检查器边栏宽度（px） */
   rightInspectorWidth: number;
+  /** 工作台顶部标签栏是否启用多行显示（null 表示跟随编辑器设置） */
+  tabMultipleRows: boolean | null;
 }
 
 const STORAGE_KEY = "tangworks.workbench.groups.v2";
@@ -107,6 +124,7 @@ function defaultState(): StoredWorkbenchState {
     deletedExternalIds: [],
     archivedAt: {},
     showArchivedSessions: false,
+    showDeletedSessions: false,
     autoArchiveDays: 0,
     autoDeleteArchivedDays: 0,
     projectColors: {},
@@ -115,6 +133,7 @@ function defaultState(): StoredWorkbenchState {
     leftSidebarWidth: DEFAULT_LEFT_SIDEBAR_WIDTH,
     rightInspectorOpen: true,
     rightInspectorWidth: DEFAULT_RIGHT_INSPECTOR_WIDTH,
+    tabMultipleRows: null,
   };
 }
 
@@ -154,6 +173,7 @@ function loadStored(): StoredWorkbenchState {
             )
           : {},
       showArchivedSessions: typeof parsed.showArchivedSessions === "boolean" ? parsed.showArchivedSessions : false,
+      showDeletedSessions: typeof parsed.showDeletedSessions === "boolean" ? parsed.showDeletedSessions : false,
       autoArchiveDays:
         typeof parsed.autoArchiveDays === "number" && Number.isFinite(parsed.autoArchiveDays)
           ? Math.max(0, Math.min(3650, Math.floor(parsed.autoArchiveDays)))
@@ -178,6 +198,7 @@ function loadStored(): StoredWorkbenchState {
         MIN_RIGHT_INSPECTOR_WIDTH,
         MAX_RIGHT_INSPECTOR_WIDTH,
       ),
+      tabMultipleRows: typeof parsed.tabMultipleRows === "boolean" ? parsed.tabMultipleRows : null,
     };
   } catch {
     return defaultState();
@@ -223,10 +244,14 @@ interface WorkbenchGroupsStore extends StoredWorkbenchState {
   unarchiveExternal: (extKey: string) => void;
   /** 删除已归档的外部 CLI 会话（强制要求先归档才能删除） */
   deleteArchivedExternal: (extKey: string) => void;
+  /** 从「已删除」中恢复外部 CLI 会话（无损打捞） */
+  restoreDeletedExternal: (extKey: string) => void;
   /** 记录或清除实时任务的归档时间戳 */
   markLiveArchived: (taskId: string, archived: boolean) => void;
   /** 切换是否在左侧列表中展示已归档会话 */
   setShowArchivedSessions: (show: boolean) => void;
+  /** 切换是否展示软删除会话（用于恢复） */
+  setShowDeletedSessions: (show: boolean) => void;
   /** 设置自动归档 N 天未活跃会话（0 = 关闭） */
   setAutoArchiveDays: (days: number) => void;
   /** 设置自动删除已归档 N 天会话（0 = 关闭） */
@@ -243,6 +268,8 @@ interface WorkbenchGroupsStore extends StoredWorkbenchState {
   setRightInspectorOpen: (open: boolean) => void;
   /** 设置右侧检查器边栏宽度 */
   setRightInspectorWidth: (width: number) => void;
+  /** 设置工作台顶部标签栏是否多行显示 */
+  setTabMultipleRows: (multipleRows: boolean) => void;
 }
 
 const initial = loadStored();
@@ -261,6 +288,7 @@ function extractStored(s: WorkbenchGroupsStore): StoredWorkbenchState {
     deletedExternalIds: s.deletedExternalIds,
     archivedAt: s.archivedAt,
     showArchivedSessions: s.showArchivedSessions,
+    showDeletedSessions: s.showDeletedSessions,
     autoArchiveDays: s.autoArchiveDays,
     autoDeleteArchivedDays: s.autoDeleteArchivedDays,
     projectColors: s.projectColors,
@@ -269,6 +297,7 @@ function extractStored(s: WorkbenchGroupsStore): StoredWorkbenchState {
     leftSidebarWidth: s.leftSidebarWidth,
     rightInspectorOpen: s.rightInspectorOpen,
     rightInspectorWidth: s.rightInspectorWidth,
+    tabMultipleRows: s.tabMultipleRows,
   };
 }
 
@@ -461,9 +490,11 @@ export const useWorkbenchGroups = create<WorkbenchGroupsStore>((set) => ({
   },
 
   deleteArchivedExternal: (extKey) => {
+    let changed = false;
     set((s) => {
       // 强制规则：必须先归档才能删除
       if (!s.archivedExternalIds.includes(extKey)) return s;
+      changed = true;
       const archivedAt = { ...s.archivedAt };
       delete archivedAt[`ext:${extKey}`];
       return persist({
@@ -475,6 +506,20 @@ export const useWorkbenchGroups = create<WorkbenchGroupsStore>((set) => ({
         archivedAt,
       });
     });
+    if (changed) syncExternalSessionDeleted(extKey, true);
+  },
+
+  restoreDeletedExternal: (extKey) => {
+    let changed = false;
+    set((s) => {
+      if (!s.deletedExternalIds.includes(extKey)) return s;
+      changed = true;
+      return persist({
+        ...extractStored(s),
+        deletedExternalIds: s.deletedExternalIds.filter((k) => k !== extKey),
+      });
+    });
+    if (changed) syncExternalSessionDeleted(extKey, false);
   },
 
   markLiveArchived: (taskId, archived) => {
@@ -491,6 +536,10 @@ export const useWorkbenchGroups = create<WorkbenchGroupsStore>((set) => ({
 
   setShowArchivedSessions: (showArchivedSessions) => {
     set((s) => persist({ ...extractStored(s), showArchivedSessions }));
+  },
+
+  setShowDeletedSessions: (showDeletedSessions) => {
+    set((s) => persist({ ...extractStored(s), showDeletedSessions }));
   },
 
   setAutoArchiveDays: (days) => {
@@ -548,5 +597,9 @@ export const useWorkbenchGroups = create<WorkbenchGroupsStore>((set) => ({
       MAX_RIGHT_INSPECTOR_WIDTH,
     );
     set((s) => persist({ ...extractStored(s), rightInspectorWidth }));
+  },
+
+  setTabMultipleRows: (tabMultipleRows) => {
+    set((s) => persist({ ...extractStored(s), tabMultipleRows }));
   },
 }));

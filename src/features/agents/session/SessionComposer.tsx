@@ -56,8 +56,10 @@ import {
   dismissInterruptedTask,
   stopTask,
   editQueued,
+  queueFeedback,
   refreshTaskModels,
   removeQueued,
+  reorderQueue,
   resumeTask,
   sendMessage,
   sendQueuedNow,
@@ -75,7 +77,10 @@ import { PermissionLine } from "./QuestionForm";
 import { SessionStatus } from "./SessionStatus";
 import { Elapsed } from "./WorkingRow";
 import { useNow } from "./shared";
+import { useSessionDrawer } from "./drawerContext";
 import { WorkingSubagents } from "./toolEntries";
+import { downloadConversationExport } from "../exportConversation";
+import { QuickMessagesDialog } from "../QuickMessagesDialog";
 
 const SESSION_WINDOW_OPTIONS: readonly SelectOption<string>[] = [
   { value: "default", label: "Default window" },
@@ -357,6 +362,7 @@ export function SessionComposer({
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
   const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
   const [assetFocus, setAssetFocus] = useState(0);
+  const [quickMessagesOpen, setQuickMessagesOpen] = useState(false);
   useAutomationsSync();
   const sessionSchedules = useAutomations((s) => s.snapshot.sessionSchedules);
   const taskSchedules = useMemo(
@@ -440,7 +446,9 @@ export function SessionComposer({
       return;
     }
     setSending(true);
-    sendMessage(task.id, now && (whileRunning !== "steer" || steers))
+    // 若当前存在待审批权限/提问卡，即使按了立即发送也退回安全排队，避免与交互卡片冲突丢消息
+    const effectiveNow = now && task.status !== "needsInput" && (whileRunning !== "steer" || steers);
+    sendMessage(task.id, effectiveNow)
       .catch((e: unknown) =>
         notifications().notify({
           level: "error",
@@ -496,9 +504,11 @@ export function SessionComposer({
       )}
       {isInterrupted(task) && <InterruptedBanner task={task} />}
       {isWaitingForNetwork(task) && <WaitingForNetworkBanner task={task} />}
+      <RunningWorkPill task={task} entries={entries} onOpenSubagent={onOpenSubagent} />
       <Tray task={task} entries={entries}>
         <WorkingSubagents entries={entries} onOpen={onOpenSubagent} />
         <BackgroundTasks task={task} />
+        {task.feedback && task.feedback.length > 0 && <FeedbackNotesDisplay notes={task.feedback} />}
         {task.queue.length > 0 && <Queue task={task} />}
       </Tray>
       <SessionAssets task={task} entries={entries} head={head} onFocusComposer={() => setAssetFocus((n) => n + 1)} />
@@ -532,6 +542,34 @@ export function SessionComposer({
           { id: "mcp", label: "MCP Servers…", icon: "plugin", disabled: task.status === "archived", run: openMcp },
           { id: "skills", label: "Skills…", icon: "skills", disabled: task.status === "archived", run: openSkills },
           { id: "memory", label: "Memory…", icon: "history", disabled: task.status === "archived", run: openMemory },
+          {
+            id: "quickMessages",
+            label: "Quick Messages…",
+            icon: "bookmark",
+            disabled: task.status === "archived",
+            run: () => setQuickMessagesOpen(true),
+          },
+          {
+            id: "exportMd",
+            label: "Export Markdown",
+            icon: "export",
+            disabled: !entries?.length,
+            run: () => void downloadConversationExport(task, entries ?? [], "markdown"),
+          },
+          {
+            id: "exportHtml",
+            label: "Export HTML",
+            icon: "export",
+            disabled: !entries?.length,
+            run: () => void downloadConversationExport(task, entries ?? [], "html"),
+          },
+          {
+            id: "exportPng",
+            label: "Export PNG Image",
+            icon: "image",
+            disabled: !entries?.length,
+            run: () => void downloadConversationExport(task, entries ?? [], "png"),
+          },
         ]}
         toolbar={
           <>
@@ -613,6 +651,28 @@ export function SessionComposer({
               stopInMenu={canStop && !showStop}
               disabled={task.status === "archived"}
             />
+            {busy && composer.text.trim() && composer.images.length === 0 && (
+              <IconButton
+                icon="todo"
+                title={tx("Leave feedback note (checked next tool checkpoint)")}
+                disabled={sending || task.status === "archived"}
+                onClick={() => {
+                  const text = composer.text.trim();
+                  if (!text || sending) return;
+                  setSending(true);
+                  void queueFeedback(task.id, text)
+                    .then(() => updateComposer(task.id, { ...emptyDraft() }))
+                    .catch((e: unknown) =>
+                      notifications().notify({
+                        level: "error",
+                        title: "Couldn't leave feedback note",
+                        body: String(e),
+                      }),
+                    )
+                    .finally(() => setSending(false));
+                }}
+              />
+            )}
             <SubmitButton
               label={showStop ? "Stop" : busy ? "Queue" : "Send"}
               pending={!showStop && sending}
@@ -631,6 +691,15 @@ export function SessionComposer({
         onOpenChanges={onOpenChanges}
         onOpenMemory={task.status === "archived" ? undefined : openMemory}
         effortAnnouncement={effortAnnouncement}
+      />
+      <QuickMessagesDialog
+        open={quickMessagesOpen}
+        onClose={() => setQuickMessagesOpen(false)}
+        onInsert={(content) =>
+          updateComposer(task.id, {
+            text: composer.text.trim() ? `${composer.text.replace(/\s+$/, "")}\n${content}` : content,
+          })
+        }
       />
     </div>
   );
@@ -676,17 +745,144 @@ function BackgroundTasks({ task }: { task: AgentTask }) {
   );
 }
 
-function Queue({ task }: { task: AgentTask }) {
+/** 统一“N 个运行中”聚合胶囊：汇聚后台命令 + 原生 Subagent + 跨智能体委派子会话，若有待审批则高亮琥珀圆点。 */
+function RunningWorkPill({
+  task,
+  entries,
+  onOpenSubagent,
+}: {
+  task: AgentTask;
+  entries: AgentEntry[] | null;
+  onOpenSubagent: (id: string) => void;
+}) {
+  const tx = useTx();
+  const { openDrawer } = useSessionDrawer();
+  // 只跟踪本会话的委派子会话状态；其他运行中会话的 usage 更新不再重绘当前输入区
+  const delegatedSignature = useAgents((s) => {
+    let signature = "";
+    for (const t of s.tasks.values()) {
+      if (t.parentTaskId === task.id && t.relation === "delegation") {
+        signature += `${t.id}\u0000${t.status}\u0000${t.updatedMs}\n`;
+      }
+    }
+    return signature;
+  });
+  const tasks = useMemo(() => useAgents.getState().tasks, [delegatedSignature, task.id]);
+
+  const bgCount = (task.background ?? []).filter((b) => b.kind !== "local_agent").length;
+  const subagents = useMemo(
+    () =>
+      (entries ?? []).filter(
+        (e): e is Extract<AgentEntry, { type: "subagent" }> =>
+          e.type === "subagent" && (e.status === "running" || e.status === "needsInput"),
+      ),
+    [entries],
+  );
+  const delegated = useMemo(
+    () =>
+      [...tasks.values()].filter((t) => t.parentTaskId === task.id && t.relation === "delegation" && isBusy(t.status)),
+    [tasks, task.id],
+  );
+
+  const total = bgCount + subagents.length + delegated.length;
+  if (total === 0) return null;
+
+  const hasWaiting =
+    delegated.some((t) => t.status === "needsInput") || subagents.some((s) => s.status === "needsInput");
+
   return (
-    <div className={styles.queue} aria-label={tx("Queued messages")}>
-      {task.queue.map((q) => (
-        <QueueRow key={q.id} task={task.id} item={q} />
+    <button
+      type="button"
+      className={styles.runningAggregate}
+      onClick={() => {
+        const waitingDel = delegated.find((t) => t.status === "needsInput") ?? delegated[0];
+        if (waitingDel) {
+          openDrawer({ kind: "delegation", taskId: waitingDel.id, title: waitingDel.title });
+          return;
+        }
+        const waitingSub = subagents.find((s) => s.status === "needsInput") ?? subagents[0];
+        if (waitingSub) onOpenSubagent(waitingSub.id);
+      }}
+      title={tx`${total} background work item(s) running`}
+    >
+      {hasWaiting && <span className={styles.runningDotAmber} aria-hidden="true" />}
+      <Icon name="run" size={12} />
+      <span>{tx("{count} running").replace("{count}", String(total))}</span>
+    </button>
+  );
+}
+
+/** Pull 通道用户纠偏便条列表：展示当前回合的 Pending / Delivered 状态。 */
+function FeedbackNotesDisplay({ notes }: { notes: NonNullable<AgentTask["feedback"]> }) {
+  const tx = useTx();
+  if (!notes.length) return null;
+  return (
+    <div className={styles.feedbackNotes} aria-label={tx("Feedback notes")}>
+      {notes.map((item) => (
+        <div key={item.id} className={styles.feedbackNoteRow}>
+          <span className={clsx(styles.feedbackBadge, item.status === "delivered" && styles.feedbackBadgeDone)}>
+            {item.status === "delivered" ? tx("Delivered") : tx("Pending")}
+          </span>
+          <span className={styles.feedbackText} title={item.text}>
+            {item.text}
+          </span>
+        </div>
       ))}
     </div>
   );
 }
 
-function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
+function Queue({ task }: { task: AgentTask }) {
+  const tx = useTx();
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+
+  const handleDrop = (targetId: string) => {
+    if (!draggingId || draggingId === targetId) return;
+    const ids = task.queue.map((q) => q.id);
+    const fromIdx = ids.indexOf(draggingId);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, draggingId);
+    setDraggingId(null);
+    void reorderQueue(task.id, ids).catch((e: unknown) =>
+      notifications().notify({ level: "error", title: "Couldn't reorder the queue", body: String(e) }),
+    );
+  };
+
+  return (
+    <div className={styles.queue} aria-label={tx("Queued messages")}>
+      {task.queue.map((q) => (
+        <QueueRow
+          key={q.id}
+          task={task.id}
+          item={q}
+          dragging={draggingId === q.id}
+          onDragStart={() => setDraggingId(q.id)}
+          onDragEnd={() => setDraggingId(null)}
+          onDrop={() => handleDrop(q.id)}
+        />
+      ))}
+    </div>
+  );
+}
+
+function QueueRow({
+  task,
+  item,
+  dragging,
+  onDragStart,
+  onDragEnd,
+  onDrop,
+}: {
+  task: string;
+  item: AgentQueued;
+  dragging: boolean;
+  onDragStart: () => void;
+  onDragEnd: () => void;
+  onDrop: () => void;
+}) {
+  const tx = useTx();
   const [pending, setPending] = useState(false);
   async function run(action: (task: string, queued: string) => Promise<unknown>) {
     if (pending) return;
@@ -702,7 +898,20 @@ function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
     }
   }
   return (
-    <div className={styles.queued}>
+    <div
+      className={clsx(styles.queued, dragging && styles.queuedDragging)}
+      draggable
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        onDrop();
+      }}
+    >
+      <span className={styles.queueDragHandle} title={tx("Drag to reorder")} aria-hidden="true">
+        <Icon name="more" size={11} />
+      </span>
       <Icon name="pause" size={12} className={styles.muted} />
       <span className={styles.queuedText} title={item.prompt.text}>
         {item.prompt.text || <T>Image</T>}

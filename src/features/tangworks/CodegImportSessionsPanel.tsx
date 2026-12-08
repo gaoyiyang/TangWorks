@@ -298,7 +298,7 @@ export function CodegImportSessionsPanel({
             <div className={styles.statCell}>
               <span className={styles.statVal}>{importResult.createdFolders}</span>
               <span className={styles.statKey}>
-                <T>New Folders</T>
+                <T>Folders Added</T>
               </span>
             </div>
             <div className={styles.statCell}>
@@ -388,6 +388,12 @@ export function CodegImportSessionsPanel({
           <T>Only Importable</T>
         </button>
       </div>
+      <p
+        className={styles.rowSub}
+        title={tx("Folders not in the workbench yet are added automatically when you import.")}
+      >
+        <T>Folders not in the workbench yet are added automatically when you import.</T>
+      </p>
 
       <div className={styles.importList}>
         {filteredFolders.length === 0 ? (
@@ -425,11 +431,6 @@ export function CodegImportSessionsPanel({
                     <Icon name="folder" size={14} />
                     <span className={styles.rowName}>{folder.name}</span>
                     <span className={styles.rowSub}>{folder.path}</span>
-                    {!folder.alreadyInWorkbench && (
-                      <span className={clsx(styles.badge, styles.badgeLive)}>
-                        <T>New Folder</T>
-                      </span>
-                    )}
                     <span className={styles.miniCount}>
                       {selectedInFolder > 0 ? `${selectedInFolder}/${sessions.length}` : sessions.length}
                     </span>

@@ -14,13 +14,43 @@
   font-family: var(--agent-font-ui, var(--font-ui));
   font-size: var(--agent-fs-ui);
 }
+.sessionWithDrawer {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
 
 .conversation {
   container-type: inline-size;
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+}
+/* Drag handle on the right edge of the centered conversation column; double-click resets it. */
+.conversationWidthHandle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: max(var(--space-3), calc((100% - var(--agent-conversation-width)) / 2));
+  width: 7px;
+  transform: translateX(50%);
+  z-index: 6;
+  cursor: col-resize;
+  touch-action: none;
+}
+.conversationWidthHandle::after {
+  content: "";
+  position: absolute;
+  top: 48px;
+  bottom: 48px;
+  left: 50%;
+  width: 1px;
+  background: transparent;
+  transition: background 120ms ease;
+}
+.conversationWidthHandle:hover::after,
+.conversationWidthHandle[data-dragging]::after {
+  background: var(--accent);
 }
 .docked {
   overflow: hidden;
@@ -307,6 +337,17 @@
   border-radius: var(--radius-toolbar-button);
   background: var(--bg-app);
   color: var(--fg-muted);
+}
+.jumpToLatestWithTurn {
+  width: auto;
+  min-width: var(--h-control-small);
+  padding: 0 var(--space-2);
+  gap: var(--space-1);
+}
+.jumpTurn {
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
 }
 /* Over the stream's text: keep it opaque against the icon button's translucent hover fill. */
 .streamArea .jumpToLatest:not(:disabled):hover {
@@ -2200,7 +2241,7 @@
 }
 .limitsList {
   display: grid;
-  gap: var(--space-2-5, 10px);
+  gap: var(--space-2-5);
 }
 .limitsRow {
   display: grid;
@@ -2277,7 +2318,7 @@
 }
 .contextDetails {
   display: grid;
-  gap: var(--space-2-5, 10px);
+  gap: var(--space-2-5);
   width: min(296px, 82vw);
   padding: var(--space-3);
   color: var(--fg-secondary);
@@ -2464,7 +2505,7 @@
 .turnFilesList {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
   max-height: 220px;
   overflow-y: auto;
   padding: var(--space-1) var(--space-1-5) var(--space-1-5);
@@ -2530,10 +2571,250 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-0-5);
   opacity: 0.7;
 }
 .turnFileRow:hover .turnFileActions,
 .turnFileRow:focus-within .turnFileActions {
   opacity: 1;
+}
+
+.runningAggregate {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 3px 10px;
+  margin-bottom: 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-surface, var(--bg-app));
+  color: var(--fg);
+  font-size: var(--fs-small);
+  cursor: pointer;
+  align-self: flex-start;
+}
+.runningAggregate:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+.runningDotAmber {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--fg-warning, #d97706);
+  flex: none;
+}
+
+.feedbackNotes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: 4px;
+}
+.feedbackNoteRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 4px 8px;
+  border-radius: var(--radius-small);
+  background: var(--bg-elev, var(--bg-hover));
+  font-size: var(--fs-small);
+}
+.feedbackBadge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-small);
+  font-size: var(--fs-tiny, 11px);
+  background: color-mix(in srgb, var(--fg-warning, #d97706) 16%, transparent);
+  color: var(--fg-warning, #d97706);
+}
+.feedbackBadgeDone {
+  background: color-mix(in srgb, var(--fg-added, #16a34a) 16%, transparent);
+  color: var(--fg-added, #16a34a);
+}
+.feedbackText {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+.queueDragHandle {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fg-subtle);
+  cursor: grab;
+  padding: 0 2px;
+  user-select: none;
+}
+.queueDragHandle:active {
+  cursor: grabbing;
+}
+.queuedDragging {
+  opacity: 0.45;
+}
+
+.compactionDivider {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  margin: 8px 0;
+}
+.compactionLine {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.compactionRule {
+  flex: 1 1 0;
+  height: 1px;
+  background: var(--border);
+}
+.compactionPill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-surface, var(--bg-app));
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+}
+.compactionFailed .compactionPill {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.compactionErrText {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compactionToggle {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+  padding: 0 2px;
+}
+.compactionSummary {
+  padding: 8px 12px;
+  border-radius: var(--radius-small);
+  background: var(--bg-elev, var(--bg-surface));
+  color: var(--fg);
+  font-size: var(--fs-small);
+  white-space: pre-wrap;
+}
+
+.processBottomBar {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+.collapseBottomBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-subtle);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+.collapseBottomBtn:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+
+.jsonTreeWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: 6px 8px;
+  border-radius: var(--radius-small);
+  background: var(--bg-elev, var(--bg-surface));
+}
+.jsonTreeToolbar {
+  display: flex;
+  justify-content: flex-end;
+}
+.jsonToggleBtn {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-subtle);
+  font: inherit;
+  font-size: var(--fs-tiny, 11px);
+  padding: 1px 6px;
+  cursor: pointer;
+}
+.jsonTreeBody {
+  font-family: var(--agent-font-code, var(--font-mono));
+  font-size: var(--agent-fs-small, var(--fs-small));
+  line-height: 1.45;
+  max-height: 280px;
+  overflow: auto;
+}
+.jsonLeaf {
+  display: flex;
+  gap: var(--space-0-5);
+  min-width: 0;
+  padding-left: var(--space-3);
+  word-break: break-word;
+}
+.jsonBranch {
+  min-width: 0;
+  padding-left: var(--space-0-5);
+}
+.jsonChildren {
+  padding-left: 14px;
+  border-left: 1px solid var(--border);
+}
+.jsonBranchBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: var(--fg);
+  cursor: pointer;
+}
+.jsonKey {
+  color: var(--accent);
+}
+.jsonString {
+  color: var(--success, #16a34a);
+}
+.jsonPrimitive,
+.jsonMeta,
+.jsonTwist {
+  color: var(--fg-subtle);
+}
+
+.permissionScope {
+  margin-left: 4px;
+  opacity: 0.7;
+  font-size: var(--fs-tiny, 11px);
+}
+.liveRateBadge {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-end;
+  padding: 1px 6px;
+  margin-bottom: 4px;
+  border-radius: var(--radius-small);
+  background: var(--bg-hover);
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny, 11px);
+  font-variant-numeric: tabular-nums;
 }

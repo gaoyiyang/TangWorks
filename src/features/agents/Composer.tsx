@@ -17,6 +17,8 @@ import type {
   AgentCommandChoice,
   AgentConfigOption,
   AgentImage,
+  AgentProvider,
+  AgentTask,
   SendKey,
   SymbolMatch,
   WhileRunning,
@@ -96,6 +98,7 @@ import {
 import { highestImageNumber, imageLabel } from "./composerImages";
 import { referenceHover } from "./ReferenceChip";
 import { composerDraft, provideIdeContext, setIdeContext, updateComposer, useAgents } from "./store";
+import { providerIcon } from "./model";
 import { ImagePreview } from "./ImagePreview";
 import { imageSrc } from "./imageActions";
 import { useAgentSettings } from "./agentSettings";
@@ -107,7 +110,16 @@ const MAX_ITEMS = 12;
 const MAX_OPEN_EDITORS = 5;
 const NO_IMAGES: AgentImage[] = [];
 
-type Section = "command" | "skill" | "open" | "project" | "context" | "files";
+type Section = "command" | "skill" | "open" | "project" | "context" | "files" | "agents" | "sessions";
+type AtTab = "all" | "files" | "agents" | "sessions" | "context";
+
+const AT_TABS: ReadonlyArray<{ id: AtTab; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "files", label: "Files" },
+  { id: "agents", label: "Agents" },
+  { id: "sessions", label: "Sessions" },
+  { id: "context", label: "Context" },
+];
 
 type Item =
   | {
@@ -120,6 +132,8 @@ type Item =
   | { kind: "command"; command: AgentCommand }
   | { kind: "commandArg"; command: string; subcommand?: string; choice: AgentCommandChoice }
   | { kind: "context"; source: AgentContextSource }
+  | { kind: "agent"; provider: AgentProvider }
+  | { kind: "session"; task: AgentTask }
   | { kind: "symbol"; symbol: SymbolMatch; path: string; rel: string }
   /** A `!` command line's completion: an earlier command, or a path for the word at the caret. */
   | { kind: "shell"; text: string; dir?: boolean; history?: boolean }
@@ -146,6 +160,8 @@ const SECTION_TITLES: Record<Section, string> = {
   project: "Project",
   context: "Context",
   files: "Files",
+  agents: "Agents",
+  sessions: "Sessions",
 };
 
 /** A change the store made (a quote, a reference sent from the editor): not written back. */
@@ -270,8 +286,19 @@ export function Composer(props: ComposerProps) {
   const imageInput = useRef<HTMLInputElement>(null);
   const placeholderSlot = useRef(new Compartment());
   const [completion, setCompletion] = useState<Completion | null>(null);
+  const [atTab, setAtTab] = useState<AtTab>("all");
+  /** Start position of the mention the popup belongs to; a new `@` resets the tab to All. */
+  const completionFrom = useRef<number | null>(null);
   const [files, setFiles] = useState<Item[]>([]);
   const [active, setActive] = useState(0);
+  const providers = useAgents((s) => s.providers);
+  // @ 提及只需要会话的 id / 标题 / provider：用稳定签名订阅，避免每次 usage 更新都重绘所有输入框
+  const mentionTaskSignature = useAgents((s) => {
+    let signature = "";
+    for (const t of s.tasks.values()) signature += `${t.id}\u0000${t.title}\u0000${t.provider}\u0000${t.updatedMs}\n`;
+    return signature;
+  });
+  const tasks = useMemo(() => useAgents.getState().tasks, [mentionTaskSignature]);
   const recalled = useRef<{ index: number; stash: string }>({
     index: -1,
     stash: "",
@@ -397,11 +424,19 @@ export function Composer(props: ComposerProps) {
     }
     if (u.focusChanged && !u.view.hasFocus) {
       setCompletion(null);
+      setAtTab("all");
+      completionFrom.current = null;
       return;
     }
     if (u.docChanged || u.selectionSet) {
       const composing = u.view.composing || u.view.compositionStarted;
-      setCompletion(composing ? null : completionAt(u.state.doc.toString(), u.state.selection.main.head));
+      const next = composing ? null : completionAt(u.state.doc.toString(), u.state.selection.main.head);
+      // A fresh `@` starts on All so an agent name is never hidden by an old Files/Sessions tab;
+      // typing on inside the same mention keeps the tab the reader chose.
+      const from = next?.from ?? null;
+      if (from === null || from !== completionFrom.current) setAtTab("all");
+      completionFrom.current = from;
+      setCompletion(next);
       if (u.docChanged) setActive(0);
     }
   };
@@ -569,17 +604,68 @@ export function Composer(props: ComposerProps) {
     }
     if (completion.kind === "file") {
       const q = completion.query.toLowerCase();
+      const activeTab = atTab;
+      // 可用于委派的目标智能体（已安装优先）
+      const matchingAgents: Item[] = [...providers]
+        .filter((p) => {
+          if (activeTab === "all" && !q && !p.installed) return false;
+          return !q || p.id.toLowerCase().includes(q) || p.name.toLowerCase().includes(q);
+        })
+        .sort((a, b) => Number(b.installed) - Number(a.installed))
+        .slice(0, activeTab === "agents" ? 20 : q ? 6 : 4)
+        .map((provider) => ({ kind: "agent" as const, provider }));
+
+      // 其他可被只读引用的历史或并发会话（排除当前正在编辑的草稿所属会话）
+      const matchingSessions: Item[] = [...tasks.values()]
+        .filter((t) => {
+          if (t.id === id) return false;
+          if (!q) return true;
+          return (
+            t.title.toLowerCase().includes(q) || t.id.toLowerCase().includes(q) || t.provider.toLowerCase().includes(q)
+          );
+        })
+        .sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0))
+        .slice(0, activeTab === "sessions" ? 20 : q ? 5 : 3)
+        .map((task) => ({ kind: "session" as const, task }));
+
+      const sources = getAgentContextSources().filter((s) => !q || s.id.startsWith(q));
+
+      if (activeTab === "agents") {
+        return matchingAgents.length ? [{ kind: "section", source: "agents" }, ...matchingAgents] : [];
+      }
+      if (activeTab === "sessions") {
+        return matchingSessions.length ? [{ kind: "section", source: "sessions" }, ...matchingSessions] : [];
+      }
+      if (activeTab === "context") {
+        return sources.length
+          ? [{ kind: "section", source: "context" }, ...sources.map((source) => ({ kind: "context" as const, source }))]
+          : [];
+      }
+      if (activeTab === "files") {
+        return files;
+      }
+
       if (q.startsWith("#") || isPathQuery(q)) return files;
-      // `@problems`, `@terminal`, `@changes`…: what features offer, above the files.
-      const sources = getAgentContextSources().filter((s) => s.id.startsWith(q));
-      if (!sources.length) return files;
-      const rest: Item[] =
-        files[0]?.kind === "section" || !files.length ? files : [{ kind: "section", source: "files" }, ...files];
-      return [
-        { kind: "section", source: "context" },
-        ...sources.map((source) => ({ kind: "context" as const, source })),
-        ...rest,
-      ];
+      const out: Item[] = [];
+      if (sources.length) {
+        out.push({ kind: "section", source: "context" });
+        out.push(...sources.map((source) => ({ kind: "context" as const, source })));
+      }
+      if (files.length) {
+        if (files[0]?.kind !== "section" && (sources.length || matchingAgents.length || matchingSessions.length)) {
+          out.push({ kind: "section", source: "files" });
+        }
+        out.push(...files);
+      }
+      if (matchingAgents.length) {
+        out.push({ kind: "section", source: "agents" });
+        out.push(...matchingAgents);
+      }
+      if (matchingSessions.length) {
+        out.push({ kind: "section", source: "sessions" });
+        out.push(...matchingSessions);
+      }
+      return out;
     }
     if (completion.kind === "commandArg") {
       return commandArgSuggestions(props.commands, completion.command, completion.subcommand, completion.query).map(
@@ -644,6 +730,10 @@ export function Composer(props: ComposerProps) {
     props.onOpenMcp,
     props.onOpenSkills,
     props.onOpenMemory,
+    atTab,
+    providers,
+    tasks,
+    id,
     tx,
   ]);
   const activeIndex = items[active] && !isSection(items[active]!) ? active : firstSelectable(items, isSection);
@@ -655,7 +745,8 @@ export function Composer(props: ComposerProps) {
       (activeItem.command.name === "skills" && !!props.onOpenSkills) ||
       ((activeItem.command.name === "memory" || activeItem.command.name === "memories") && !!props.onOpenMemory)) &&
     commandChoices(activeItem.command).length > 0;
-  const open = !!completion && items.some((item) => !isSection(item));
+  const open =
+    !!completion && (items.some((item) => !isSection(item)) || (completion.kind === "file" && atTab !== "all"));
   const anchorAt = open ? completion.to : null;
   const completionAnchor = useMemo<VirtualElement | null>(() => {
     const view = shownView;
@@ -717,6 +808,23 @@ export function Composer(props: ComposerProps) {
         setText(next.text, next.caret);
       }
       setCompletion(null);
+      return;
+    }
+    if (item.kind === "agent") {
+      const mention = markdownLink(`@${item.provider.name}`, `tangworks://agent/${item.provider.id}`);
+      const next = applyCompletion(current, completion, mention);
+      setText(next.text, next.caret);
+      setCompletion(null);
+      setAtTab("all");
+      return;
+    }
+    if (item.kind === "session") {
+      const title = item.task.title.trim() || item.task.id.slice(0, 8);
+      const mention = markdownLink(`@${title}`, `tangworks://session/${encodeURIComponent(item.task.id)}`);
+      const next = applyCompletion(current, completion, mention);
+      setText(next.text, next.caret);
+      setCompletion(null);
+      setAtTab("all");
       return;
     }
     if (item.kind === "symbol") {
@@ -1428,116 +1536,165 @@ export function Composer(props: ComposerProps) {
           autoFocus={false}
           restoreFocus={false}
           closeOnOutsideClick={false}
-          onClose={() => setCompletion(null)}
+          onClose={() => {
+            setCompletion(null);
+            setAtTab("all");
+          }}
           className={styles.popup}
           role="presentation"
         >
-          <List
-            items={items}
-            getKey={(item) =>
-              item.kind === "section"
-                ? `section:${item.source}`
-                : item.kind === "file"
-                  ? item.path
-                  : item.kind === "shell"
-                    ? `shell:${item.history ? "history" : "path"}:${item.text}`
-                    : item.kind === "context"
-                      ? `context:${item.source.id}`
-                      : item.kind === "symbol"
-                        ? `symbol:${item.path}:${item.symbol.range.start.line}:${item.symbol.name}`
-                        : item.kind === "commandArg"
-                          ? `commandArg:${item.command}:${item.subcommand ?? ""}:${item.choice.name}`
-                          : `${item.command.source ?? "command"}:${item.command.name}`
-            }
-            isSection={isSection}
-            renderSection={(item) => item.kind === "section" && tx(SECTION_TITLES[item.source])}
-            activeIndex={activeIndex}
-            onActiveChange={setActive}
-            onActivate={(item) => accept(item)}
-            focusable={false}
-            hoverSelects
-            aria-label={tx(completion.kind === "file" ? "Files" : "Commands")}
-            className={styles.items}
-            renderItem={(item) => {
-              if (item.kind === "section") return null;
-              if (item.kind === "context")
-                return (
-                  <>
-                    <Icon name={item.source.icon} size={16} />
-                    <span className={styles.itemName}>@{item.source.id}</span>
-                    <span className={styles.itemDetail}>{tx(item.source.description)}</span>
-                  </>
-                );
-              if (item.kind === "symbol")
-                return (
-                  <>
-                    <Icon name={`symbol-${item.symbol.kind}`} size={16} />
-                    <span className={styles.itemName}>
-                      <Matched text={item.symbol.name} indices={item.symbol.indices} />
-                    </span>
-                    <span className={styles.itemDetail}>
-                      {item.symbol.container ? `${item.symbol.container} · ` : ""}
-                      {item.rel}:{item.symbol.range.start.line + 1}
-                    </span>
-                  </>
-                );
-              if (item.kind === "shell") {
-                if (item.history)
+          {completion.kind === "file" && (
+            <div className={styles.popupTabs} role="tablist" aria-label={tx("Mention sources")}>
+              {AT_TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={atTab === tab.id}
+                  className={clsx(styles.popupTab, atTab === tab.id && styles.popupTabActive)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setAtTab(tab.id);
+                    setActive(0);
+                  }}
+                >
+                  {tx(tab.label)}
+                </button>
+              ))}
+            </div>
+          )}
+          {items.some((item) => !isSection(item)) ? (
+            <List
+              items={items}
+              getKey={(item) =>
+                item.kind === "section"
+                  ? `section:${item.source}`
+                  : item.kind === "file"
+                    ? item.path
+                    : item.kind === "agent"
+                      ? `agent:${item.provider.id}`
+                      : item.kind === "session"
+                        ? `session:${item.task.id}`
+                        : item.kind === "shell"
+                          ? `shell:${item.history ? "history" : "path"}:${item.text}`
+                          : item.kind === "context"
+                            ? `context:${item.source.id}`
+                            : item.kind === "symbol"
+                              ? `symbol:${item.path}:${item.symbol.range.start.line}:${item.symbol.name}`
+                              : item.kind === "commandArg"
+                                ? `commandArg:${item.command}:${item.subcommand ?? ""}:${item.choice.name}`
+                                : `${item.command.source ?? "command"}:${item.command.name}`
+              }
+              isSection={isSection}
+              renderSection={(item) => item.kind === "section" && tx(SECTION_TITLES[item.source])}
+              activeIndex={activeIndex}
+              onActiveChange={setActive}
+              onActivate={(item) => accept(item)}
+              focusable={false}
+              hoverSelects
+              aria-label={tx(completion.kind === "file" ? "Files" : "Commands")}
+              className={styles.items}
+              renderItem={(item) => {
+                if (item.kind === "section") return null;
+                if (item.kind === "agent")
                   return (
                     <>
-                      <Icon name="history" size={16} />
-                      <span className={styles.itemName}>{item.text}</span>
+                      <Icon name={providerIcon(item.provider.id)} size={16} />
+                      <span className={styles.itemName}>@{item.provider.name}</span>
+                      <span className={styles.itemDetail}>
+                        {item.provider.installed ? tx("Delegate sub-task") : tx("Not Installed")}
+                      </span>
                     </>
                   );
-                const name = basename(item.text);
+                if (item.kind === "session")
+                  return (
+                    <>
+                      <Icon name={providerIcon(item.task.provider)} size={16} />
+                      <span className={styles.itemName}>{item.task.title || item.task.id.slice(0, 8)}</span>
+                      <span className={styles.itemDetail}>{tx("Read-only session reference")}</span>
+                    </>
+                  );
+                if (item.kind === "context")
+                  return (
+                    <>
+                      <Icon name={item.source.icon} size={16} />
+                      <span className={styles.itemName}>@{item.source.id}</span>
+                      <span className={styles.itemDetail}>{tx(item.source.description)}</span>
+                    </>
+                  );
+                if (item.kind === "symbol")
+                  return (
+                    <>
+                      <Icon name={`symbol-${item.symbol.kind}`} size={16} />
+                      <span className={styles.itemName}>
+                        <Matched text={item.symbol.name} indices={item.symbol.indices} />
+                      </span>
+                      <span className={styles.itemDetail}>
+                        {item.symbol.container ? `${item.symbol.container} · ` : ""}
+                        {item.rel}:{item.symbol.range.start.line + 1}
+                      </span>
+                    </>
+                  );
+                if (item.kind === "shell") {
+                  if (item.history)
+                    return (
+                      <>
+                        <Icon name="history" size={16} />
+                        <span className={styles.itemName}>{item.text}</span>
+                      </>
+                    );
+                  const name = basename(item.text);
+                  return (
+                    <>
+                      <Icon name={item.dir ? "folder" : fileIconName(name, item.text)} size={16} />
+                      <span className={styles.itemName}>
+                        {name}
+                        {item.dir && "/"}
+                      </span>
+                      <span className={styles.itemDetail}>
+                        {item.text.slice(0, item.text.length - name.length).replace(/\/$/, "")}
+                      </span>
+                    </>
+                  );
+                }
+                if (item.kind === "commandArg")
+                  return (
+                    <>
+                      <span className={styles.itemName}>
+                        <span className={styles.itemCommandPrefix}>
+                          /{item.command}
+                          {item.subcommand ? ` ${item.subcommand}` : ""}
+                        </span>{" "}
+                        {item.choice.name}
+                      </span>
+                      {item.choice.description && <span className={styles.itemDetail}>{item.choice.description}</span>}
+                    </>
+                  );
+                if (item.kind === "command")
+                  return (
+                    <>
+                      <span className={styles.itemName}>/{item.command.name}</span>
+                      {item.command.hint && <span className={styles.itemHint}>{item.command.hint}</span>}
+                      <span className={styles.itemDetail}>{item.command.description}</span>
+                    </>
+                  );
+                const name = basename(item.rel);
+                const dir = item.rel.slice(0, item.rel.length - name.length).replace(/\/$/, "");
                 return (
                   <>
-                    <Icon name={item.dir ? "folder" : fileIconName(name, item.text)} size={16} />
+                    <Icon name={item.dir ? "folder" : fileIconName(name, item.rel)} size={16} />
                     <span className={styles.itemName}>
-                      {name}
+                      <Matched text={name} indices={item.indices} offset={item.rel.length - name.length} />
                       {item.dir && "/"}
                     </span>
-                    <span className={styles.itemDetail}>
-                      {item.text.slice(0, item.text.length - name.length).replace(/\/$/, "")}
-                    </span>
+                    <span className={styles.itemDetail}>{dir}</span>
                   </>
                 );
-              }
-              if (item.kind === "commandArg")
-                return (
-                  <>
-                    <span className={styles.itemName}>
-                      <span className={styles.itemCommandPrefix}>
-                        /{item.command}
-                        {item.subcommand ? ` ${item.subcommand}` : ""}
-                      </span>{" "}
-                      {item.choice.name}
-                    </span>
-                    {item.choice.description && <span className={styles.itemDetail}>{item.choice.description}</span>}
-                  </>
-                );
-              if (item.kind === "command")
-                return (
-                  <>
-                    <span className={styles.itemName}>/{item.command.name}</span>
-                    {item.command.hint && <span className={styles.itemHint}>{item.command.hint}</span>}
-                    <span className={styles.itemDetail}>{item.command.description}</span>
-                  </>
-                );
-              const name = basename(item.rel);
-              const dir = item.rel.slice(0, item.rel.length - name.length).replace(/\/$/, "");
-              return (
-                <>
-                  <Icon name={item.dir ? "folder" : fileIconName(name, item.rel)} size={16} />
-                  <span className={styles.itemName}>
-                    <Matched text={name} indices={item.indices} offset={item.rel.length - name.length} />
-                    {item.dir && "/"}
-                  </span>
-                  <span className={styles.itemDetail}>{dir}</span>
-                </>
-              );
-            }}
-          />
+              }}
+            />
+          ) : (
+            <div className={styles.popupEmpty}>{tx("No matches")}</div>
+          )}
           <div className={styles.popupFooter} aria-hidden="true">
             <span>
               <kbd>↑</kbd>

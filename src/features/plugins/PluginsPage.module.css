@@ -205,6 +205,42 @@
   outline: none;
   background: var(--bg-hover);
 }
+
+/* Built-in plugin row: the whole row selects the plugin. */
+.rowButton {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rowButton:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+}
+
+.rowBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+
+.rowTop {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
 .rowName {
   overflow: hidden;
   color: var(--fg-strong);
@@ -248,6 +284,47 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+
+/* Built-in plugin header: icon, name/version row and actions. */
+.detailsHeader {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.detailsTitle {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.detailsNameRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.detailsName {
+  margin: 0;
+  color: var(--fg-strong);
+  font-weight: 600;
+}
+
+.detailsMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.detailsActions {
+  display: flex;
+  gap: var(--space-2);
 }
 /* Tags, name, vendor, then the actions with the version. */
 .header {

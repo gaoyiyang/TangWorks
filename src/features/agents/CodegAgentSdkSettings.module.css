@@ -62,7 +62,7 @@
 .listToolbar {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-0-5);
   padding: var(--space-1-5);
   border-bottom: 1px solid var(--border);
 }
@@ -75,7 +75,7 @@
 .listScroll {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
   overflow-y: auto;
   flex: 1;
   min-height: 0;
@@ -85,7 +85,7 @@
 .listRow {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   height: 30px;
   padding: 0 var(--space-1-5) 0 var(--space-1);
   border-radius: var(--radius-sm, 4px);
@@ -249,7 +249,7 @@
 .detailHeaderLeft {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   min-width: 0;
 }
 

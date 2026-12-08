@@ -1,0 +1,105 @@
+/* Quick Messages 管理弹窗：片段列表 + 就地编辑，全部使用设计令牌 */
+.dialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 240px;
+}
+
+.hint {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small, 12px);
+}
+
+.loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 0;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 44vh;
+  overflow-y: auto;
+}
+
+.empty {
+  padding: 24px 0;
+  text-align: center;
+  color: var(--fg-muted);
+  font-size: var(--fs-base, 13px);
+}
+
+.row {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-2);
+  padding: var(--space-2, 8px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small, 4px);
+  background: var(--bg-elev);
+}
+
+.rowMain {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.titleInput,
+.contentInput {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small, 4px);
+  background: var(--bg-input);
+  color: var(--fg-strong);
+  font: inherit;
+  font-size: var(--fs-small, 12px);
+}
+
+.contentInput {
+  resize: vertical;
+  min-height: 56px;
+  font-family: var(--font-mono, monospace);
+}
+
+.titleInput:focus,
+.contentInput:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.rowActions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+
+.footerRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.count {
+  color: var(--fg-muted);
+  font-size: var(--fs-small, 12px);
+  font-variant-numeric: tabular-nums;
+}
+
+.error {
+  padding: 6px 8px;
+  border-radius: var(--radius-small, 4px);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+  font-size: var(--fs-small, 12px);
+}

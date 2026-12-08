@@ -1,0 +1,105 @@
+.drawer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: clamp(360px, 46%, 640px);
+  min-width: 320px;
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  background: var(--bg-app);
+  box-shadow: -8px 0 24px color-mix(in srgb, var(--shadow, #000) 10%, transparent);
+  z-index: 12;
+}
+
+.nestedDrawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(92%, 580px);
+  z-index: 20;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 40px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface, var(--bg-app));
+}
+
+.titleWrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.titleText {
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--fg-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kindBadge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-small);
+  background: var(--bg-hover);
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+}
+
+.body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.readOnlyNote {
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  background: var(--bg-surface, var(--bg-app));
+}
+
+.filePreview {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+  margin: 0;
+  font-family: var(--agent-font-code, var(--font-code, monospace));
+  font-size: var(--agent-fs-code, 12px);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--fg);
+}
+
+.centerState {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  color: var(--fg-subtle);
+}

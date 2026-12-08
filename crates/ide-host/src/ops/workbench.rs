@@ -452,17 +452,47 @@ pub async fn workbench_import_session(
 ) -> IdeResult<AgentTask> {
     host.require_trust(window)?;
     let agents = host.project(window)?.agents.clone();
+    let config_dir = host.config_dir.clone();
     host.blocking(move || {
         let root = canon(&project_root);
-        agents.import_session_for_root(&provider, &session_id, &root)
+        let result = agents.import_session_for_root(&provider, &session_id, &root);
+        // 单条导入同样把会话所在文件夹纳入工作台：否则从外部会话列表直接点开的聊天
+        // 会打开在一个侧栏里根本不存在的项目下。已存在的项目保持原顺序不重复写入。
+        let accepted = result.is_ok() || result.as_ref().err().is_some_and(|e| e.message.contains("already a task"));
+        if accepted && root.is_dir() {
+            let mut saved = load_saved_paths(&config_dir);
+            let key = path_key(&root);
+            if !saved.iter().any(|p| path_key(p) == key) {
+                saved.push(root);
+                let _ = save_paths(&config_dir, &saved);
+            }
+        }
+        result
     })
     .await
+}
+
+/// 导入历史会话时忽略的目录：应用自身数据、系统 AppData/临时目录与用户主目录本身。
+/// 这些目录里的会话来自 debug 版、安装版或 Codeg/Orca 等工具自身的运行目录，
+/// 不是用户代码项目；导入它们会把不同环境的聊天目录混进工作台。
+fn is_ignored_import_folder(path: &Path, home: Option<&Path>, roots: &[PathBuf]) -> bool {
+    if home.is_some_and(|h| path == h) {
+        return true;
+    }
+    if roots.iter().any(|r| path.starts_with(r)) {
+        return true;
+    }
+    path.components().any(|c| {
+        let name = c.as_os_str().to_string_lossy();
+        name == "tangworks-chats" || name.starts_with("com.ruitangtong.tangworks")
+    })
 }
 
 /// 全盘扫描本机所有支持智能体的历史会话并按文件夹归组（完全对齐 Codeg `scan_importable_sessions`）
 #[command(trust = always)]
 pub async fn workbench_scan_all_sessions(host: &Host, window: &str) -> IdeResult<GlobalScanResult> {
     let config_dir = host.config_dir.clone();
+    let app_dirs = vec![host.config_dir.clone(), host.data_dir.clone(), host.local_data_dir.clone()];
     let project = host.project(window).ok().filter(|p| !p.light);
     let current_root = project.as_ref().map(|p| p.root.clone());
     let agents = project.map(|p| p.agents.clone());
@@ -480,6 +510,11 @@ pub async fn workbench_scan_all_sessions(host: &Host, window: &str) -> IdeResult
         let (all_sessions, imported_ids) = mgr.scan_all_external_sessions();
         let existing_keys: HashSet<String> =
             collect_project_roots(&config_dir, current_root.as_deref()).iter().map(|p| path_key(p)).collect();
+        let home = dirs::home_dir().map(|p| canon(&p));
+        let mut ignored_roots: Vec<PathBuf> =
+            [dirs::data_dir(), dirs::data_local_dir()].into_iter().flatten().map(|p| canon(&p)).collect();
+        ignored_roots.push(canon(&std::env::temp_dir()));
+        ignored_roots.extend(app_dirs.iter().map(|p| canon(p)));
 
         let mut agent_counts: HashMap<String, u32> = HashMap::new();
         let mut by_folder: HashMap<String, (PathBuf, Vec<GlobalScanSession>)> = HashMap::new();
@@ -488,12 +523,17 @@ pub async fn workbench_scan_all_sessions(host: &Host, window: &str) -> IdeResult
         let mut total_sessions = 0u32;
 
         for s in all_sessions {
-            *agent_counts.entry(s.provider.clone()).or_insert(0) += 1;
             let Some(raw_cwd) = s.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) else {
                 no_folder_count += 1;
                 continue;
             };
             let folder_path = canon(Path::new(raw_cwd));
+            // 应用自身/其他工具的缓存目录不是用户代码项目：导入它们只会把 debug 版、
+            // 安装版或 Codeg/Orca 的聊天目录当成新项目，混进工作台。
+            if is_ignored_import_folder(&folder_path, home.as_deref(), &ignored_roots) {
+                continue;
+            }
+            *agent_counts.entry(s.provider.clone()).or_insert(0) += 1;
             let fk = path_key(&folder_path);
             let imported = imported_ids.contains(&s.session_id);
             total_sessions += 1;
@@ -687,6 +727,20 @@ pub async fn workbench_git_create_worktree(
     workbench_snapshot(host, window).await
 }
 
+/// 软删除 / 恢复已索引的外部 CLI 会话：把 `deleted_ms` 写回 `workbench_sessions`，
+/// 让 `⌘K` 全库检索与侧栏对「已删除」状态一致（无损可恢复）。
+#[command(trust = always)]
+pub async fn workbench_set_session_deleted(
+    host: &Host,
+    provider: String,
+    session_id: String,
+    deleted: bool,
+) -> IdeResult<()> {
+    ide_agent::workbench_db::set_session_deleted(&host.config_dir, &provider, &session_id, deleted)
+        .await
+        .map_err(IdeError::internal)
+}
+
 ide_command::domain!(
     workbench:
     workbench_snapshot,
@@ -696,6 +750,7 @@ ide_command::domain!(
     workbench_remove_project,
     workbench_import_session,
     workbench_import_selected_sessions,
+    workbench_set_session_deleted,
     workbench_git_branches,
     workbench_git_status,
     workbench_git_checkout,
@@ -799,5 +854,65 @@ mod tests {
         assert!(extra_entry.worktrees.iter().all(|w| w.external_sessions.is_empty()));
 
         host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn single_import_adds_the_sessions_folder_to_the_workbench() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = canon(dir.path());
+        let main_proj = base.join("main-proj");
+        let extra_proj = base.join("extra-proj");
+        let claude_cfg = base.join("claude-cfg");
+        std::fs::create_dir_all(&main_proj).unwrap();
+        std::fs::create_dir_all(&extra_proj).unwrap();
+        std::fs::create_dir_all(&claude_cfg).unwrap();
+
+        let main_proj = canon(&main_proj);
+        let extra_proj = canon(&extra_proj);
+        plant_claude_session(&claude_cfg, &extra_proj, "sess-single", "Single Imported Session");
+
+        let host = test_host(&base);
+        let _ = host.trust.decide(&main_proj, true, false);
+        let project = host.open_project("main", &main_proj).unwrap();
+        project
+            .agents
+            .set_builtin_env(
+                "claude",
+                BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), claude_cfg.to_string_lossy().into_owned())]),
+            )
+            .unwrap();
+        project.agents.reload_providers();
+
+        let task = workbench_import_session(&host, "main", "claude".into(), "sess-single".into(), extra_proj.clone())
+            .await
+            .unwrap();
+        assert_eq!(task.title, "Single Imported Session");
+
+        // The chat's folder is now a workbench project, so the sidebar shows where it came from.
+        let snap = workbench_snapshot(&host, "main").await.unwrap();
+        assert!(
+            snap.projects.iter().any(|p| path_key(&p.path.0) == path_key(&extra_proj)),
+            "the imported session's folder joins the workbench"
+        );
+
+        host.close_project("main");
+    }
+
+    #[test]
+    fn import_scan_ignores_app_data_and_home_folders() {
+        let home = Path::new("C:/Users/me");
+        let roots = vec![PathBuf::from("C:/Users/me/AppData/Roaming"), PathBuf::from("D:/TangWorks/data")];
+        for path in [
+            "C:/Users/me",
+            "C:/Users/me/AppData/Roaming/orca/acp-listing-sessions",
+            "D:/TangWorks/data/config/com.ruitangtong.tangworks/tangworks-chats",
+            "D:/TangWorks/data/data/com.ruitangtong.tangworks.dev.w90/tangworks-chats",
+            "D:/some/tangworks-chats",
+        ] {
+            assert!(is_ignored_import_folder(Path::new(path), Some(home), &roots), "{path} should be ignored");
+        }
+        for path in ["D:/work/project/TangWorks", "C:/Users/me/orca/workspaces/proj"] {
+            assert!(!is_ignored_import_folder(Path::new(path), Some(home), &roots), "{path} should be kept");
+        }
     }
 }

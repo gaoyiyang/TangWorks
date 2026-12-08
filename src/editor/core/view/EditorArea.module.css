@@ -603,23 +603,31 @@
 }
 
 /* 工作台模式复用的 Editor 风格标签条（由外层 .centerTopBar 统一绘制底边线与右侧工具分隔区） */
-.workbenchTabs {
-  flex: 1;
+.workbenchTabs.workbenchTabs {
+  /* 必须压过 Tabs 组件基础样式里的 `flex: none`，否则多行模式只会在一条窄列里换行 */
+  flex: 1 1 0%;
   min-width: 0;
+}
+.workbenchTabs {
   border-bottom: none;
 }
 .workbenchTabs > :has(> .workbenchTabTrailing) {
   flex: 1 0 auto;
-  justify-content: flex-start;
+  justify-content: flex-end;
 }
 .workbenchTabTrailing {
-  width: 100%;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: var(--space-1);
   padding-inline: var(--space-1);
 }
 .workbenchTabPlus {
   flex: none;
+}
+.workbenchTabRightTools {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
 }

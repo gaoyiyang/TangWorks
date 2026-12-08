@@ -2846,6 +2846,61 @@ async fn subagents_get_their_own_conversation() {
     check(&manager(tmp.path(), Arc::new(FakeAgent::default())));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn repeated_delegation_reuses_the_idle_child() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent);
+    let parent = mgr
+        .create(NewAgentTask {
+            project_root: None,
+            prompt: text("again"),
+            provider: "claude".into(),
+            config: vec![],
+            isolation: Isolation::Local,
+            base: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &parent.id, AgentStatus::Ready).await;
+
+    let caller = McpCallerSession {
+        task_id: parent.id.clone(),
+        provider: "claude".into(),
+        cwd: dunce::canonicalize(tmp.path()).unwrap(),
+        project_root: None,
+        delegation_depth: 0,
+        relation: TaskRelation::Standalone,
+        is_automation_session: false,
+        in_scheduled_turn: false,
+        active_automation_id: None,
+    };
+
+    let first = mgr.start_delegation(&caller, "claude".into(), "again".into(), None).await.unwrap();
+    wait_for(&mgr, &first.task_id, AgentStatus::Ready).await;
+
+    // The second call continues the same finished subagent instead of adding a second row.
+    let second = mgr.start_delegation(&caller, "claude".into(), "late option".into(), None).await.unwrap();
+    assert_eq!(second.task_id, first.task_id, "the idle delegated child is reused");
+    wait_for(&mgr, &second.task_id, AgentStatus::Ready).await;
+
+    let children: Vec<AgentTask> = mgr
+        .list_tasks()
+        .into_iter()
+        .filter(|t| t.parent_task_id.as_deref() == Some(parent.id.as_str()) && t.relation == TaskRelation::Delegation)
+        .collect();
+    assert_eq!(children.len(), 1, "one subagent row per agent in this conversation");
+    let entries = mgr.entries(&second.task_id, None).unwrap();
+    for text in ["again", "late option"] {
+        assert!(
+            entries.iter().any(|e| matches!(e, AgentEntry::User { text: t, .. } if t == text)),
+            "the reused subagent keeps its earlier turns: {text}"
+        );
+    }
+    mgr.shutdown();
+}
+
 #[test]
 fn image_blocks_declare_the_type_of_their_bytes() {
     let image = |mime: &str, data: &str| AgentImage {

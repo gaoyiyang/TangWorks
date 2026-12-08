@@ -40,6 +40,68 @@ fn matches_session_id(candidate_id: &str, query: &str) -> bool {
     id == q || (q.len() >= 6 && id.starts_with(&q))
 }
 
+fn normalize_session_query(raw_id: &str) -> String {
+    let mut s = raw_id.trim();
+    for prefix in ["tangworks://session/", "codeg://session/"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest;
+            break;
+        }
+    }
+    if let Some((_, rest)) = s.split_once(':') {
+        s = rest;
+    }
+    s.trim().to_owned()
+}
+
+pub(super) async fn lookup_session_json(
+    host: std::sync::Arc<crate::Host>,
+    raw_id: String,
+    max_messages: usize,
+    include_tool_outputs: bool,
+) -> Result<Value, IdeError> {
+    let query = normalize_session_query(&raw_id);
+    if query.is_empty() {
+        return Err(IdeError::invalid("`sessionId` is required"));
+    }
+    let found = tokio::task::spawn_blocking(move || {
+        let mut best_mem: Option<(AgentTask, Vec<AgentEntry>)> = None;
+        let mut scan_mgr = |mgr: &ide_agent::AgentManager| {
+            for task in mgr.list_tasks() {
+                if !matches_session_id(&task.id, &query) {
+                    continue;
+                }
+                if let Ok(entries) = mgr.entries(&task.id, None) {
+                    let replace = match &best_mem {
+                        None => true,
+                        Some((prev, _)) => task.updated_ms > prev.updated_ms,
+                    };
+                    if replace {
+                        best_mem = Some((task, entries));
+                    }
+                }
+            }
+        };
+        for proj in host.projects() {
+            scan_mgr(&proj.agents);
+        }
+        for mgr in host.automations.all_agent_managers() {
+            scan_mgr(&mgr);
+        }
+        if best_mem.is_some() {
+            return best_mem;
+        }
+        load_from_disk(&host.data_dir.join("agents"), &query)
+    })
+    .await
+    .map_err(|e| IdeError::internal(format!("failed to read agent session: {e}")))?;
+
+    let Some((task, entries)) = found else {
+        return Err(IdeError::not_found(format!("No TangWorks agent session found matching `{raw_id}`")));
+    };
+    Ok(format_session_response(&task, &entries, max_messages, include_tool_outputs))
+}
+
 fn load_from_disk(agents_root: &Path, query: &str) -> Option<(AgentTask, Vec<AgentEntry>)> {
     let q = query.trim().to_ascii_lowercase();
     if q.is_empty() {
@@ -195,8 +257,6 @@ modified files summary, and recent user/assistant messages so you can understand
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| IdeError::invalid("`sessionId` is required"))?;
-            // 兼容外部会话粘贴格式 `<provider>:<sessionId>`
-            let query = raw_id.split_once(':').map(|(_, rest)| rest).unwrap_or(&raw_id).trim().to_owned();
             let max_messages = call
                 .args
                 .get("maxMessages")
@@ -205,41 +265,8 @@ modified files summary, and recent user/assistant messages so you can understand
                 .unwrap_or(DEFAULT_MAX_MESSAGES);
             let include_tool_outputs = call.flag("includeToolOutputs", false)?;
 
-            let host = call.host.clone();
-            let found = tokio::task::spawn_blocking(move || {
-                // 1. 优先从所有已打开窗口的 AgentManager 内存中查找（可读取正在进行的实时会话）
-                let mut best_mem: Option<(AgentTask, Vec<AgentEntry>)> = None;
-                for proj in host.projects() {
-                    for task in proj.agents.list_tasks() {
-                        if !matches_session_id(&task.id, &query) {
-                            continue;
-                        }
-                        if let Ok(entries) = proj.agents.entries(&task.id, None) {
-                            let replace = match &best_mem {
-                                None => true,
-                                Some((prev, _)) => task.updated_ms > prev.updated_ms,
-                            };
-                            if replace {
-                                best_mem = Some((task, entries));
-                            }
-                        }
-                    }
-                }
-                if best_mem.is_some() {
-                    return best_mem;
-                }
-                // 2. 兜底扫描磁盘 `data_dir/agents/*/*.json`，支持读取已关闭或跨项目的历史会话
-                load_from_disk(&host.data_dir.join("agents"), &query)
-            })
-            .await
-            .map_err(|e| IdeError::internal(format!("failed to read agent session: {e}")))?;
-
-            let Some((task, entries)) = found else {
-                return Err(IdeError::not_found(format!(
-                    "No TangWorks agent session found matching `{raw_id}`"
-                )));
-            };
-            Output::json(format_session_response(&task, &entries, max_messages, include_tool_outputs))
+            let payload = lookup_session_json(call.host.clone(), raw_id, max_messages, include_tool_outputs).await?;
+            Output::json(payload)
         },
     )
     .param(Param::required(

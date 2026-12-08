@@ -72,9 +72,11 @@ impl McpService {
                 tracing::warn!(%error, "applying the background project policy failed");
             }
         });
-        let settings = host.global_settings.effective().mcp_server;
+        let effective = host.global_settings.effective();
+        let settings = effective.mcp_server;
+        let collab_needed = effective.agents.collab.any_tool_enabled();
         let mut server = self.server.lock();
-        if !settings.enabled {
+        if !settings.enabled && !collab_needed {
             let was_running = server.take();
             let stopped = was_running.is_some();
             if let Some(running) = was_running {
@@ -82,6 +84,7 @@ impl McpService {
             }
             *self.running_with.lock() = None;
             host.set_mcp_executable(None);
+            host.set_collab_executable(None);
             *self.error.lock() = None;
             drop(server);
             if stopped {
@@ -91,27 +94,44 @@ impl McpService {
             }
             return;
         }
-        let Ok(address) = settings.address.trim().parse::<IpAddr>() else {
-            let stopped = server.take().map(|running| running.stop()).is_some();
-            *self.running_with.lock() = None;
-            host.set_mcp_executable(None);
-            *self.error.lock() = Some(format!("the listen address `{}` is not an IP address", settings.address.trim()));
-            drop(server);
-            if stopped {
-                for project in host.projects() {
-                    project.agents.notify_mcp_servers_changed();
+        let address = if settings.enabled {
+            match settings.address.trim().parse::<IpAddr>() {
+                Ok(addr) => addr,
+                Err(_) => {
+                    let stopped = server.take().map(|running| running.stop()).is_some();
+                    *self.running_with.lock() = None;
+                    host.set_mcp_executable(None);
+                    host.set_collab_executable(None);
+                    *self.error.lock() =
+                        Some(format!("the listen address `{}` is not an IP address", settings.address.trim()));
+                    drop(server);
+                    if stopped {
+                        for project in host.projects() {
+                            project.agents.notify_mcp_servers_changed();
+                        }
+                    }
+                    return;
                 }
             }
-            return;
+        } else {
+            IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
         };
         let wanted = Listen {
             address,
-            port: settings.fixed_port.then_some(settings.port).filter(|p| *p != 0),
-            fixed_token: settings.fixed_token,
+            port: settings.enabled.then(|| settings.fixed_port.then_some(settings.port).filter(|p| *p != 0)).flatten(),
+            fixed_token: settings.enabled && settings.fixed_token,
         };
-        if server.is_some() && *self.running_with.lock() == Some(wanted) {
+        let ide_discovery = ide_mcp::discovery_path(&host.data_dir);
+        let collab_discovery = ide_mcp::collab_discovery_path(&host.data_dir);
+        let ide_discovery_wanted = settings.enabled && server.is_some() && !ide_discovery.exists();
+        if server.is_some() && *self.running_with.lock() == Some(wanted) && !ide_discovery_wanted {
             let mut last_disabled = self.last_disabled_tools.lock();
             let changed = last_disabled.as_ref() != Some(&settings.disabled_tools);
+            host.set_mcp_executable(settings.enabled.then(|| self.stdio_executable()));
+            host.set_collab_executable(collab_needed.then(|| self.stdio_executable()));
+            if !settings.enabled {
+                ide_mcp::Discovery::remove_if_ours(&ide_discovery);
+            }
             if changed {
                 *last_disabled = Some(settings.disabled_tools.clone());
                 drop(last_disabled);
@@ -141,16 +161,22 @@ impl McpService {
         } else {
             None
         };
-        let discovery = ide_mcp::discovery_path(&host.data_dir);
         match ide_mcp::McpServer::start_with(
             Arc::new(crate::mcp::Registry::new(host.clone())),
-            Some(discovery),
+            settings.enabled.then_some(ide_discovery),
             &host.runtime,
-            ide_mcp::ServerOptions { address: Some(address), port: wanted.port, token },
+            ide_mcp::ServerOptions {
+                address: Some(address),
+                port: wanted.port,
+                token,
+                collab_discovery: collab_needed.then_some(collab_discovery),
+            },
         ) {
             Ok(started) => {
                 self.update_stdio_link();
-                host.set_mcp_executable(Some(self.stdio_executable()));
+                let exe = self.stdio_executable();
+                host.set_mcp_executable(settings.enabled.then(|| exe.clone()));
+                host.set_collab_executable(collab_needed.then_some(exe));
                 *server = Some(started);
                 *self.running_with.lock() = Some(wanted);
                 *self.last_disabled_tools.lock() = Some(settings.disabled_tools.clone());
@@ -163,6 +189,7 @@ impl McpService {
             Err(e) => {
                 tracing::warn!("MCP server: {e}");
                 host.set_mcp_executable(None);
+                host.set_collab_executable(None);
                 *self.running_with.lock() = None;
                 *self.error.lock() = Some(e.to_string());
             }
@@ -172,6 +199,7 @@ impl McpService {
     /// Stops the server on exit (its discovery file goes with it).
     pub fn stop(&self, host: &Host) {
         host.set_mcp_executable(None);
+        host.set_collab_executable(None);
         if let Some(server) = self.server.lock().take() {
             server.stop();
         }

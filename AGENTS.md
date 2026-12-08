@@ -195,3 +195,20 @@ Several worktrees can be developed and run side by side.
   process-name kills such as `pkill openidea`.
 - When done: stop that worktree's app and dev session, delete its build output, then
   `git worktree remove ../<name>`.
+
+## Upstream Sync Baseline (Codeg & OpenIDEA)
+
+All version syncs and upstream comparisons against **Codeg** and **OpenIDEA** MUST track their
+baseline in `docs/UPSTREAM_SYNC_BASELINE.md`:
+
+- **Read baseline first**: Before pulling or inspecting updates from `codeg` or `openidea`, read
+  `docs/UPSTREAM_SYNC_BASELINE.md` to obtain the last synced commit SHA and version/tag.
+- **Incremental diff only**: Inspect only commits after the recorded baseline
+  (`git log <baseline_sha>..HEAD` / `git diff <baseline_sha>..HEAD`), rather than re-scanning
+  earlier upstream history that has already been synced or reviewed.
+- **Update baseline after sync**: Whenever a sync (or upstream design baseline refresh) finishes,
+  update `docs/UPSTREAM_SYNC_BASELINE.md` with the new commit SHA, tag/version, date, summary of
+  synced changes, and any intentionally skipped/deferred items, and keep a brief history entry.
+- **Separate code vs. design baselines when needed**: If an upstream commit has only been
+  researched into a design doc (not yet implemented in TangWorks code), record it under the design
+  baseline and do not advance the implemented code baseline until the code is actually landed.

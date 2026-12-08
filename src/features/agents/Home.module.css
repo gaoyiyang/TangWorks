@@ -128,3 +128,73 @@
 .docked .notes:empty {
   display: none;
 }
+
+.agentPillsBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1-5);
+  margin-bottom: 10px;
+}
+
+.agentPill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-surface, var(--bg-app));
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.agentPill:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+
+.agentPillActive {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-app));
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+
+.welcomeActionsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1-5);
+  margin-top: 10px;
+}
+
+.welcomeActionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small, 6px);
+  background: var(--bg-surface, var(--bg-app));
+  color: var(--fg-subtle);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.welcomeActionBtn:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+
+.welcomeTipBar {
+  margin-top: 8px;
+  text-align: center;
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+}

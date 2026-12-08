@@ -13,7 +13,7 @@
 .identity {
   display: flex;
   align-items: flex-start;
-  gap: var(--space-2-5, 10px);
+  gap: var(--space-2-5);
 }
 
 .avatarWrap {
@@ -62,7 +62,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
 }
 
 .title {
@@ -100,7 +100,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: var(--space-0-5);
   min-width: 0;
   padding: 0 var(--space-1-5);
 }
@@ -194,7 +194,7 @@
 /* 计划任务分段进度条与步骤行 */
 .planProgress {
   display: flex;
-  gap: 4px;
+  gap: var(--space-1);
   margin: 2px 0 var(--space-1);
 }
 
@@ -288,7 +288,19 @@
 .navList {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
+}
+
+/* 对齐 Codeg MessageNavList：正在运行的最新一轮置顶显示，并以细线与历史轮次分隔 */
+.navRunningPinned {
+  display: flex;
+  flex-direction: column;
+}
+
+.navRunningPinnedDivider {
+  margin-bottom: var(--space-1);
+  padding-bottom: var(--space-1);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }
 
 .navTurnBlock {
@@ -475,4 +487,103 @@
   font-size: var(--fs-tiny);
   line-height: 1.5;
   color: var(--fg-muted);
+}
+
+/* 提问会话分区与每轮子会话清单 */
+.askBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.askPromptForm {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.askPromptInput {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-input, var(--bg-app));
+  color: var(--fg-strong);
+  font-size: var(--fs-small);
+}
+
+.askPromptInput:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.askChildRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.askChildBtn {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--fs-small);
+  text-align: left;
+  cursor: pointer;
+}
+
+.askChildBtn:hover {
+  background: var(--bg-hover);
+}
+
+.askChildTitle {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.askDetachBtn {
+  flex: none;
+  border: 0;
+  padding: 3px 6px;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  cursor: pointer;
+}
+
+.askDetachBtn:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+}
+
+.turnChildRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+  text-align: left;
+  cursor: pointer;
+}
+
+.turnChildRow:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
 }

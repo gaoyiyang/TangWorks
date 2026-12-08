@@ -1159,12 +1159,21 @@ impl Host {
                 approved_capabilities: plug_approvals.snapshot(),
             }
         }));
+        let collab_settings = settings.clone();
         agents.set_mcp_servers_hook(Box::new(move || {
             crate::ops::agent::session_mcp_servers(&settings, &approvals, &secrets, &root)
         }));
         {
             let mcp_executable = self.mcp_executable.clone();
             agents.set_mcp_executable_hook(Box::new(move || mcp_executable.read().clone()));
+        }
+        {
+            let collab_executable = self.collab_executable.clone();
+            agents.set_collab_executable_hook(Box::new(move || collab_executable.read().clone()));
+        }
+        {
+            // 读取当前项目与全局叠加后的协作配置，保证子会话深度与工具开关实时生效
+            agents.set_collab_settings_hook(Arc::new(move || collab_settings.effective().agents.collab));
         }
         agents
     }

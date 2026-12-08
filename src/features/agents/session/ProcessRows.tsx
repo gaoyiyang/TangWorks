@@ -5,7 +5,7 @@ import { memo } from "react";
 import styles from "../Session.module.css";
 import { summarizeWork, workParts, type WorkSummary } from "../timeline";
 import { liveTool, sameRow, type IndexedEntry, type ProcessRow, type ToolEntryData } from "./conversationRows";
-import { Fold } from "./Folds";
+import { Fold, useCollapseFold } from "./Folds";
 import { commandTitle, type RowTask, samePropsExcept, shortTitle } from "./shared";
 import { ThoughtEntry, ToolEntry } from "./toolEntries";
 
@@ -100,7 +100,22 @@ export const ProcessRun = memo(function ProcessRun({
             />
           ) : null,
         )}
+        {row.entries.length >= 2 && <BottomCollapseButton />}
       </div>
     </Fold>
   );
 }, sameRun);
+
+function BottomCollapseButton() {
+  const tx = useTx();
+  const collapse = useCollapseFold();
+  if (!collapse) return null;
+  return (
+    <div className={styles.processBottomBar}>
+      <button type="button" className={styles.collapseBottomBtn} onClick={collapse}>
+        <Icon name="chevron-up" size={11} />
+        <span>{tx("Collapse")}</span>
+      </button>
+    </div>
+  );
+}

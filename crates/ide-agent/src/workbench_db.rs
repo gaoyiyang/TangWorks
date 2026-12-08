@@ -4,7 +4,7 @@
 //! 侧边栏加载时仅做一次毫秒级 SQLite 查询，不再每次启动遍历 `~/.claude` / `~/.codex` / `~/.copilot` 磁盘目录；
 //! 外部 CLI 目录仅在用户主动点击「导入历史会话 / 刷新扫描」时按需扫描并同步写入 SQLite。
 
-use crate::ExternalSession;
+use crate::{ExternalSession, QuickMessage, SessionSearchHit};
 use sqlx::{Connection, Row, sqlite::SqliteConnectOptions};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,18 +14,64 @@ const DB_FILE: &str = "tangworks-sessions.db";
 
 const SCHEMA_SQL: &str = "\
 CREATE TABLE IF NOT EXISTS workbench_sessions (
-    root_key    TEXT NOT NULL,
-    provider    TEXT NOT NULL,
-    session_id  TEXT NOT NULL,
-    title       TEXT NOT NULL,
-    cwd         TEXT,
-    updated_ms  REAL NOT NULL,
-    in_use      INTEGER NOT NULL DEFAULT 0,
+    root_key     TEXT NOT NULL,
+    provider     TEXT NOT NULL,
+    session_id   TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    cwd          TEXT,
+    updated_ms   REAL NOT NULL,
+    in_use       INTEGER NOT NULL DEFAULT 0,
+    deleted_ms   REAL,
+    tags_json    TEXT NOT NULL DEFAULT '[]',
+    summary_text TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (root_key, provider, session_id)
 );
 CREATE INDEX IF NOT EXISTS idx_workbench_sessions_root
     ON workbench_sessions (root_key, updated_ms DESC);
+CREATE VIRTUAL TABLE IF NOT EXISTS workbench_sessions_fts USING fts5(
+    provider,
+    session_id,
+    title,
+    cwd,
+    summary_text,
+    tokenize='unicode61'
+);
+CREATE TABLE IF NOT EXISTS quick_messages (
+    id         TEXT PRIMARY KEY,
+    title      TEXT NOT NULL,
+    content    TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0
+);
 ";
+
+async fn ensure_schema(conn: &mut sqlx::SqliteConnection) -> Result<(), String> {
+    sqlx::raw_sql(SCHEMA_SQL).execute(&mut *conn).await.map_err(|e| format!("init workbench schema: {e}"))?;
+    // 对存量库安全补齐新增列（幂等忽略已存在错误）
+    for col in [
+        "ALTER TABLE workbench_sessions ADD COLUMN deleted_ms REAL",
+        "ALTER TABLE workbench_sessions ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE workbench_sessions ADD COLUMN summary_text TEXT NOT NULL DEFAULT ''",
+    ] {
+        let _ = sqlx::raw_sql(col).execute(&mut *conn).await;
+    }
+    Ok(())
+}
+
+async fn open_rw(config_dir: &Path) -> Result<sqlx::SqliteConnection, String> {
+    let _ = std::fs::create_dir_all(config_dir);
+    let path = db_path(config_dir);
+    let options = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+        .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
+        .busy_timeout(Duration::from_millis(1000));
+    let mut conn = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .map_err(|e| format!("open workbench sessions sqlite: {e}"))?;
+    ensure_schema(&mut conn).await?;
+    Ok(conn)
+}
 
 fn db_path(config_dir: &Path) -> PathBuf {
     config_dir.join(DB_FILE)
@@ -105,19 +151,7 @@ pub async fn save_sessions_for_roots(
     if sessions_by_root.is_empty() {
         return Ok(());
     }
-    let _ = std::fs::create_dir_all(config_dir);
-    let path = db_path(config_dir);
-    let options = SqliteConnectOptions::new()
-        .filename(&path)
-        .create_if_missing(true)
-        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-        .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
-        .busy_timeout(Duration::from_millis(1000));
-    let mut conn = sqlx::SqliteConnection::connect_with(&options)
-        .await
-        .map_err(|e| format!("open workbench sessions sqlite: {e}"))?;
-
-    sqlx::raw_sql(SCHEMA_SQL).execute(&mut conn).await.map_err(|e| format!("init workbench sessions schema: {e}"))?;
+    let mut conn = open_rw(config_dir).await?;
 
     let mut tx = conn.begin().await.map_err(|e| format!("begin workbench sessions tx: {e}"))?;
 
@@ -143,10 +177,221 @@ pub async fn save_sessions_for_roots(
             .execute(&mut *tx)
             .await
             .map_err(|e| format!("upsert workbench session: {e}"))?;
+
+            let _ = sqlx::query("DELETE FROM workbench_sessions_fts WHERE provider = ?1 AND session_id = ?2")
+                .bind(&s.provider)
+                .bind(&s.session_id)
+                .execute(&mut *tx)
+                .await;
+            let _ = sqlx::query(
+                "INSERT INTO workbench_sessions_fts (provider, session_id, title, cwd, summary_text) VALUES (?1, ?2, ?3, ?4, '')",
+            )
+            .bind(&s.provider)
+            .bind(&s.session_id)
+            .bind(&s.title)
+            .bind(s.cwd.as_deref().unwrap_or(""))
+            .execute(&mut *tx)
+            .await;
         }
     }
 
     tx.commit().await.map_err(|e| format!("commit workbench sessions tx: {e}"))?;
+    let _ = conn.close().await;
+    Ok(())
+}
+
+/// 将内存会话摘要/正文索引入本地 SQLite FTS5 表，支撑跨项目 `⌘K` 全文秒级检索。
+pub async fn index_session_summary(
+    config_dir: &Path,
+    root: &Path,
+    provider: &str,
+    session_id: &str,
+    title: &str,
+    cwd: Option<&str>,
+    updated_ms: f64,
+    summary_text: &str,
+) -> Result<(), String> {
+    let mut conn = open_rw(config_dir).await?;
+    let rk = root_key(root);
+    sqlx::query(
+        "INSERT INTO workbench_sessions (root_key, provider, session_id, title, cwd, updated_ms, in_use, summary_text) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7) \
+         ON CONFLICT(root_key, provider, session_id) DO UPDATE SET \
+           title = excluded.title, \
+           cwd = COALESCE(excluded.cwd, workbench_sessions.cwd), \
+           updated_ms = excluded.updated_ms, \
+           summary_text = excluded.summary_text",
+    )
+    .bind(&rk)
+    .bind(provider)
+    .bind(session_id)
+    .bind(title)
+    .bind(cwd)
+    .bind(updated_ms)
+    .bind(summary_text)
+    .execute(&mut conn)
+    .await
+    .map_err(|e| format!("index session summary: {e}"))?;
+
+    let _ = sqlx::query("DELETE FROM workbench_sessions_fts WHERE provider = ?1 AND session_id = ?2")
+        .bind(provider)
+        .bind(session_id)
+        .execute(&mut conn)
+        .await;
+    let _ = sqlx::query(
+        "INSERT INTO workbench_sessions_fts (provider, session_id, title, cwd, summary_text) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(provider)
+    .bind(session_id)
+    .bind(title)
+    .bind(cwd.unwrap_or(""))
+    .bind(summary_text)
+    .execute(&mut conn)
+    .await;
+    let _ = conn.close().await;
+    Ok(())
+}
+
+/// 使用 SQLite FTS5 跨项目检索所有历史会话标题与正文片段（若查询含特殊符号则自动回退安全 LIKE）。
+pub async fn search_sessions(
+    config_dir: &Path,
+    query: &str,
+    include_deleted: bool,
+    limit: usize,
+) -> Vec<SessionSearchHit> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(mut conn) = open_rw(config_dir).await else {
+        return Vec::new();
+    };
+    let cap = (limit.clamp(1, 200)) as i64;
+    let fts_query =
+        trimmed.split_whitespace().map(|w| format!("\"{}\"", w.replace('"', "\"\""))).collect::<Vec<_>>().join(" AND ");
+
+    let fts_sql = if include_deleted {
+        "SELECT ws.provider, ws.session_id, ws.title, snippet(workbench_sessions_fts, 4, '[', ']', '…', 14), ws.cwd, ws.updated_ms, ws.deleted_ms \
+         FROM workbench_sessions_fts \
+         JOIN workbench_sessions ws ON ws.provider = workbench_sessions_fts.provider AND ws.session_id = workbench_sessions_fts.session_id \
+         WHERE workbench_sessions_fts MATCH ?1 \
+         ORDER BY ws.updated_ms DESC LIMIT ?2"
+    } else {
+        "SELECT ws.provider, ws.session_id, ws.title, snippet(workbench_sessions_fts, 4, '[', ']', '…', 14), ws.cwd, ws.updated_ms, ws.deleted_ms \
+         FROM workbench_sessions_fts \
+         JOIN workbench_sessions ws ON ws.provider = workbench_sessions_fts.provider AND ws.session_id = workbench_sessions_fts.session_id \
+         WHERE workbench_sessions_fts MATCH ?1 AND ws.deleted_ms IS NULL \
+         ORDER BY ws.updated_ms DESC LIMIT ?2"
+    };
+
+    let rows = match sqlx::query(fts_sql).bind(&fts_query).bind(cap).fetch_all(&mut conn).await {
+        Ok(r) if !r.is_empty() => r,
+        _ => {
+            let like = format!("%{}%", trimmed.replace('%', "\\%").replace('_', "\\_"));
+            let like_sql = if include_deleted {
+                "SELECT provider, session_id, title, substr(summary_text, 1, 160), cwd, updated_ms, deleted_ms \
+                 FROM workbench_sessions \
+                 WHERE title LIKE ?1 ESCAPE '\\' OR summary_text LIKE ?1 ESCAPE '\\' OR session_id LIKE ?1 ESCAPE '\\' \
+                 ORDER BY updated_ms DESC LIMIT ?2"
+            } else {
+                "SELECT provider, session_id, title, substr(summary_text, 1, 160), cwd, updated_ms, deleted_ms \
+                 FROM workbench_sessions \
+                 WHERE deleted_ms IS NULL AND (title LIKE ?1 ESCAPE '\\' OR summary_text LIKE ?1 ESCAPE '\\' OR session_id LIKE ?1 ESCAPE '\\') \
+                 ORDER BY updated_ms DESC LIMIT ?2"
+            };
+            sqlx::query(like_sql).bind(&like).bind(cap).fetch_all(&mut conn).await.unwrap_or_default()
+        }
+    };
+    let _ = conn.close().await;
+
+    rows.into_iter()
+        .map(|row| SessionSearchHit {
+            provider: row.try_get::<String, _>(0).unwrap_or_default(),
+            session_id: row.try_get::<String, _>(1).unwrap_or_default(),
+            title: row.try_get::<String, _>(2).unwrap_or_default(),
+            snippet: row.try_get::<String, _>(3).unwrap_or_default(),
+            cwd: row.try_get::<Option<String>, _>(4).ok().flatten(),
+            updated_ms: row.try_get::<f64, _>(5).unwrap_or(0.0),
+            is_live: false,
+            deleted_ms: row.try_get::<Option<f64>, _>(6).ok().flatten(),
+        })
+        .collect()
+}
+
+/// 读取全局快捷消息片段列表（按 `sort_order` 排序）。
+pub async fn load_quick_messages(config_dir: &Path) -> Result<Vec<QuickMessage>, String> {
+    let mut conn = open_rw(config_dir).await?;
+    let rows =
+        sqlx::query("SELECT id, title, content, sort_order FROM quick_messages ORDER BY sort_order ASC, title ASC")
+            .fetch_all(&mut conn)
+            .await
+            .map_err(|e| format!("load quick messages: {e}"))?;
+    let _ = conn.close().await;
+    Ok(rows
+        .into_iter()
+        .map(|row| QuickMessage {
+            id: row.try_get(0).unwrap_or_default(),
+            title: row.try_get(1).unwrap_or_default(),
+            content: row.try_get(2).unwrap_or_default(),
+            sort_order: row.try_get(3).unwrap_or(0),
+        })
+        .collect())
+}
+
+/// 全量替换保存快捷消息片段库（支持拖拽排序后批量落盘）。
+pub async fn save_quick_messages(config_dir: &Path, items: &[QuickMessage]) -> Result<(), String> {
+    let mut conn = open_rw(config_dir).await?;
+    let mut tx = conn.begin().await.map_err(|e| format!("begin quick messages tx: {e}"))?;
+    sqlx::query("DELETE FROM quick_messages")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("clear quick messages: {e}"))?;
+    for (idx, item) in items.iter().enumerate() {
+        let title = item.title.trim();
+        let content = item.content.trim();
+        if title.is_empty() || content.is_empty() {
+            continue;
+        }
+        sqlx::query("INSERT INTO quick_messages (id, title, content, sort_order) VALUES (?1, ?2, ?3, ?4)")
+            .bind(&item.id)
+            .bind(title)
+            .bind(content)
+            .bind(idx as i32)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("insert quick message: {e}"))?;
+    }
+    tx.commit().await.map_err(|e| format!("commit quick messages: {e}"))?;
+    let _ = conn.close().await;
+    Ok(())
+}
+
+/// 软删除 / 恢复已索引的外部 CLI 会话：把 `deleted_ms` 写回 SQLite，
+/// 让 `⌘K` 全库检索与前端侧栏对「已删除」状态保持一致（无损可恢复）。
+pub async fn set_session_deleted(
+    config_dir: &Path,
+    provider: &str,
+    session_id: &str,
+    deleted: bool,
+) -> Result<(), String> {
+    let mut conn = open_rw(config_dir).await?;
+    let deleted_ms: Option<f64> = if deleted {
+        Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as f64)
+                .unwrap_or(0.0),
+        )
+    } else {
+        None
+    };
+    sqlx::query("UPDATE workbench_sessions SET deleted_ms = ?1 WHERE provider = ?2 AND session_id = ?3")
+        .bind(deleted_ms)
+        .bind(provider)
+        .bind(session_id)
+        .execute(&mut conn)
+        .await
+        .map_err(|e| format!("set workbench session deleted: {e}"))?;
     let _ = conn.close().await;
     Ok(())
 }
@@ -192,5 +437,41 @@ mod tests {
         assert_eq!(list[0].title, "Fix auth flow");
         assert_eq!(list[1].session_id, "s-2");
         assert!(list[1].in_use);
+
+        // 索引内容并验证 FTS5 跨项目毫秒检索与快捷消息存取
+        index_session_summary(
+            dir.path(),
+            &root,
+            "claude",
+            "s-1",
+            "Fix auth flow",
+            Some(&root.to_string_lossy()),
+            1700000002000.0,
+            "Updated PKCE verifier token rotation handler",
+        )
+        .await
+        .unwrap();
+        let hits = search_sessions(dir.path(), "PKCE", false, 10).await;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, "s-1");
+
+        // 软删除写回 SQLite：默认检索立即隐藏，仍可带「包含已删除」无损打捞并恢复。
+        set_session_deleted(dir.path(), "claude", "s-1", true).await.unwrap();
+        assert!(search_sessions(dir.path(), "PKCE", false, 10).await.is_empty());
+        let deleted_hits = search_sessions(dir.path(), "PKCE", true, 10).await;
+        assert_eq!(deleted_hits.len(), 1);
+        assert!(deleted_hits[0].deleted_ms.is_some());
+        set_session_deleted(dir.path(), "claude", "s-1", false).await.unwrap();
+        assert_eq!(search_sessions(dir.path(), "PKCE", false, 10).await.len(), 1);
+
+        let quick = vec![QuickMessage {
+            id: "qm-1".into(),
+            title: "Review PR".into(),
+            content: "Please review for regressions".into(),
+            sort_order: 0,
+        }];
+        save_quick_messages(dir.path(), &quick).await.unwrap();
+        let loaded_qm = load_quick_messages(dir.path()).await.unwrap();
+        assert_eq!(loaded_qm, quick);
     }
 }

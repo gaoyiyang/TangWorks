@@ -50,6 +50,17 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
     autoCleanWorktrees: true,
     maxDirtyWorktrees: 5,
   },
+  collab: {
+    enabled: true,
+    delegationEnabled: true,
+    delegationDepthLimit: 1,
+    delegationCacheMb: 512,
+    feedbackEnabled: true,
+    askEnabled: true,
+    sessionsEnabled: true,
+    autoApproveCollabTools: true,
+  },
+  chatMaxWidthPx: null,
 };
 
 export function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
@@ -60,6 +71,10 @@ export function resolveAgentSettings(s: AgentSettings | null | undefined): Resol
     automations: {
       ...AGENT_SETTINGS_DEFAULTS.automations,
       ...Object.fromEntries(Object.entries(s?.automations ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    collab: {
+      ...AGENT_SETTINGS_DEFAULTS.collab,
+      ...Object.fromEntries(Object.entries(s?.collab ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     },
   };
 }

@@ -41,7 +41,7 @@ function PermissionAnswers({ task, entry, className }: { task: RowTask; entry: P
     <span className={className}>
       {entry.options.length ? (
         entry.options.map((o) => {
-          const { label, variant } = permissionOption(o, !!command);
+          const { label, scope, variant } = permissionOption(o, !!command);
           return (
             <Button
               key={o.id}
@@ -49,11 +49,12 @@ function PermissionAnswers({ task, entry, className }: { task: RowTask; entry: P
               className={styles.permissionOption}
               size="small"
               aria-label={label}
-              title={o.name}
+              title={`${o.name} · ${scope}`}
               disabled={busy}
               onClick={() => answer(o.id)}
             >
               <span className={styles.permissionOptionLabel}>{label}</span>
+              <span className={styles.permissionScope}>{scope}</span>
             </Button>
           );
         })

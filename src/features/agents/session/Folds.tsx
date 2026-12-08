@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 
 /** Set while Find in Conversation is open: folded sections render their content, so it is found. */
@@ -12,6 +12,13 @@ export const OpenFolds = createContext<Map<string, boolean> | null>(null);
 
 /** Puts a section's header back at `top` (viewport px) after the reader opened or closed it (`Stream`). */
 export const KeepFoldHeader = createContext<((header: HTMLElement, top: number) => void) | null>(null);
+
+const FoldCollapseContext = createContext<(() => void) | null>(null);
+
+/** Collapses the enclosing `<Fold>` from an inner control (e.g. a bottom Collapse button). */
+export function useCollapseFold() {
+  return useContext(FoldCollapseContext);
+}
 
 /**
  * A collapsed section that renders its content only once opened: most of a long conversation
@@ -39,11 +46,24 @@ export function Fold({
   const keepHeader = useContext(KeepFoldHeader);
   const [expanded, setExpanded] = useState(() => !!open || !!defaultOpen || (!!id && !!remembered?.get(id)));
   const ref = useRef<HTMLDetailsElement>(null);
-  const remember = (now: boolean) => {
-    if (!id || !remembered) return;
-    if (now) remembered.set(id, true);
-    else remembered.delete(id);
-  };
+  const remember = useCallback(
+    (now: boolean) => {
+      if (!id || !remembered) return;
+      if (now) remembered.set(id, true);
+      else remembered.delete(id);
+    },
+    [id, remembered],
+  );
+  // Context value is memoised: it only changes when the fold identity or header keeper changes.
+  const collapse = useCallback(() => {
+    const details = ref.current;
+    const header = details?.querySelector(":scope > summary");
+    const top = header instanceof HTMLElement ? header.getBoundingClientRect().top : null;
+    if (details) details.open = false;
+    remember(false);
+    flushSync(() => setExpanded(false));
+    if (header instanceof HTMLElement && top !== null) keepHeader?.(header, top);
+  }, [keepHeader, remember]);
   return (
     <details
       ref={ref}
@@ -71,7 +91,9 @@ export function Fold({
       }}
     >
       {summary}
-      {(expanded || open || always) && children}
+      {(expanded || open || always) && (
+        <FoldCollapseContext.Provider value={collapse}>{children}</FoldCollapseContext.Provider>
+      )}
     </details>
   );
 }
