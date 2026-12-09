@@ -132,6 +132,10 @@ export function SessionSearchPalette({ open, onClose, onOpen }: SessionSearchPal
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
+              // The debounce is about to fetch new hits; never let Enter open an old row.
+              requestSeq.current += 1;
+              setHits([]);
+              setActive(0);
               setLoading(e.target.value.trim().length > 0);
             }}
             onKeyDown={onKeyDown}
@@ -151,6 +155,7 @@ export function SessionSearchPalette({ open, onClose, onOpen }: SessionSearchPal
               requestSeq.current += 1;
               setHits([]);
               setActive(0);
+              setLoading(query.trim().length > 0);
             }}
           >
             <Icon name="trash" size={13} />

@@ -21,6 +21,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { choosePath } from "@/platform/choosePath";
+import { useEditorPrefs } from "@/platform/editorSettings";
 import type {
   AgentTask,
   Branch,
@@ -517,6 +518,9 @@ export function TangWorksWorkbenchView() {
   const setRightInspectorOpen = useWorkbenchGroups((s) => s.setRightInspectorOpen);
   const setRightInspectorWidth = useWorkbenchGroups((s) => s.setRightInspectorWidth);
   const tabMultipleRows = useWorkbenchGroups((s) => s.tabMultipleRows);
+  // The tab strip inherits the editor setting until the workbench overrides it, so the
+  // toggle must flip the value actually in effect, not `null` read as false.
+  const editorTabMultipleRows = useEditorPrefs().tabs.multipleRows;
   const setTabMultipleRows = useWorkbenchGroups((s) => s.setTabMultipleRows);
   const gridRef = useRef<HTMLDivElement>(null);
   const centerRef = useRef<HTMLElement>(null);
@@ -1039,6 +1043,7 @@ export function TangWorksWorkbenchView() {
           .filter(
             (t) =>
               (showArchivedSessions || t.status !== "archived") &&
+              (showDeletedSessions || t.deletedMs == null) &&
               (normPath(t.cwd) === wtKey ||
                 (wt.main && normPath(t.projectRoot) === wtKey && !tasksByPath.has(normPath(t.cwd)))),
           )
@@ -1184,7 +1189,7 @@ export function TangWorksWorkbenchView() {
       for (const wt of proj.worktrees) {
         for (const ext of wt.externalSessions) {
           const extKey = `${ext.provider}:${ext.sessionId}`;
-          if (deletedExtSet.has(extKey)) continue;
+          if (deletedExtSet.has(extKey) && !showDeletedSessions) continue;
           const archived = archivedExtSet.has(extKey);
           if (!showArchivedSessions && archived) continue;
           items.push({
@@ -4252,7 +4257,7 @@ export function TangWorksWorkbenchView() {
                 return task ? buildLiveTaskContextMenu(task, { fromTab: true }) : [];
               }}
               multipleRows={tabMultipleRows ?? undefined}
-              onToggleMultipleRows={() => setTabMultipleRows(!(tabMultipleRows ?? false))}
+              onToggleMultipleRows={() => setTabMultipleRows(!(tabMultipleRows ?? editorTabMultipleRows))}
             />
           </div>
         </div>

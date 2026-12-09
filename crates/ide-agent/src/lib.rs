@@ -2752,14 +2752,18 @@ impl AgentManager {
         };
         let total = turn_starts(&source.state.lock().history.conversation.main.entries).len() as u32;
         let keep = turns.unwrap_or(total).min(total);
-        let fork_meta = if keep < total {
+        let capabilities = live.as_ref().map(|l| l.capabilities).unwrap_or(source.state.lock().task.capabilities);
+        // Only an agent that advertises the JetBrains Air fork extension truncates the copy
+        // itself. Every other agent returns the whole conversation and needs the rollback.
+        let native_fork =
+            live.as_ref().is_some_and(|l| l.init.meta("/jetbrains/air/fork").and_then(Value::as_bool) == Some(true));
+        let fork_meta = if keep < total && native_fork {
             let s = source.state.lock();
             let entries = &s.history.conversation.main.entries;
             turn_starts(entries).get(keep as usize).copied().and_then(|cut| delegation::fork_target_meta(entries, cut))
         } else {
             None
         };
-        let capabilities = live.as_ref().map(|l| l.capabilities).unwrap_or(source.state.lock().task.capabilities);
         if !capabilities.fork || (keep < total && !capabilities.rollback) {
             return Err(IdeError::invalid("this agent can't copy a conversation from there"));
         }
@@ -2789,8 +2793,14 @@ impl AgentManager {
                             &roots,
                         );
                         params["sessionId"] = json!(live.session);
-                        if let Some(meta) = &fork_meta {
-                            params["_meta"] = meta.clone();
+                        if let Some(meta) = &fork_meta
+                            && let (Some(target), Some(source)) = (params["_meta"].as_object_mut(), meta.as_object())
+                        {
+                            // Keep the `openidea` MCP/skills/memory metadata written by
+                            // `session_params`; only add the fork fingerprint beside it.
+                            for (key, value) in source {
+                                target.insert(key.clone(), value.clone());
+                            }
                         }
                         params
                     },
@@ -2853,7 +2863,9 @@ impl AgentManager {
                 turn: None,
                 turns: Vec::new(),
                 subagents: s.history.conversation.saved_subagents(),
-                pending_rollback: total - keep,
+                // A fork that carried `_meta.jetbrains.air.fork` already starts at the kept
+                // point; only a fork the agent did not truncate needs a second rollback pass.
+                pending_rollback: if fork_meta.is_some() { 0 } else { total - keep },
                 title_renamed: s.title_renamed,
                 ephemeral: s.ephemeral,
                 pending_native_fork: codex_source.map(|source| ForkStart { source, target: None }),
@@ -3620,6 +3632,20 @@ impl AgentManager {
             .max_by(|a, b| a.updated_ms.total_cmp(&b.updated_ms))
     }
 
+    /// Whether `dir` may host a delegated turn: inside the caller's directory tree, or inside
+    /// a workspace root the user already opened and trusted.
+    fn delegation_working_dir_allowed(&self, caller_cwd: &Path, dir: &Path) -> bool {
+        let canon = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let target = canon(dir);
+        if target.starts_with(canon(caller_cwd)) {
+            return true;
+        }
+        let Some(hook) = self.shared.workspace_roots.read().clone() else {
+            return false;
+        };
+        hook().iter().any(|root| target.starts_with(canon(root)))
+    }
+
     /// Starts an asynchronous delegated sub-session for `caller` without blocking on completion.
     pub async fn start_delegation(
         &self,
@@ -3654,17 +3680,38 @@ impl AgentManager {
                         p.display()
                     )));
                 }
-                p
+                let dir = dunce::canonicalize(&p).unwrap_or(p);
+                // Never let a prompt point a subagent at an arbitrary directory outside the
+                // workspace the user opened: that would run tools where no trust was granted.
+                if !self.delegation_working_dir_allowed(&caller.cwd, &dir) {
+                    return Err(IdeError::invalid(format!(
+                        "`working_dir` must stay inside the calling session's directory or a trusted workspace root: {}",
+                        dir.display()
+                    )));
+                }
+                dir
             }
             None => caller.cwd.clone(),
         };
 
         // A completed subagent of this conversation can take the follow-up itself: continuing
-        // its session reuses both the sidebar row and the context it already built up.
-        if let Some(existing) = self.reusable_delegated_child(&caller.task_id, &agent_type, &dir) {
+        // its session reuses both the sidebar row and the context it already built up. The
+        // registry claims it before the turn starts, so parallel fan-outs never drive the same
+        // child concurrently and `finish_task` cannot race ahead of the registration.
+        if let Some(existing) = self.reusable_delegated_child(&caller.task_id, &agent_type, &dir)
+            && self.shared.delegation.try_claim_running(&existing.id, &caller.task_id, &agent_type)
+        {
             let prompt = AgentPrompt { text: prompt_trimmed.to_owned(), files: Vec::new(), images: Vec::new() };
-            self.prompt(&existing.id, prompt, false).await?;
-            self.shared.delegation.register_running(existing.id.clone(), caller.task_id.clone(), agent_type.clone());
+            if let Err(error) = self.prompt(&existing.id, prompt, false).await {
+                self.shared.delegation.finish_task(
+                    &existing.id,
+                    "failed",
+                    None,
+                    Some(error.message.clone()),
+                    self.shared.delegation_cache_cap_bytes(),
+                );
+                return Err(error);
+            }
             return Ok(delegation::running_report(existing.id, Some(agent_type), None));
         }
 
@@ -3679,7 +3726,7 @@ impl AgentManager {
             mcp_overrides: BTreeMap::new(),
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,
-            idle: false,
+            idle: true,
             ephemeral: false,
         };
 
@@ -3698,17 +3745,37 @@ impl AgentManager {
             )
             .await?;
 
+        if !self.shared.delegation.try_claim_running(&created.id, &caller.task_id, &agent_type) {
+            self.shared.delegation.finish_task(
+                &created.id,
+                "failed",
+                None,
+                Some("delegated task was claimed concurrently".into()),
+                self.shared.delegation_cache_cap_bytes(),
+            );
+            return Err(IdeError::invalid("delegated task was claimed concurrently"));
+        }
         if let Ok(child) = self.task(&created.id) {
-            let still_running = {
-                let mut s = child.state.lock();
-                s.task.delegation_call_id = Some(created.id.clone());
-                s.busy
-            };
+            child.state.lock().task.delegation_call_id = Some(created.id.clone());
+            if let Err(error) = self
+                .prompt(
+                    &created.id,
+                    AgentPrompt { text: prompt_trimmed.to_owned(), files: Vec::new(), images: Vec::new() },
+                    false,
+                )
+                .await
+            {
+                self.shared.delegation.finish_task(
+                    &created.id,
+                    "failed",
+                    None,
+                    Some(error.message.clone()),
+                    self.shared.delegation_cache_cap_bytes(),
+                );
+                return Err(error);
+            }
             child.emit_task();
             child.persist();
-            if still_running {
-                self.shared.delegation.register_running(created.id.clone(), caller.task_id.clone(), agent_type.clone());
-            }
         }
         Ok(delegation::running_report(created.id, Some(agent_type), None))
     }
@@ -3832,45 +3899,42 @@ impl AgentManager {
             (reports, wake)
         };
 
-        let (initial, any_ready) = snapshot();
         let Some(wait) = wait_ms else {
-            return Ok(initial);
+            return Ok(snapshot().0);
         };
-        if any_ready {
-            return Ok(initial);
-        }
-
         let notify = self.shared.delegation.notifier();
         let deadline =
             if wait == 0 { None } else { Some(tokio::time::Instant::now() + Duration::from_millis(wait.min(60_000))) };
 
         loop {
+            // Register before reading the snapshot. `notify_waiters()` keeps no permit, so a
+            // child finishing between the snapshot and the first poll would otherwise be lost.
             let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let (current, ready) = snapshot();
+            if ready {
+                return Ok(current);
+            }
             match deadline {
                 Some(dl) => {
-                    let now = tokio::time::Instant::now();
-                    if now >= dl {
-                        break;
+                    if tokio::time::Instant::now() >= dl {
+                        return Ok(current);
                     }
                     tokio::select! {
                         _ = cancel.cancelled() => return Err(IdeError::cancelled()),
-                        _ = tokio::time::sleep_until(dl) => break,
-                        _ = notified => {}
+                        _ = tokio::time::sleep_until(dl) => return Ok(current),
+                        _ = &mut notified => {}
                     }
                 }
                 None => {
                     tokio::select! {
                         _ = cancel.cancelled() => return Err(IdeError::cancelled()),
-                        _ = notified => {}
+                        _ = &mut notified => {}
                     }
                 }
             }
-            let (current, ready) = snapshot();
-            if ready {
-                return Ok(current);
-            }
         }
-        Ok(snapshot().0)
     }
 
     /// Cancels an active delegated task (`cancel_delegation`); returns completed output if already finished.
@@ -3931,23 +3995,47 @@ impl AgentManager {
             return Err(IdeError::invalid("not_resumable: delegated task is archived"));
         }
         if has_interrupted {
-            self.shared.delegation.register_running(task_id.to_owned(), parent_task_id.to_owned(), provider.clone());
-            self.resume(task_id)?;
+            if !self.shared.delegation.try_claim_running(task_id, parent_task_id, &provider) {
+                return Err(IdeError::invalid("not_resumable: delegated task is currently active"));
+            }
+            if let Err(error) = self.resume(task_id) {
+                self.shared.delegation.finish_task(
+                    task_id,
+                    "failed",
+                    None,
+                    Some(error.message.clone()),
+                    self.shared.delegation_cache_cap_bytes(),
+                );
+                return Err(error);
+            }
             return Ok(delegation::running_report(task_id.to_owned(), Some(provider), None));
         }
         let was_canceled = self.shared.delegation.get_completed(task_id).is_some_and(|c| c.status == "canceled");
         if was_canceled && has_session {
-            self.shared.delegation.register_running(task_id.to_owned(), parent_task_id.to_owned(), provider.clone());
-            self.prompt(
-                task_id,
-                AgentPrompt {
-                    text: "Continue and finish the interrupted task.".into(),
-                    files: Vec::new(),
-                    images: Vec::new(),
-                },
-                false,
-            )
-            .await?;
+            if !self.shared.delegation.try_claim_running(task_id, parent_task_id, &provider) {
+                return Err(IdeError::invalid("not_resumable: delegated task is currently active"));
+            }
+            if let Err(error) = self
+                .prompt(
+                    task_id,
+                    AgentPrompt {
+                        text: "Continue and finish the interrupted task.".into(),
+                        files: Vec::new(),
+                        images: Vec::new(),
+                    },
+                    false,
+                )
+                .await
+            {
+                self.shared.delegation.finish_task(
+                    task_id,
+                    "failed",
+                    None,
+                    Some(error.message.clone()),
+                    self.shared.delegation_cache_cap_bytes(),
+                );
+                return Err(error);
+            }
             return Ok(delegation::running_report(task_id.to_owned(), Some(provider), None));
         }
         Err(IdeError::invalid("not_resumable: only canceled or interrupted delegated tasks can be resumed"))
@@ -4189,13 +4277,26 @@ impl AgentManager {
     /// Detaches an `Ask` or `Delegation` child session so it becomes a standalone top-level conversation.
     pub fn detach_subsession(&self, id: &str) -> IdeResult<AgentTask> {
         let task = self.task(id)?;
-        let snapshot = {
+        let (snapshot, was_delegation) = {
             let mut s = task.state.lock();
+            let was_delegation = s.task.relation == TaskRelation::Delegation;
             s.task.parent_task_id = None;
+            s.task.parent_tool_use_id = None;
             s.task.relation = TaskRelation::Standalone;
+            s.task.delegation_call_id = None;
+            s.task.delegation_depth = 0;
             s.task.updated_ms = now_ms();
-            s.snapshot()
+            (s.snapshot(), was_delegation)
         };
+        if was_delegation {
+            self.shared.delegation.finish_task(
+                id,
+                "canceled",
+                None,
+                Some("Detached into a standalone session".into()),
+                self.shared.delegation_cache_cap_bytes(),
+            );
+        }
         task.persist();
         task.emit_task();
         Ok(snapshot)
@@ -4225,6 +4326,30 @@ impl AgentManager {
     /// Marks a session as soft-deleted (`deleted_ms = Some(now)`) so it hides from active trees but stays recoverable.
     pub fn soft_delete_task(&self, id: &str) -> IdeResult<AgentTask> {
         let task = self.task(id)?;
+        // A deleted session must not keep a turn or delegated children running in the
+        // background: cancel them exactly as a hard delete does.
+        for child_id in self.shared.delegation.running_children_of(id) {
+            if let Ok(child) = self.task(&child_id) {
+                child.cancel();
+            }
+            self.shared.delegation.finish_task(
+                &child_id,
+                "canceled",
+                None,
+                Some("Parent conversation deleted".into()),
+                self.shared.delegation_cache_cap_bytes(),
+            );
+        }
+        if task.state.lock().task.relation == TaskRelation::Delegation {
+            self.shared.delegation.finish_task(
+                id,
+                "canceled",
+                None,
+                Some("Delegated task deleted".into()),
+                self.shared.delegation_cache_cap_bytes(),
+            );
+        }
+        task.kill();
         let snapshot = {
             let mut s = task.state.lock();
             let now = now_ms();
@@ -4257,7 +4382,19 @@ impl AgentManager {
             return Err(IdeError::invalid("target project directory does not exist"));
         }
         let task = self.task(id)?;
+        let (busy, local) = {
+            let s = task.state.lock();
+            (s.busy, s.task.isolation == Isolation::Local)
+        };
+        if busy {
+            return Err(IdeError::invalid("wait until the agent is done before moving the session"));
+        }
         let canon = dunce::canonicalize(&new_root).unwrap_or(new_root);
+        // The live agent process keeps its original working directory, so a moved local
+        // session must reconnect on the next turn; otherwise its files and metadata split.
+        if local {
+            task.kill();
+        }
         let snapshot = {
             let mut s = task.state.lock();
             s.task.project_root = Some(IpcPath(canon.clone()));
@@ -8671,11 +8808,17 @@ fn stdio_mcp_env(session_nonce: Option<&str>) -> Vec<Value> {
 
 fn last_assistant_reply(entries: &[AgentEntry]) -> Option<String> {
     for entry in entries.iter().rev() {
-        if let AgentEntry::Agent { text } = entry {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
+        match entry {
+            AgentEntry::Agent { text } => {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
             }
+            // A steered message joins the running turn; a normal one starts a new turn. Never
+            // hand the parent an answer from a previous delegation.
+            AgentEntry::User { steered: false, .. } => return None,
+            _ => {}
         }
     }
     None

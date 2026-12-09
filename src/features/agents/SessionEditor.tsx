@@ -156,6 +156,9 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const [widthOverride, setWidthOverride] = useState<number | null>(null);
   const [widthDragging, setWidthDragging] = useState(false);
   const widthRef = useRef<number | null>(null);
+  /** 拖动分栏时挂在 window 上的监听清理器；组件卸载时必须执行。 */
+  const widthDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => widthDragCleanupRef.current?.(), []);
   const conversationWidth = fitWindowWidth
     ? null
     : (widthOverride ?? (chatMaxWidthPx && chatMaxWidthPx > 0 ? chatMaxWidthPx : null));
@@ -186,17 +189,24 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
       root.style.setProperty("--agent-conversation-width", `${next}px`);
     };
     const finish = (commit: boolean) => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", cancel);
-      if (handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId);
+      cleanup();
       setWidthDragging(false);
       const value = widthRef.current;
       widthRef.current = null;
       if (commit && value != null) persistConversationWidth(value);
     };
+    function cleanup() {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      if (handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId);
+      widthDragCleanupRef.current = null;
+    }
     const up = () => finish(true);
     const cancel = () => finish(false);
+    // A previous drag can still own window listeners if a new one starts before pointerup.
+    widthDragCleanupRef.current?.();
+    widthDragCleanupRef.current = cleanup;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", cancel);

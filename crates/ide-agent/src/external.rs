@@ -11,7 +11,7 @@ use super::native::claude::history;
 use parking_lot::Mutex;
 use serde::Serialize;
 use specta::Type;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -1166,7 +1166,18 @@ fn scan_opencode_sessions(home: &Path, all: &mut Vec<ExternalSession>) {
             });
         }
     }
+    // The database is authoritative; the legacy storage JSON files often still hold the
+    // same sessions. Keep one row per session id, preferring the database copy.
+    let start = all.len();
     scan_json_dir_provider(&base.join("storage").join("session"), "opencode", 3, all);
+    let mut seen: HashSet<String> =
+        all[..start].iter().filter(|s| s.provider == "opencode").map(|s| s.session_id.clone()).collect();
+    let legacy: Vec<ExternalSession> = all.drain(start..).collect();
+    for session in legacy {
+        if seen.insert(session.session_id.clone()) {
+            all.push(session);
+        }
+    }
 }
 
 async fn read_opencode_rows(db_path: &Path) -> Vec<(String, String, Option<String>, f64)> {
@@ -1252,8 +1263,11 @@ fn scan_json_dir_provider(dir: &Path, provider: &str, depth: usize, all: &mut Ve
 
 fn parse_generic_session_file(path: &Path, provider: &str) -> Option<ExternalSession> {
     let file = std::fs::File::open(path).ok()?;
-    let mut head = String::new();
-    std::io::BufReader::new(file).take(16 * 1024).read_to_string(&mut head).ok()?;
+    let mut head_bytes = Vec::new();
+    std::io::BufReader::new(file).take(16 * 1024).read_to_end(&mut head_bytes).ok()?;
+    // Truncating at 16 KB can split a multi-byte character; lossy decoding keeps the whole
+    // file readable instead of silently dropping a Chinese/emoji session.
+    let head = String::from_utf8_lossy(&head_bytes);
     let fallback_id = path.file_stem()?.to_string_lossy().into_owned();
     let first_json = serde_json::from_str::<serde_json::Value>(&head)
         .ok()
@@ -1271,7 +1285,10 @@ fn parse_generic_session_file(path: &Path, provider: &str) -> Option<ExternalSes
         .and_then(serde_json::Value::as_str)
         .map(short)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("{provider} session {}", &session_id[..session_id.len().min(8)]));
+        .unwrap_or_else(|| {
+            let short_id: String = session_id.chars().take(8).collect();
+            format!("{provider} session {short_id}")
+        });
     let cwd = first_json
         .as_ref()
         .and_then(|v| v.get("cwd").or_else(|| v.get("directory")).or_else(|| v.get("projectPath")))
@@ -1305,6 +1322,16 @@ mod tests {
     fn claude_user(uuid: &str, text: &str) -> serde_json::Value {
         json!({"type": "user", "uuid": uuid, "parentUuid": null,
             "message": {"role": "user", "content": text}, "cwd": "/work/app"})
+    }
+
+    #[test]
+    fn generic_session_fallback_title_handles_non_ascii_ids() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("重构登录流程.json");
+        std::fs::write(&path, r#"{"sessionId":"重构登录流程会话"}"#).unwrap();
+        let session = parse_generic_session_file(&path, "opencode").expect("a readable session");
+        // Slicing the old byte index panicked in the middle of a CJK character.
+        assert_eq!(session.title, "opencode session 重构登录流程会话");
     }
 
     #[test]

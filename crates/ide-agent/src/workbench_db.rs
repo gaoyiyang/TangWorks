@@ -54,6 +54,25 @@ async fn ensure_schema(conn: &mut sqlx::SqliteConnection) -> Result<(), String> 
     ] {
         let _ = sqlx::raw_sql(col).execute(&mut *conn).await;
     }
+    // Older databases created before FTS5 existed have rows but no index. Backfill once per
+    // store: `user_version` keeps the full-table scan out of every search's open.
+    let version = sqlx::query_scalar::<_, i64>("PRAGMA user_version").fetch_one(&mut *conn).await.unwrap_or(0);
+    if version < 1 {
+        let backfilled = sqlx::raw_sql(
+            "INSERT INTO workbench_sessions_fts (provider, session_id, title, cwd, summary_text) \
+             SELECT ws.provider, ws.session_id, MAX(ws.title), MAX(COALESCE(ws.cwd, '')), MAX(ws.summary_text) \
+             FROM workbench_sessions ws \
+             WHERE NOT EXISTS ( \
+               SELECT 1 FROM workbench_sessions_fts f WHERE f.provider = ws.provider AND f.session_id = ws.session_id \
+             ) \
+             GROUP BY ws.provider, ws.session_id",
+        )
+        .execute(&mut *conn)
+        .await;
+        if backfilled.is_ok() {
+            let _ = sqlx::raw_sql("PRAGMA user_version = 1").execute(&mut *conn).await;
+        }
+    }
     Ok(())
 }
 
@@ -183,13 +202,16 @@ pub async fn save_sessions_for_roots(
                 .bind(&s.session_id)
                 .execute(&mut *tx)
                 .await;
+            // Rebuild from the main row so a rescan does not wipe a body summary indexed
+            // by the live session watcher or a previous import.
             let _ = sqlx::query(
-                "INSERT INTO workbench_sessions_fts (provider, session_id, title, cwd, summary_text) VALUES (?1, ?2, ?3, ?4, '')",
+                "INSERT INTO workbench_sessions_fts (provider, session_id, title, cwd, summary_text) \
+                 SELECT provider, session_id, title, COALESCE(cwd, ''), summary_text \
+                 FROM workbench_sessions WHERE root_key = ?1 AND provider = ?2 AND session_id = ?3",
             )
+            .bind(&rk)
             .bind(&s.provider)
             .bind(&s.session_id)
-            .bind(&s.title)
-            .bind(s.cwd.as_deref().unwrap_or(""))
             .execute(&mut *tx)
             .await;
         }
@@ -213,12 +235,15 @@ pub async fn index_session_summary(
 ) -> Result<(), String> {
     let mut conn = open_rw(config_dir).await?;
     let rk = root_key(root);
+    // One transaction: a failure between the row upsert and the FTS rebuild must not leave
+    // the search index pointing at a session row that was deleted or vice versa.
+    let mut tx = conn.begin().await.map_err(|e| format!("begin session summary tx: {e}"))?;
     // A live task can move to another project; its old row must not stay behind as a
     // second search hit with the same provider/session.
     let _ = sqlx::query("DELETE FROM workbench_sessions WHERE provider = ?1 AND session_id = ?2")
         .bind(provider)
         .bind(session_id)
-        .execute(&mut conn)
+        .execute(&mut *tx)
         .await;
     sqlx::query(
         "INSERT INTO workbench_sessions (root_key, provider, session_id, title, cwd, updated_ms, in_use, summary_text) \
@@ -236,14 +261,14 @@ pub async fn index_session_summary(
     .bind(cwd)
     .bind(updated_ms)
     .bind(summary_text)
-    .execute(&mut conn)
+    .execute(&mut *tx)
     .await
     .map_err(|e| format!("index session summary: {e}"))?;
 
     let _ = sqlx::query("DELETE FROM workbench_sessions_fts WHERE provider = ?1 AND session_id = ?2")
         .bind(provider)
         .bind(session_id)
-        .execute(&mut conn)
+        .execute(&mut *tx)
         .await;
     let _ = sqlx::query(
         "INSERT INTO workbench_sessions_fts (provider, session_id, title, cwd, summary_text) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -253,8 +278,9 @@ pub async fn index_session_summary(
     .bind(title)
     .bind(cwd.unwrap_or(""))
     .bind(summary_text)
-    .execute(&mut conn)
+    .execute(&mut *tx)
     .await;
+    tx.commit().await.map_err(|e| format!("commit session summary tx: {e}"))?;
     let _ = conn.close().await;
     Ok(())
 }
@@ -287,55 +313,80 @@ pub async fn search_sessions(
         return Vec::new();
     };
     let cap = (limit.clamp(1, 200)) as i64;
-    let fts_query =
-        trimmed.split_whitespace().map(|w| format!("\"{}\"", w.replace('"', "\"\""))).collect::<Vec<_>>().join(" AND ");
+    let fts_query = trimmed
+        .split_whitespace()
+        .map(|word| format!("\"{}\"*", word.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" AND ");
 
     let fts_sql = if include_deleted {
-        "SELECT ws.provider, ws.session_id, ws.title, snippet(workbench_sessions_fts, 4, '[', ']', '…', 14), ws.cwd, ws.updated_ms, ws.deleted_ms \
+        "WITH one AS ( \
+           SELECT provider, session_id, title, cwd, updated_ms, deleted_ms, \
+                  ROW_NUMBER() OVER (PARTITION BY provider, session_id ORDER BY (deleted_ms IS NULL) DESC, updated_ms DESC) AS rn \
+           FROM workbench_sessions) \
+         SELECT one.provider, one.session_id, one.title, snippet(workbench_sessions_fts, 4, '[', ']', '…', 14), one.cwd, one.updated_ms, one.deleted_ms \
          FROM workbench_sessions_fts \
-         JOIN workbench_sessions ws ON ws.provider = workbench_sessions_fts.provider AND ws.session_id = workbench_sessions_fts.session_id \
+         JOIN one ON one.provider = workbench_sessions_fts.provider AND one.session_id = workbench_sessions_fts.session_id AND one.rn = 1 \
          WHERE workbench_sessions_fts MATCH ?1 \
-         ORDER BY ws.updated_ms DESC LIMIT ?2"
+         ORDER BY one.updated_ms DESC LIMIT ?2"
     } else {
-        "SELECT ws.provider, ws.session_id, ws.title, snippet(workbench_sessions_fts, 4, '[', ']', '…', 14), ws.cwd, ws.updated_ms, ws.deleted_ms \
+        "WITH one AS ( \
+           SELECT provider, session_id, title, cwd, updated_ms, deleted_ms, \
+                  ROW_NUMBER() OVER (PARTITION BY provider, session_id ORDER BY (deleted_ms IS NULL) DESC, updated_ms DESC) AS rn \
+           FROM workbench_sessions) \
+         SELECT one.provider, one.session_id, one.title, snippet(workbench_sessions_fts, 4, '[', ']', '…', 14), one.cwd, one.updated_ms, one.deleted_ms \
          FROM workbench_sessions_fts \
-         JOIN workbench_sessions ws ON ws.provider = workbench_sessions_fts.provider AND ws.session_id = workbench_sessions_fts.session_id \
-         WHERE workbench_sessions_fts MATCH ?1 AND ws.deleted_ms IS NULL \
-         ORDER BY ws.updated_ms DESC LIMIT ?2"
+         JOIN one ON one.provider = workbench_sessions_fts.provider AND one.session_id = workbench_sessions_fts.session_id AND one.rn = 1 \
+         WHERE workbench_sessions_fts MATCH ?1 AND one.deleted_ms IS NULL \
+         ORDER BY one.updated_ms DESC LIMIT ?2"
     };
 
-    let rows = match sqlx::query(fts_sql).bind(&fts_query).bind(cap).fetch_all(&mut conn).await {
-        Ok(r) if !r.is_empty() => r,
-        _ => {
-            let like = format!("%{}%", trimmed.replace('%', "\\%").replace('_', "\\_"));
-            let like_sql = if include_deleted {
-                "SELECT provider, session_id, title, substr(summary_text, 1, 160), cwd, updated_ms, deleted_ms \
-                 FROM workbench_sessions \
-                 WHERE title LIKE ?1 ESCAPE '\\' OR summary_text LIKE ?1 ESCAPE '\\' OR session_id LIKE ?1 ESCAPE '\\' \
-                 ORDER BY updated_ms DESC LIMIT ?2"
-            } else {
-                "SELECT provider, session_id, title, substr(summary_text, 1, 160), cwd, updated_ms, deleted_ms \
-                 FROM workbench_sessions \
-                 WHERE deleted_ms IS NULL AND (title LIKE ?1 ESCAPE '\\' OR summary_text LIKE ?1 ESCAPE '\\' OR session_id LIKE ?1 ESCAPE '\\') \
-                 ORDER BY updated_ms DESC LIMIT ?2"
-            };
-            sqlx::query(like_sql).bind(&like).bind(cap).fetch_all(&mut conn).await.unwrap_or_default()
-        }
+    // FTS5's unicode61 tokenizer does not split CJK runs, and an exact token hit hides
+    // prefix/substring matches. Query both and merge by session instead of using LIKE only
+    // when FTS happens to return nothing.
+    let fts_rows = sqlx::query(fts_sql).bind(&fts_query).bind(cap * 2).fetch_all(&mut conn).await.unwrap_or_default();
+    let like = format!("%{}%", escape_like(trimmed));
+    let like_sql = if include_deleted {
+        "SELECT provider, session_id, title, substr(summary_text, 1, 160), cwd, updated_ms, deleted_ms \
+         FROM workbench_sessions \
+         WHERE title LIKE ?1 ESCAPE '\\' OR summary_text LIKE ?1 ESCAPE '\\' OR session_id LIKE ?1 ESCAPE '\\' OR cwd LIKE ?1 ESCAPE '\\' \
+         ORDER BY updated_ms DESC LIMIT ?2"
+    } else {
+        "SELECT provider, session_id, title, substr(summary_text, 1, 160), cwd, updated_ms, deleted_ms \
+         FROM workbench_sessions \
+         WHERE deleted_ms IS NULL AND (title LIKE ?1 ESCAPE '\\' OR summary_text LIKE ?1 ESCAPE '\\' OR session_id LIKE ?1 ESCAPE '\\' OR cwd LIKE ?1 ESCAPE '\\') \
+         ORDER BY updated_ms DESC LIMIT ?2"
     };
+    let like_rows = sqlx::query(like_sql).bind(&like).bind(cap * 2).fetch_all(&mut conn).await.unwrap_or_default();
     let _ = conn.close().await;
 
-    rows.into_iter()
-        .map(|row| SessionSearchHit {
-            provider: row.try_get::<String, _>(0).unwrap_or_default(),
-            session_id: row.try_get::<String, _>(1).unwrap_or_default(),
+    let mut hits: Vec<SessionSearchHit> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for row in fts_rows.into_iter().chain(like_rows) {
+        let provider = row.try_get::<String, _>(0).unwrap_or_default();
+        let session_id = row.try_get::<String, _>(1).unwrap_or_default();
+        if !seen.insert((provider.clone(), session_id.clone())) {
+            continue;
+        }
+        hits.push(SessionSearchHit {
+            provider,
+            session_id,
             title: row.try_get::<String, _>(2).unwrap_or_default(),
             snippet: row.try_get::<String, _>(3).unwrap_or_default(),
             cwd: row.try_get::<Option<String>, _>(4).ok().flatten(),
             updated_ms: row.try_get::<f64, _>(5).unwrap_or(0.0),
             is_live: false,
             deleted_ms: row.try_get::<Option<f64>, _>(6).ok().flatten(),
-        })
-        .collect()
+        });
+    }
+    hits.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+    hits.truncate(cap as usize);
+    hits
+}
+
+/// Escapes a user query for a SQL `LIKE ... ESCAPE '\'` pattern.
+fn escape_like(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
 }
 
 /// 读取全局快捷消息片段列表（按 `sort_order` 排序）。
@@ -474,6 +525,25 @@ mod tests {
         let hits = search_sessions(dir.path(), "PKCE", false, 10).await;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].session_id, "s-1");
+
+        // FTS5's unicode61 tokenizer keeps a whole CJK run as one token; search must still
+        // match a substring, and an English prefix must not hide prefix hits.
+        assert_eq!(search_sessions(dir.path(), "PKC", false, 10).await.len(), 1);
+        index_session_summary(
+            dir.path(),
+            &root,
+            "claude",
+            "s-3",
+            "中文会话",
+            Some(&root.to_string_lossy()),
+            1700000003000.0,
+            "修复登录流程与待办事项",
+        )
+        .await
+        .unwrap();
+        let cjk = search_sessions(dir.path(), "登录", false, 10).await;
+        assert_eq!(cjk.len(), 1);
+        assert_eq!(cjk[0].session_id, "s-3");
 
         // 软删除写回 SQLite：默认检索立即隐藏，仍可带「包含已删除」无损打捞并恢复。
         set_session_deleted(dir.path(), "claude", "s-1", true).await.unwrap();

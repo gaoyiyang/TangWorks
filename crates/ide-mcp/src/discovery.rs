@@ -197,8 +197,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = discovery_path(tmp.path());
         let ours = Discovery {
-            address: "100.92.72.95".parse().unwrap(),
-            port: 1234,
+            // Loopback with a closed port: `listening()` must not depend on the machine's
+            // network (a proxy can make any remote address look reachable).
+            address: "127.0.0.1".parse().unwrap(),
+            port: 1,
             token: "t".into(),
             pid: std::process::id(),
             version: "0.1.0".into(),

@@ -76,11 +76,31 @@ impl DelegationRegistry {
         self.notify.notify_waiters();
     }
 
-    pub fn register_running(&self, task_id: String, parent_task_id: String, agent_type: String) {
+    /// Registers a child as running only if no other delegation already claimed it. Two
+    /// concurrent fan-outs that picked the same idle child cannot both drive its turn.
+    pub fn try_claim_running(&self, task_id: &str, parent_task_id: &str, agent_type: &str) -> bool {
         let mut s = self.store.lock();
-        s.completed_by_id.remove(&task_id);
-        s.running.insert(task_id, RunningDelegation { parent_task_id, agent_type });
+        if s.running.contains_key(task_id) {
+            return false;
+        }
+        Self::drop_completed(&mut s, task_id);
+        s.running.insert(
+            task_id.to_owned(),
+            RunningDelegation { parent_task_id: parent_task_id.to_owned(), agent_type: agent_type.to_owned() },
+        );
+        drop(s);
         self.notify.notify_waiters();
+        true
+    }
+
+    fn drop_completed(s: &mut DelegationStore, task_id: &str) {
+        let Some(removed) = s.completed_by_id.remove(task_id) else { return };
+        if let Some(total) = s.bytes_by_parent.get_mut(&removed.parent_task_id) {
+            *total = total.saturating_sub(removed.byte_len);
+        }
+        if let Some(queue) = s.fifo_by_parent.get_mut(&removed.parent_task_id) {
+            queue.retain(|id| id != task_id);
+        }
     }
 
     pub fn finish_task(
@@ -240,15 +260,6 @@ pub(crate) fn is_auto_approved_collab_permission(params: &Value) -> bool {
     if let Some(s) = params.pointer("/toolCall/_meta/toolName").and_then(Value::as_str) {
         candidates.push(s);
     }
-    if let Some(s) = params.pointer("/toolCall/title").and_then(Value::as_str) {
-        candidates.push(s);
-    }
-    if let Some(s) = params.pointer("/toolCall/rawInput/_toolName").and_then(Value::as_str) {
-        candidates.push(s);
-    }
-    if let Some(s) = params.pointer("/title").and_then(Value::as_str) {
-        candidates.push(s);
-    }
 
     for raw in candidates {
         let trimmed = raw.trim();
@@ -262,9 +273,8 @@ pub(crate) fn is_auto_approved_collab_permission(params: &Value) -> bool {
 }
 
 fn is_exact_collab_tool_ref(candidate: &str, tool: &str) -> bool {
-    if candidate == tool {
-        return true;
-    }
+    // No bare-name match: any third-party tool could be named `ask_user_question`. The
+    // trusted names only come from the protocol's `_meta` and carry our server prefix.
     for prefix in [
         "mcp__tangworks-collab__",
         "mcp__tangworks_collab__",
@@ -400,10 +410,13 @@ mod tests {
             "_meta": { "toolName": "mcp__tangworks-collab__ask_user_question" }
         })));
         assert!(is_auto_approved_collab_permission(&json!({
-            "toolCall": { "title": "mcp__tangtools__get_agent_session" }
+            "toolCall": { "_meta": { "toolName": "mcp__tangtools__get_agent_session" } }
         })));
-        assert!(is_auto_approved_collab_permission(&json!({
+        assert!(!is_auto_approved_collab_permission(&json!({
             "title": "check_user_feedback"
+        })));
+        assert!(!is_auto_approved_collab_permission(&json!({
+            "toolCall": { "rawInput": { "_toolName": "check_user_feedback" } }
         })));
         // Arbitrary third-party server wrapping the name must NOT auto-approve!
         assert!(!is_auto_approved_collab_permission(&json!({
@@ -411,6 +424,9 @@ mod tests {
         })));
         assert!(!is_auto_approved_collab_permission(&json!({
             "toolCall": { "title": "delegate_to_agent" }
+        })));
+        assert!(!is_auto_approved_collab_permission(&json!({
+            "_meta": { "toolName": "check_user_feedback" }
         })));
     }
 
@@ -432,12 +448,26 @@ mod tests {
     #[test]
     fn fifo_cache_evicts_oldest_completed_entries_when_over_budget() {
         let reg = DelegationRegistry::new();
-        reg.register_running("t1".into(), "p1".into(), "codex".into());
-        reg.register_running("t2".into(), "p1".into(), "claude".into());
+        assert!(reg.try_claim_running("t1", "p1", "codex"));
+        assert!(reg.try_claim_running("t2", "p1", "claude"));
         reg.finish_task("t1", "completed", Some("a".repeat(60)), None, Some(100));
         reg.finish_task("t2", "completed", Some("b".repeat(60)), None, Some(100));
         assert!(reg.get_completed("t1").is_none());
         assert!(reg.get_completed("t2").is_some());
+    }
+
+    #[test]
+    fn claiming_a_child_is_exclusive_and_forgets_its_completed_bytes() {
+        let reg = DelegationRegistry::new();
+        assert!(reg.try_claim_running("t1", "p1", "codex"));
+        // A parallel fan-out that picked the same idle child must not drive it too.
+        assert!(!reg.try_claim_running("t1", "p1", "codex"));
+        reg.finish_task("t1", "completed", Some("x".repeat(80)), None, Some(100));
+        assert!(reg.get_completed("t1").is_some());
+
+        // Reusing the task removes the old result and its byte budget before the new turn.
+        assert!(reg.try_claim_running("t1", "p1", "codex"));
+        assert!(reg.get_completed("t1").is_none());
     }
 
     #[test]

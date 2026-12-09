@@ -162,16 +162,21 @@ pub(crate) fn is_workbench_root(config_dir: &Path, candidate: &Path) -> bool {
     if is_standalone_chat_root(config_dir, candidate) {
         return true;
     }
+    is_saved_or_worktree(&load_saved_paths(config_dir), candidate)
+}
+
+/// Whether `candidate` is one of `saved` or a Git worktree grouped under one of them.
+/// Taking the list in memory lets import loops see folders added earlier in the same run.
+fn is_saved_or_worktree(saved: &[PathBuf], candidate: &Path) -> bool {
     let target_key = path_key(candidate);
-    let saved = load_saved_paths(config_dir);
     for proj in saved {
         if !proj.is_dir() {
             continue;
         }
-        if path_key(&proj) == target_key {
+        if path_key(proj) == target_key {
             return true;
         }
-        if let Ok(Some(repo)) = ide_vcs::Repo::discover(&proj)
+        if let Ok(Some(repo)) = ide_vcs::Repo::discover(proj)
             && let Ok(wts) = repo.worktrees()
             && wts.iter().any(|wt| path_key(&wt.path) == target_key)
         {
@@ -460,11 +465,15 @@ pub async fn workbench_import_session(
         // 会打开在一个侧栏里根本不存在的项目下。已存在的项目保持原顺序不重复写入。
         let accepted = result.is_ok() || result.as_ref().err().is_some_and(|e| e.message.contains("already a task"));
         if accepted && root.is_dir() {
-            let mut saved = load_saved_paths(&config_dir);
-            let key = path_key(&root);
-            if !saved.iter().any(|p| path_key(p) == key) {
-                saved.push(root);
-                let _ = save_paths(&config_dir, &saved);
+            // The free-chat directory and a worktree already grouped under a saved project
+            // must not be added as separate sidebar projects: that duplicates the whole group.
+            if !is_workbench_root(&config_dir, &root) {
+                let mut saved = load_saved_paths(&config_dir);
+                let key = path_key(&root);
+                if !saved.iter().any(|p| path_key(p) == key) {
+                    saved.push(root);
+                    let _ = save_paths(&config_dir, &saved);
+                }
             }
         }
         result
@@ -476,14 +485,19 @@ pub async fn workbench_import_session(
 /// 这些目录里的会话来自 debug 版、安装版或 Codeg/Orca 等工具自身的运行目录，
 /// 不是用户代码项目；导入它们会把不同环境的聊天目录混进工作台。
 fn is_ignored_import_folder(path: &Path, home: Option<&Path>, roots: &[PathBuf]) -> bool {
-    if home.is_some_and(|h| path == h) {
+    if home.is_some_and(|h| path_key(path) == path_key(h)) {
         return true;
     }
-    if roots.iter().any(|r| path.starts_with(r)) {
+    let key = path_key(path);
+    if roots.iter().any(|root| {
+        let root = path_key(root);
+        key == root || key.starts_with(&format!("{root}/"))
+    }) {
         return true;
     }
-    path.components().any(|c| {
-        let name = c.as_os_str().to_string_lossy();
+    path.components().any(|component| {
+        let name = component.as_os_str().to_string_lossy();
+        let name = if cfg!(windows) { name.to_ascii_lowercase() } else { name.into_owned() };
         name == "tangworks-chats" || name.starts_with("com.ruitangtong.tangworks")
     })
 }
@@ -616,14 +630,22 @@ pub async fn workbench_import_selected_sessions(
             match agents.import_session_for_root(&item.provider, &item.session_id, &target) {
                 Ok(_) => {
                     imported += 1;
-                    if target.is_dir() && seen_folders.insert(fk) {
+                    if target.is_dir()
+                        && seen_folders.insert(fk)
+                        && !is_standalone_chat_root(&config_dir, &target)
+                        && !is_saved_or_worktree(&saved, &target)
+                    {
                         saved.push(target);
                         created_folders += 1;
                     }
                 }
                 Err(e) if e.message.contains("already a task") => {
                     skipped += 1;
-                    if target.is_dir() && seen_folders.insert(fk) {
+                    if target.is_dir()
+                        && seen_folders.insert(fk)
+                        && !is_standalone_chat_root(&config_dir, &target)
+                        && !is_saved_or_worktree(&saved, &target)
+                    {
                         saved.push(target);
                         created_folders += 1;
                     }

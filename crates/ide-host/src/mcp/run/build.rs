@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 /// 默认给 Java/Maven/Cargo 构建留足 120 秒窗口（仍安全低于 MCP 客户端 180 秒硬超时）。
 const DEFAULT_TIMEOUT_MS: usize = 120_000;
-/// 触发超时或取消后最多等待底层构建清理 3 秒，防止不响应取消的步骤把整次 MCP 调用拖爆 180 秒。
-const CANCEL_GRACE_PERIOD: Duration = Duration::from_secs(3);
+/// 触发超时或取消后最多等待底层构建清理 5 秒，严格长于 javac 的 3 秒强杀阈值，防止不响应取消的步骤把整次 MCP 调用拖爆 180 秒。
+const CANCEL_GRACE_PERIOD: Duration = Duration::from_secs(5);
 const MAX_PROBLEMS: usize = 300;
 /// Console lines attached to a failure whose messages were not parsed.
 const CONSOLE_LINES: usize = 200;
@@ -42,6 +42,15 @@ fn problem(call: &Call, m: &BuildMessage) -> Value {
     v
 }
 
+/// Ends an MCP build request even when the future is dropped at a timeout.
+struct EndRequestOnDrop(std::sync::Arc<crate::Host>, ide_core::RequestId);
+
+impl Drop for EndRequestOnDrop {
+    fn drop(&mut self) {
+        self.0.end_request(self.1);
+    }
+}
+
 /// Runs the build of `target` (the whole project when `None`), its console into `console`.
 /// Returns `None` when `deadline` passed first (the build is then stopped).
 pub async fn build_once(
@@ -53,6 +62,7 @@ pub async fn build_once(
 ) -> IdeResult<Option<BuildResult>> {
     let host = call.host();
     let request = crate::mcp::tool::request_id();
+    let _end_request = EndRequestOnDrop(host.clone(), request);
     let sink = console.clone();
     let channel = crate::ops::Channel::new(move |e: BuildEvent| match e {
         BuildEvent::Output { text, .. } => sink.lock().push_str(&text),

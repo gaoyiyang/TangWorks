@@ -109,15 +109,20 @@ export function CollabToolRow({
   const kind = collabToolKind(entry.title);
   const [pageIdx, setPageIdx] = useState<number | null>(null);
 
+  // Delegation cards show the child's live status; subscribing keeps the badge fresh when it
+  // finishes. `getState()` here would only ever paint the status from the first render.
+  const isDelegationCard = kind === "delegate_to_agent" || kind === "cancel_delegation" || kind === "resume_delegation";
+  const report = isDelegationCard ? parseJsonSafe<ParsedDelegationReport>(entry.output) : null;
+  const liveTaskId = report ? reportTaskId(report) : null;
+  const liveTask = useAgents((s) => (liveTaskId ? s.tasks.get(liveTaskId) : undefined));
+
   const history = pollHistory && pollHistory.length > 0 ? pollHistory : [entry];
   const shownIdx = pageIdx === null ? history.length - 1 : Math.min(Math.max(0, pageIdx), history.length - 1);
   const shownEntry = history[shownIdx] ?? entry;
 
   if (!kind) return null;
 
-  if (kind === "delegate_to_agent" || kind === "cancel_delegation" || kind === "resume_delegation") {
-    const report = parseJsonSafe<ParsedDelegationReport>(entry.output);
-    const liveTask = report ? useAgents.getState().tasks.get(reportTaskId(report)) : undefined;
+  if (isDelegationCard) {
     const status = liveTask?.status ?? report?.status ?? (entry.status === "failed" ? "failed" : "running");
     const agentId = report?.agent_type ?? liveTask?.provider ?? "";
     const verb =

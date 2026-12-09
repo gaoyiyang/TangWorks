@@ -676,6 +676,12 @@ function onEntryEvent(s: AgentsState, e: EntryEvent) {
     arrivedWhileLoading.set(key, [...(arrivedWhileLoading.get(key) ?? []), e]);
     return;
   }
+  // A paginated window starts at a non-zero turn: the event's absolute index would land
+  // outside it or overwrite an unrelated row. Upgrade to the full conversation instead.
+  if ((s.entryPages.get(key)?.startTurn ?? 0) > 0) {
+    void loadEntries(e.task, e.subagent);
+    return;
+  }
   const current = s.entries.get(key);
   if (!current) return;
   const next = applyEntryEvent(current, e);
@@ -1045,9 +1051,22 @@ export async function loadEntriesTail(task: string, subagent: string | null = nu
   try {
     const page = await call(commands.agentEntriesPage(task, subagent, null, 120));
     if (useAgents.getState().entryLoads.get(key) !== load) return;
+    const buffered = arrivedWhileLoading.get(key) ?? [];
+    if (page.startTurn > 0 && buffered.length > 0) {
+      // The page is a tail slice while entry events carry absolute indices: applying them
+      // would write into the wrong rows. Drop the window and load the full conversation.
+      arrivedWhileLoading.delete(key);
+      useAgents.setState((s) => {
+        const entryLoads = new Map(s.entryLoads);
+        entryLoads.delete(key);
+        return { entryLoads };
+      });
+      await loadEntries(task, subagent);
+      return;
+    }
     let loaded = page.entries as unknown as AgentEntry[];
     // Rare while idle: apply what arrived meanwhile, as the full loader does.
-    for (const event of arrivedWhileLoading.get(key) ?? []) {
+    for (const event of buffered) {
       loaded = applyEntryEvent(loaded, event) ?? loaded;
     }
     arrivedWhileLoading.delete(key);

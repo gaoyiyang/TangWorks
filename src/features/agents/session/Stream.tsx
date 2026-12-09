@@ -413,6 +413,10 @@ export function Stream({
   const pageLoading = useRef(false);
   /** Height before a server page is prepended, to keep the viewport on the same rows. */
   const prependHeight = useRef<number | null>(null);
+  /** Entries prepended by earlier pages; subtracted from row indices to keep React keys stable. */
+  const [prepended, setPrepended] = useState<{ key: string; count: number }>({ key, count: 0 });
+  if (prepended.key !== key) setPrepended({ key, count: 0 });
+  const prependedCount = prepended.key === key ? prepended.count : 0;
   const loadEarlier = useCallback(() => {
     const el = ref.current;
     const { start: currentStart, visible: isVisible } = latest.current;
@@ -430,7 +434,13 @@ export function Stream({
     prependHeight.current = el.scrollHeight;
     void loadEarlierEntries(task.id, subagent?.id ?? null, page.startTurn)
       .then((added) => {
-        if (added > 0) setShown((n) => n + added);
+        if (added > 0) {
+          setPrepended((p) => (p.key === key ? { key, count: p.count + added } : p));
+          setShown((n) => n + added);
+        } else {
+          // Nothing came back: stop treating the next height change as a prepend.
+          prependHeight.current = null;
+        }
       })
       .catch(() => {
         prependHeight.current = null;
@@ -438,7 +448,7 @@ export function Stream({
       .finally(() => {
         pageLoading.current = false;
       });
-  }, [page, subagent?.id, task.id]);
+  }, [page, subagent?.id, task.id, key]);
   const loadTimer = useRef<number | null>(null);
   /** Load the next batch once the user stops scrolling near the top. */
   const loadWhenStill = useCallback(() => {
@@ -794,7 +804,12 @@ export function Stream({
     if (!turnOffset) return map;
     return new Map(Array.from(map, ([index, turn]) => [index, turn + turnOffset]));
   }, [entries, subagent, turnOffset]);
-  const replies = useMemo(() => (entries && !subagent ? replyTurns(entries) : null), [entries, subagent]);
+  const replies = useMemo(() => {
+    if (!entries || subagent) return null;
+    const map = replyTurns(entries);
+    if (!turnOffset) return map;
+    return new Map(Array.from(map, ([index, reply]) => [index, { ...reply, turn: reply.turn + turnOffset }]));
+  }, [entries, subagent, turnOffset]);
   const times = useMemo(() => (entries && !subagent ? replyTimes(entries) : null), [entries, subagent]);
   const turnFiles = useMemo(
     () => (entries && !subagent ? replyFileChanges(entries, task.cwd) : null),
@@ -825,7 +840,7 @@ export function Stream({
   const renderRow = useCallback(
     (row: EntryRow) => (
       <Entry
-        key={row.index}
+        key={row.index - prependedCount}
         task={rowTask}
         entry={row.entry}
         turn={turns?.get(row.index) ?? null}
@@ -840,7 +855,21 @@ export function Stream({
         onDiagramDrawn={onDiagramDrawn}
       />
     ),
-    [rowTask, turns, replies, times, turnFiles, thinking, lastIndex, busy, drafts, onOpenSubagent, onDiagramDrawn],
+    [
+      rowTask,
+      turns,
+      replies,
+      times,
+      turnFiles,
+      thinking,
+      lastIndex,
+      busy,
+      drafts,
+      onOpenSubagent,
+      onDiagramDrawn,
+      page?.totalTurns,
+      prependedCount,
+    ],
   );
   const renderConversationRow = useCallback(
     (row: ConversationRow): ReactNode =>
@@ -866,7 +895,7 @@ export function Stream({
         const images = toolImages(row);
         return (
           <div
-            key={row.index}
+            key={row.index - prependedCount}
             className={styles.conversationRow}
             data-message={
               (row.kind === "entry" && (row.entry.type === "user" || row.entry.type === "agent")) || undefined
@@ -895,7 +924,7 @@ export function Stream({
           </div>
         );
       }),
-    [rows, authorHeaders, task.provider, agentName, renderConversationRow, turns],
+    [rows, authorHeaders, task.provider, agentName, renderConversationRow, turns, prependedCount],
   );
   return (
     <OpenFolds.Provider value={openFolds}>
@@ -904,6 +933,9 @@ export function Stream({
           {finding && <FindBar streamRef={ref} focus={findFocus} onClose={onCloseFind} />}
           <div
             ref={ref}
+            // Scopes message navigation to this conversation: several streams (tabs, drawers)
+            // can be mounted at once, and their rows must not be matched across each other.
+            data-agent-stream={task.id}
             // The conversation is read and copied like a document; focusable so ⌘F reaches it.
             className={clsx(styles.stream, selectableText)}
             tabIndex={-1}

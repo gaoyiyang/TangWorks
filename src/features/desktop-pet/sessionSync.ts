@@ -40,6 +40,11 @@ export interface PetOneShotPayload {
 export interface PetFocusTaskPayload {
   taskId: string;
   ts: number;
+  /**
+   * Identifies one focus request. The sender retries the same request after the workbench
+   * window wakes up; listeners handle it once.
+   */
+  eventId?: string;
 }
 
 interface StoredWindowBuckets {

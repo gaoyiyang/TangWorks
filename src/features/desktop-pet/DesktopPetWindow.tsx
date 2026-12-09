@@ -83,6 +83,8 @@ export function DesktopPetWindow() {
   const oneShotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draggingRef = useRef(false);
   const dirIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 拖动期间挂在 window 上的监听清理器；组件卸载时必须执行，避免僵尸监听。 */
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   // 记录展开面板前桌宠的物理像素坐标，收起面板时精确还原回原位，不漂移
   const collapsedAnchorRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -145,6 +147,9 @@ export function DesktopPetWindow() {
     };
   }, []);
 
+  // 拖动监听挂在 window 上：窗口隐藏/关闭卸载组件时必须解绑，否则会残留并继续拖拽。
+  useEffect(() => () => dragCleanupRef.current?.(), []);
+
   // 动态调整透明悬浮窗尺寸：收起时贴合精灵图，展开「活跃会话面板」时原地向上向左扩展且锚定桌宠不动
   useEffect(() => {
     const win = getCurrentWindow();
@@ -153,13 +158,21 @@ export function DesktopPetWindow() {
     if (!panelOpen) {
       const anchor = collapsedAnchorRef.current;
       collapsedAnchorRef.current = null;
+      let cancelled = false;
       void (async () => {
-        await win.setSize(new LogicalSize(baseW, baseH)).catch(() => {});
-        if (anchor) {
-          await win.setPosition(new PhysicalPosition(anchor.x, anchor.y)).catch(() => {});
+        try {
+          await win.setSize(new LogicalSize(baseW, baseH));
+          if (cancelled) return;
+          // Restore the exact anchor, including negative coordinates on a monitor left of
+          // or above the primary one: clamping to 0 would teleport the pet.
+          if (anchor) await win.setPosition(new PhysicalPosition(anchor.x, anchor.y));
+        } catch {
+          // The window can be hidden or destroyed while the panel closes.
         }
       })();
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
 
     let cancelled = false;
@@ -174,8 +187,9 @@ export function DesktopPetWindow() {
           collapsedAnchorRef.current = { x: pos.x, y: pos.y };
         }
         const anchor = collapsedAnchorRef.current;
-        const nextX = Math.max(0, Math.round(anchor.x - (expandedW - baseW) * factor));
-        const nextY = Math.max(0, Math.round(anchor.y - (expandedH - baseH) * factor));
+        // Negative coordinates are legitimate (a monitor left of or above the primary one).
+        const nextX = Math.round(anchor.x - (expandedW - baseW) * factor);
+        const nextY = Math.round(anchor.y - (expandedH - baseH) * factor);
         await win.setSize(new LogicalSize(expandedW, expandedH));
         await win.setPosition(new PhysicalPosition(nextX, nextY));
       } catch {
@@ -261,7 +275,8 @@ export function DesktopPetWindow() {
   /** 点击某个活跃会话：收起面板 → 优先聚焦已打开的工作台窗口（主窗口或独立工作台） → 切换到对应会话 */
   const focusTaskInWorkbench = useCallback(async (taskId: string) => {
     setPanelOpen(false);
-    const payload: PetFocusTaskPayload = { taskId, ts: Date.now() };
+    const eventId = `${taskId}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+    const payload: PetFocusTaskPayload = { taskId, ts: Date.now(), eventId };
     let focused = false;
     try {
       const windows = await getAllWebviewWindows();
@@ -280,9 +295,9 @@ export function DesktopPetWindow() {
       await invoke("window_open_tangworks_workbench", { project: null }).catch(() => {});
     }
     void emit(PET_FOCUS_TASK_EVENT, payload).catch(() => {});
-    // 若工作台刚从后台恢复，补发一次确保事件必达
+    // 若工作台刚从后台恢复，补发一次确保事件必达；复用同一个 eventId，接收端只处理一次
     window.setTimeout(() => {
-      void emit(PET_FOCUS_TASK_EVENT, { taskId, ts: Date.now() }).catch(() => {});
+      void emit(PET_FOCUS_TASK_EVENT, { taskId, ts: Date.now(), eventId }).catch(() => {});
     }, 120);
   }, []);
 
@@ -374,14 +389,7 @@ export function DesktopPetWindow() {
     };
 
     const onUp = () => {
-      draggingRef.current = false;
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      if (dirIdleTimerRef.current) {
-        clearTimeout(dirIdleTimerRef.current);
-        dirIdleTimerRef.current = null;
-      }
+      cleanupDrag();
       setDragState(null);
       if (maxMoved < CLICK_THRESHOLD_PX) {
         triggerInteraction("jumping", JUMP_MS);
@@ -393,6 +401,27 @@ export function DesktopPetWindow() {
       }
     };
 
+    function cleanupDrag() {
+      draggingRef.current = false;
+      pending = null;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (dirIdleTimerRef.current) {
+        clearTimeout(dirIdleTimerRef.current);
+        dirIdleTimerRef.current = null;
+      }
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      dragCleanupRef.current = null;
+    }
+
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = cleanupDrag;
+    // A stale drag's cleanup sets this false; this pointerdown owns the drag now.
+    draggingRef.current = true;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);

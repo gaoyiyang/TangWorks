@@ -200,6 +200,26 @@ impl JavacServer {
         }
         let mut cancelled_at: Option<std::time::Instant> = None;
         loop {
+            // Check on every iteration: while javac streams output the receiver is never idle,
+            // so the timeout branch alone would never observe the cancellation.
+            if cancel.is_cancelled() {
+                match cancelled_at {
+                    None => {
+                        cancelled_at = Some(std::time::Instant::now());
+                        let _ = self.send(&serde_json::json!({ "op": "cancel", "id": id }));
+                    }
+                    Some(at) if at.elapsed() >= Duration::from_secs(3) => {
+                        // 若 javac 卡在注解处理器等阶段 3 秒仍未返回 Done，强制终止并重建常驻进程
+                        self.pending.lock().unwrap().remove(&id);
+                        self.alive.store(false, Ordering::SeqCst);
+                        if let Ok(mut child) = self.child.lock() {
+                            ide_core::process::kill_tree(&mut child);
+                        }
+                        return Err(IdeError::cancelled());
+                    }
+                    _ => {}
+                }
+            }
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(reply) => {
                     if let Reply::Done { success, cancelled: stopped } = reply {
@@ -210,26 +230,7 @@ impl JavacServer {
                     }
                     on_reply(&reply);
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if cancel.is_cancelled() {
-                        match cancelled_at {
-                            None => {
-                                cancelled_at = Some(std::time::Instant::now());
-                                let _ = self.send(&serde_json::json!({ "op": "cancel", "id": id }));
-                            }
-                            Some(at) if at.elapsed() >= Duration::from_secs(3) => {
-                                // 若 javac 卡在注解处理器等阶段 3 秒仍未返回 Done，强制终止并重建常驻进程
-                                self.pending.lock().unwrap().remove(&id);
-                                self.alive.store(false, Ordering::SeqCst);
-                                if let Ok(mut child) = self.child.lock() {
-                                    ide_core::process::kill_tree(&mut child);
-                                }
-                                return Err(IdeError::cancelled());
-                            }
-                            _ => {}
-                        }
-                    }
-                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(IdeError::internal("The javac process exited"));
                 }

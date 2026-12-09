@@ -314,10 +314,23 @@ export function SessionDetailsPanel({
         setActiveTurn({ taskId: task.id, index });
         if (turnKey) setChosenFilesTurn({ taskId: task.id, key: turnKey });
       }
-      const nodes = document.querySelectorAll<HTMLElement>('[data-message="true"]:not([data-process])');
-      nodes[index]?.scrollIntoView({ behavior: "smooth", block: "start" });
+      // Message nav indexes are relative to the loaded page; rows carry absolute turn numbers.
+      // Scope the lookup to this conversation: hidden tabs and drawers keep their own rows.
+      const absoluteTurn = String(index + entryStartTurn);
+      const scopes = document.querySelectorAll<HTMLElement>(`[data-agent-stream="${task?.id ?? ""}"]`);
+      let target: HTMLElement | null = null;
+      for (const scope of scopes) {
+        // Prefer a visible stream when the same conversation is mounted twice.
+        if (scope.getClientRects().length === 0) continue;
+        target =
+          Array.from(scope.querySelectorAll<HTMLElement>("[data-row-turn]")).find(
+            (el) => el.dataset.rowTurn === absoluteTurn,
+          ) ?? null;
+        if (target) break;
+      }
+      target?.scrollIntoView({ behavior: "smooth", block: "start" });
     },
-    [task],
+    [task, entryStartTurn],
   );
 
   const handleCopySessionId = () => {

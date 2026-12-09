@@ -165,6 +165,37 @@ impl McpServer {
         &self.token
     }
 
+    /// Whether this run advertises itself in the collaboration discovery file.
+    pub fn has_collab_discovery(&self) -> bool {
+        self.collab_discovery.is_some()
+    }
+
+    /// Starts advertising this server in `path` without restarting it: collaboration tools
+    /// can be enabled while the server already listens.
+    pub fn ensure_collab_discovery(&mut self, path: PathBuf) -> std::io::Result<()> {
+        // Re-write a file removed behind our back (an older process cleaning up, a crash).
+        if self.collab_discovery.is_some() && path.exists() {
+            return Ok(());
+        }
+        let info = Discovery {
+            address: local_address(self.address),
+            port: self.port,
+            token: self.token.clone(),
+            pid: std::process::id(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+        };
+        info.write(&path)?;
+        self.collab_discovery = Some(path);
+        Ok(())
+    }
+
+    /// Stops advertising the collaboration discovery file; the IDE MCP file is untouched.
+    pub fn remove_collab_discovery(&mut self) {
+        if let Some(path) = self.collab_discovery.take() {
+            Discovery::remove_server(&path, self.port);
+        }
+    }
+
     /// The endpoint URL for `project`, at the address a client on this computer connects to.
     pub fn url(&self, project: &Path) -> String {
         crate::endpoint_url_at(local_address(self.address), self.port, project)

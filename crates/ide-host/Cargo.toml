@@ -43,7 +43,7 @@ ide-terminal.workspace = true
 ide-run.workspace = true
 ide-sdk.workspace = true
 ide-http.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["json"] }
 ignore.workspace = true
 base64.workspace = true
 getrandom = "0.3"

@@ -111,7 +111,12 @@ export function DesktopPetOverlay() {
   const interactionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const oneShotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draggingRef = useRef(false);
+  /** 拖动期间挂在 window 上的监听清理器；组件卸载时必须执行。 */
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanupRef.current?.(), []);
   const prevBusyIdsRef = useRef<Set<string>>(new Set());
+  /** 桌宠会对同一次点击补发事件；按 eventId 去重，避免重复聚焦/重复 adopt。 */
+  const lastFocusEventIdRef = useRef<string | null>(null);
 
   // 加载真实精灵图宠物（仅 Web 模式页内浮层需要，桌面端由独立全局窗口加载）
   useEffect(() => {
@@ -202,6 +207,11 @@ export function DesktopPetOverlay() {
       if (disposed) return;
       const taskId = ev.payload?.taskId;
       if (!taskId) return;
+      const eventId = ev.payload?.eventId;
+      if (eventId) {
+        if (lastFocusEventIdRef.current === eventId) return;
+        lastFocusEventIdRef.current = eventId;
+      }
       window.dispatchEvent(new CustomEvent("tangworks:focus-task", { detail: { taskId } }));
       const task = useAgents.getState().tasks.get(taskId);
       if (task) {
@@ -310,9 +320,7 @@ export function DesktopPetOverlay() {
     };
 
     const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+      cleanup();
       if (moved) {
         draggingRef.current = false;
         setInteractionState(null);
@@ -321,7 +329,15 @@ export function DesktopPetOverlay() {
         triggerInteraction("jumping", JUMP_MS);
       }
     };
+    function cleanup() {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      dragCleanupRef.current = null;
+    }
 
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);

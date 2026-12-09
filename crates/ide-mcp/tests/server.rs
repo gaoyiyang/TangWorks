@@ -148,7 +148,7 @@ async fn initialize_list_and_call_tools() {
     )
     .await;
     assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-    assert_eq!(init["result"]["serverInfo"]["name"], "OpenIDEA");
+    assert_eq!(init["result"]["serverInfo"]["name"], "tangtools");
     assert!(init["result"]["capabilities"]["tools"].is_object());
     let newer = rpc(&s, "initialize", json!({ "protocolVersion": "2099-01-01" })).await;
     assert_eq!(newer["result"]["protocolVersion"], "2025-06-18");

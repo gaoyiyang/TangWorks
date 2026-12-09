@@ -127,12 +127,24 @@ impl McpService {
         if server.is_some() && *self.running_with.lock() == Some(wanted) && !ide_discovery_wanted {
             let mut last_disabled = self.last_disabled_tools.lock();
             let changed = last_disabled.as_ref() != Some(&settings.disabled_tools);
+            let collab_changed = server.as_ref().is_some_and(|s| s.has_collab_discovery() != collab_needed);
             host.set_mcp_executable(settings.enabled.then(|| self.stdio_executable()));
             host.set_collab_executable(collab_needed.then(|| self.stdio_executable()));
             if !settings.enabled {
                 ide_mcp::Discovery::remove_if_ours(&ide_discovery);
             }
-            if changed {
+            // Collaboration can be toggled while the server is already listening: advertise
+            // (or stop advertising) `collab.json` in place instead of restarting the port.
+            if let Some(running) = server.as_mut() {
+                if collab_needed {
+                    if let Err(e) = running.ensure_collab_discovery(collab_discovery.clone()) {
+                        tracing::warn!("MCP server: cannot write the collaboration discovery ({e})");
+                    }
+                } else {
+                    running.remove_collab_discovery();
+                }
+            }
+            if changed || collab_changed {
                 *last_disabled = Some(settings.disabled_tools.clone());
                 drop(last_disabled);
                 drop(server);
