@@ -60,16 +60,25 @@ function MessageTime({
   );
 }
 
-/** 将文件绝对路径转为相对当前任务目录的父目录短路径，便于卡片中展示位置。 */
-function relativeParentDir(filePath: string, cwd: string): string {
+/** 将文件绝对路径转为相对当前任务/项目的父目录短路径，便于卡片中展示位置。 */
+function relativeParentDir(filePath: string, roots: Array<string | null | undefined>): string {
   const normFile = filePath.replace(/\\/g, "/");
-  const normCwd = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
   let rel = normFile;
-  if (normCwd && normFile.toLowerCase().startsWith(`${normCwd.toLowerCase()}/`)) {
-    rel = normFile.slice(normCwd.length + 1);
+  for (const root of roots) {
+    if (!root) continue;
+    const normRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (normRoot && normFile.toLowerCase().startsWith(`${normRoot.toLowerCase()}/`)) {
+      rel = normFile.slice(normRoot.length + 1);
+      break;
+    }
   }
   const slash = rel.lastIndexOf("/");
-  return slash > 0 ? rel.slice(0, slash) : "";
+  const parent = slash > 0 ? rel.slice(0, slash) : "";
+  const parts = parent.split("/").filter(Boolean);
+  // Long package paths hide their useful tail behind the ellipsis; keep the last few
+  // directory components and let the row's ellipsis handle any remaining width.
+  if (parts.length > 4) return `…/${parts.slice(-4).join("/")}`;
+  return parts.join("/");
 }
 
 /**
@@ -102,7 +111,7 @@ function TurnFileChanges({ task, files }: { task: RowTask; files: readonly TurnF
         <div className={styles.turnFilesList}>
           {files.map((file) => {
             const name = basename(file.path);
-            const dir = relativeParentDir(file.path, task.cwd);
+            const dir = relativeParentDir(file.path, [task.cwd, task.projectRoot]);
             const deleted = file.kind === "deleted";
             return (
               <div key={file.path} className={styles.turnFileRow}>
