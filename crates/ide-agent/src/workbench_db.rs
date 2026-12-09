@@ -6,11 +6,15 @@
 
 use crate::{ExternalSession, QuickMessage, SessionSearchHit};
 use sqlx::{Connection, Row, sqlite::SqliteConnectOptions};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 const DB_FILE: &str = "tangworks-sessions.db";
+/// Databases whose schema has been initialized in this process. DDL and the FTS backfill
+/// must not run on every 1.2s live-index write.
+static SCHEMA_READY: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
 const SCHEMA_SQL: &str = "\
 CREATE TABLE IF NOT EXISTS workbench_sessions (
@@ -88,7 +92,14 @@ async fn open_rw(config_dir: &Path) -> Result<sqlx::SqliteConnection, String> {
     let mut conn = sqlx::SqliteConnection::connect_with(&options)
         .await
         .map_err(|e| format!("open workbench sessions sqlite: {e}"))?;
-    ensure_schema(&mut conn).await?;
+    let ready = SCHEMA_READY.get_or_init(|| Mutex::new(HashSet::new()));
+    let initialized = ready.lock().map(|set| set.contains(&path)).unwrap_or(false);
+    if !initialized {
+        ensure_schema(&mut conn).await?;
+        if let Ok(mut set) = ready.lock() {
+            set.insert(path);
+        }
+    }
     Ok(conn)
 }
 
@@ -239,10 +250,12 @@ pub async fn index_session_summary(
     // the search index pointing at a session row that was deleted or vice versa.
     let mut tx = conn.begin().await.map_err(|e| format!("begin session summary tx: {e}"))?;
     // A live task can move to another project; its old row must not stay behind as a
-    // second search hit with the same provider/session.
-    let _ = sqlx::query("DELETE FROM workbench_sessions WHERE provider = ?1 AND session_id = ?2")
+    // second search hit with the same provider/session. Keep the current root's row (and
+    // therefore its in_use/deleted/tags metadata) and upsert it.
+    let _ = sqlx::query("DELETE FROM workbench_sessions WHERE provider = ?1 AND session_id = ?2 AND root_key != ?3")
         .bind(provider)
         .bind(session_id)
+        .bind(&rk)
         .execute(&mut *tx)
         .await;
     sqlx::query(
@@ -288,12 +301,18 @@ pub async fn index_session_summary(
 /// Removes a live session's rows when its task is deleted.
 pub async fn remove_session_summary(config_dir: &Path, session_id: &str) -> Result<(), String> {
     let mut conn = open_rw(config_dir).await?;
-    let _ = sqlx::query("DELETE FROM workbench_sessions_fts WHERE session_id = ?1")
+    let mut tx = conn.begin().await.map_err(|e| format!("begin remove session tx: {e}"))?;
+    sqlx::query("DELETE FROM workbench_sessions_fts WHERE session_id = ?1")
         .bind(session_id)
-        .execute(&mut conn)
-        .await;
-    let _ =
-        sqlx::query("DELETE FROM workbench_sessions WHERE session_id = ?1").bind(session_id).execute(&mut conn).await;
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("remove session fts: {e}"))?;
+    sqlx::query("DELETE FROM workbench_sessions WHERE session_id = ?1")
+        .bind(session_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("remove session row: {e}"))?;
+    tx.commit().await.map_err(|e| format!("commit remove session tx: {e}"))?;
     let _ = conn.close().await;
     Ok(())
 }
@@ -547,6 +566,19 @@ mod tests {
 
         // 软删除写回 SQLite：默认检索立即隐藏，仍可带「包含已删除」无损打捞并恢复。
         set_session_deleted(dir.path(), "claude", "s-1", true).await.unwrap();
+        // A live rebuild must keep the soft-delete flag instead of resetting the row.
+        index_session_summary(
+            dir.path(),
+            &root,
+            "claude",
+            "s-1",
+            "Fix auth flow",
+            Some(&root.to_string_lossy()),
+            1700000004000.0,
+            "Updated PKCE verifier token rotation handler",
+        )
+        .await
+        .unwrap();
         assert!(search_sessions(dir.path(), "PKCE", false, 10).await.is_empty());
         let deleted_hits = search_sessions(dir.path(), "PKCE", true, 10).await;
         assert_eq!(deleted_hits.len(), 1);

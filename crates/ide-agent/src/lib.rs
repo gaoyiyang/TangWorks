@@ -236,6 +236,11 @@ pub struct AgentPaths {
 }
 
 impl AgentPaths {
+    /// The web composer upload root: `data_dir/uploads`, a sibling of `data_dir/agents`.
+    pub(crate) fn upload_dir(&self) -> Option<PathBuf> {
+        self.store_dir.parent()?.parent().map(|data| data.join("uploads"))
+    }
+
     fn provider_specs(&self) -> Vec<provider::ProviderSpec> {
         let mut specs = provider::load(self.custom_agents_dir.as_deref(), self.env_secrets.as_deref());
         for spec in &mut specs {
@@ -5182,7 +5187,11 @@ impl Task {
             let history = recorded_antigravity_entries(&shared, &head.task.provider, head.session_id.as_deref());
             if !history.is_empty() {
                 head.entries = history;
-                return Self::restore(head, shared);
+                let task = Self::restore(head, shared);
+                // The turns are now in memory; save them so the next start doesn't read the
+                // external DB again (and a deleted external DB doesn't blank the session).
+                task.persist();
+                return task;
             }
         }
         let adopt = entries == 0 && head.session_id.is_some();
@@ -6719,6 +6728,7 @@ impl Task {
             Vec::new()
         };
         let collab = self.shared.collab_settings();
+        let upload_dir = self.shared.paths.upload_dir();
         let can_delegate = collab.enabled && collab.delegation_enabled && {
             let s = self.state.lock();
             s.task.delegation_depth < collab.clamped_depth_limit()
@@ -6737,10 +6747,10 @@ impl Task {
             if routed != prompt.text {
                 let mut wire_prompt = prompt.clone();
                 wire_prompt.text = routed;
-                return blocks(&wire_prompt, &contents);
+                return blocks(&wire_prompt, &contents, upload_dir.as_deref());
             }
         }
-        blocks(prompt, &contents)
+        blocks(prompt, &contents, upload_dir.as_deref())
     }
 
     /// What a failed request means for the user: signed out, out of quota, or the agent's message.
@@ -8209,7 +8219,7 @@ fn asked_questions(params: &Value) -> (Vec<AgentQuestion>, bool) {
 
 /// ACP content blocks, with text and inline images in prompt order. File references and
 /// attachments without an inline label follow the prompt.
-fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
+fn blocks(prompt: &AgentPrompt, contents: &[Option<String>], upload_dir: Option<&Path>) -> Vec<Value> {
     let mut out = Vec::new();
     let mut inline: HashMap<_, _> =
         prompt.images.iter().filter_map(|image| Some((image.inline_number?, image))).collect();
@@ -8228,7 +8238,7 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
             if at > start {
                 out.push(json!({ "type": "text", "text": &prompt.text[start..at] }));
             }
-            let mut block = images::content(image);
+            let mut block = image_block(image, upload_dir);
             block["_meta"] = json!({ "openideaImageNumber": number });
             out.push(block);
             start = digits_start + count + 1;
@@ -8244,8 +8254,14 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
             None => json!({ "type": "resource_link", "uri": uri, "name": file_name(&f.0) }),
         });
     }
-    out.extend(prompt.images.iter().filter(|i| i.inline_number.is_none()).map(images::content));
+    out.extend(prompt.images.iter().filter(|i| i.inline_number.is_none()).map(|image| image_block(image, upload_dir)));
     out
+}
+
+/// An image block, or an explicit text placeholder when an upload can no longer be read.
+fn image_block(image: &crate::model::AgentImage, upload_dir: Option<&Path>) -> Value {
+    images::content_within(image, upload_dir)
+        .unwrap_or_else(|| json!({ "type": "text", "text": "[An uploaded image could not be read]" }))
 }
 
 /// The text of a referenced file, when it is a small UTF-8 file.

@@ -14,7 +14,7 @@ use commands::WebShellState;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use futures::{SinkExt, StreamExt};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
 use hyper::server::conn::http1;
@@ -303,6 +303,16 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         auth_token: config.auth_token,
         upload_dir,
         instance: generate_token()[..16].to_owned(),
+    });
+
+    // Old composer uploads must not accumulate forever; the janitor also enforces the
+    // total budget by deleting the oldest files first.
+    let cleanup_dir = state.upload_dir.clone();
+    tokio::spawn(async move {
+        loop {
+            cleanup_uploads(&cleanup_dir).await;
+            tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        }
     });
 
     if state.auth_token.is_none() && !addr.ip().is_loopback() {
@@ -608,8 +618,13 @@ fn is_same_origin(origin: Option<&str>, host: Option<&str>, forwarded_host: Opti
     host.is_some_and(matches_host) || forwarded_host.is_some_and(matches_host)
 }
 
-/// Web composer image uploads are kept here; a prompt carries only the `file://` URI.
-const MAX_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
+/// Web composer image uploads are kept here; a prompt carries only an opaque upload URI.
+/// Kept equal to `ide_agent::images::MAX_FILE_BYTES` so an upload never succeeds only to fail
+/// hydration when the prompt is built.
+const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
+/// Uploads older than this, or beyond the total budget, are deleted by the janitor.
+const UPLOAD_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const UPLOAD_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 
 fn upload_extension(mime: &str) -> Option<&'static str> {
     Some(match mime {
@@ -622,10 +637,29 @@ fn upload_extension(mime: &str) -> Option<&'static str> {
     })
 }
 
-/// `file:///C:/x` on Windows, `file:///home/x` elsewhere.
-fn upload_uri(path: &Path) -> String {
-    let path = path.to_string_lossy().replace('\\', "/");
-    if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") }
+/// Deletes uploads past their TTL or over the total budget, oldest first.
+async fn cleanup_uploads(dir: &Path) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else { return };
+    let now = std::time::SystemTime::now();
+    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let Ok(metadata) = entry.metadata().await else { continue };
+        if !metadata.is_file() {
+            continue;
+        }
+        let modified = metadata.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        files.push((entry.path(), metadata.len(), modified));
+    }
+    files.sort_by_key(|(_, _, modified)| *modified);
+    let mut total: u64 = files.iter().map(|(_, size, _)| *size).sum();
+    for (path, size, modified) in files {
+        let expired = now.duration_since(modified).is_ok_and(|age| age > UPLOAD_TTL);
+        if expired || total > UPLOAD_TOTAL_BYTES {
+            if tokio::fs::remove_file(&path).await.is_ok() {
+                total = total.saturating_sub(size);
+            }
+        }
+    }
 }
 
 async fn handle_upload(req: Request<Incoming>, state: &ServerState) -> Response<Full<Bytes>> {
@@ -659,18 +693,26 @@ async fn handle_upload(req: Request<Incoming>, state: &ServerState) -> Response<
         return text_response(
             StatusCode::PAYLOAD_TOO_LARGE,
             "application/json",
-            r#"{"error":"image must be between 1 byte and 20 MB"}"#,
+            r#"{"error":"image must be between 1 byte and 10 MB"}"#,
         );
     }
-    let body = match req.into_body().collect().await {
+    // `Limited` enforces the cap while streaming: a chunked request without Content-Length
+    // cannot make the server buffer an unbounded body first.
+    let body = match Limited::new(req.into_body(), MAX_UPLOAD_BYTES).collect().await {
         Ok(body) => body.to_bytes(),
-        Err(_) => return text_response(StatusCode::BAD_REQUEST, "application/json", r#"{"error":"unreadable body"}"#),
+        Err(_) => {
+            return text_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "application/json",
+                r#"{"error":"image must be between 1 byte and 10 MB"}"#,
+            );
+        }
     };
-    if body.is_empty() || body.len() > MAX_UPLOAD_BYTES {
+    if body.is_empty() {
         return text_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
+            StatusCode::BAD_REQUEST,
             "application/json",
-            r#"{"error":"image must be between 1 byte and 20 MB"}"#,
+            r#"{"error":"image must be between 1 byte and 10 MB"}"#,
         );
     }
     if let Err(error) = tokio::fs::create_dir_all(&state.upload_dir).await {
@@ -680,7 +722,8 @@ async fn handle_upload(req: Request<Incoming>, state: &ServerState) -> Response<
             json!({ "error": format!("cannot create upload directory: {error}") }).to_string(),
         );
     }
-    let path = state.upload_dir.join(format!("{}.{}", uuid::Uuid::new_v4().simple(), extension));
+    let file_name = format!("{}.{}", uuid::Uuid::new_v4().simple(), extension);
+    let path = state.upload_dir.join(&file_name);
     if let Err(error) = tokio::fs::write(&path, &body).await {
         return text_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -688,7 +731,8 @@ async fn handle_upload(req: Request<Incoming>, state: &ServerState) -> Response<
             json!({ "error": format!("cannot save upload: {error}") }).to_string(),
         );
     }
-    let body = json!({ "uri": upload_uri(&path), "name": name, "mimeType": mime });
+    // An opaque name: the browser never learns the server's absolute upload path.
+    let body = json!({ "uri": format!("openidea-upload://{file_name}"), "name": name, "mimeType": mime });
     text_response(StatusCode::OK, "application/json", body.to_string())
 }
 
@@ -759,8 +803,14 @@ async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
         return handle_auth_post(req, &raw_path, &state).await;
     }
 
-    // Image upload for the web composer: the prompt then carries only a file URI.
+    // Image upload for the web composer: the prompt then carries only an opaque upload URI.
     if req.method() == Method::POST && is_endpoint(&effective_path, "/api/files/upload") {
+        let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok());
+        let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok());
+        let fwd_host = req.headers().get("x-forwarded-host").and_then(|v| v.to_str().ok());
+        if !is_same_origin(origin, host, fwd_host) {
+            return text_response(StatusCode::FORBIDDEN, "application/json", r#"{"error":"cross-origin rejected"}"#);
+        }
         if matches!(check_auth(&req, state.auth_token.as_deref()), AuthStatus::Unauthorized) {
             return text_response(StatusCode::UNAUTHORIZED, "application/json", r#"{"error":"unauthorized"}"#);
         }
@@ -1426,8 +1476,6 @@ mod tests {
         assert_eq!(upload_extension("image/bmp"), Some("bmp"));
         assert_eq!(upload_extension("image/svg+xml"), None);
         assert_eq!(upload_extension("application/octet-stream"), None);
-        assert!(upload_uri(Path::new("C:/work/a.png")).starts_with("file:///C:/work/"));
-        assert_eq!(upload_uri(Path::new("/tmp/a.png")), "file:///tmp/a.png");
     }
 
     async fn http_get(
@@ -1482,7 +1530,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn uploads_a_web_composer_image_to_a_file_uri() {
+    async fn uploads_a_web_composer_image_to_an_opaque_uri() {
         let tmp = tempfile::tempdir().unwrap();
         let web_dir = tmp.path().join("dist");
         std::fs::create_dir_all(&web_dir).unwrap();
@@ -1506,9 +1554,9 @@ mod tests {
         let (status, body) = http_post_bytes(server.addr, "/api/files/upload", "image/png", "shot.png", png).await;
         assert_eq!(status, 200);
         let response: Value = serde_json::from_str(&body).unwrap();
-        let uri = response["uri"].as_str().expect("file uri");
-        let path = uri.strip_prefix("file://").expect("file uri prefix");
-        let path = if cfg!(windows) { path.trim_start_matches('/') } else { path };
+        let uri = response["uri"].as_str().expect("upload uri");
+        let name = uri.strip_prefix("openidea-upload://").expect("opaque upload prefix");
+        let path = tmp.path().join("home").join("data").join("uploads").join(name);
         assert_eq!(std::fs::read(path).unwrap(), png);
         assert_eq!(response["mimeType"], "image/png");
         assert_eq!(response["name"], "shot.png");

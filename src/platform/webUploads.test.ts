@@ -7,7 +7,7 @@ it("uploads the bytes and returns a URI-only agent image", async () => {
   const fetchMock = vi.fn().mockResolvedValue({
     ok: true,
     json: async () => ({
-      uri: "file:///data/uploads/abc.png",
+      uri: "openidea-upload://abc.png",
       name: encodeURIComponent("shot 1.png"),
       mimeType: "image/png",
     }),
@@ -25,7 +25,7 @@ it("uploads the bytes and returns a URI-only agent image", async () => {
     }),
   );
   expect(uploaded).toEqual({
-    uri: "file:///data/uploads/abc.png",
+    uri: "openidea-upload://abc.png",
     name: "shot 1.png",
     mimeType: "image/png",
   });

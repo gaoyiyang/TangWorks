@@ -7,11 +7,23 @@ export function isSpecStream(source: string): boolean {
   return first !== undefined && parseSpecStreamLine(first) !== null;
 }
 
-/** json-render 0.21 writes patches with plain assignment: `__proto__` would poison the window. */
+const FORBIDDEN_POINTER_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
+
+/** Decode one JSON Pointer segment (`~1` is `/`, `~0` is `~`). */
+function pointerSegment(segment: string): string {
+  return segment.replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
+function unsafePointer(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  return value.split("/").some((segment) => FORBIDDEN_POINTER_SEGMENTS.has(pointerSegment(segment)));
+}
+
+/** json-render 0.21 writes patches with plain assignment: a prototype path would poison the window. */
 function reachesPrototype(line: string): boolean {
   const patch = parseSpecStreamLine(line);
   if (!patch) return false;
-  return [patch.path, patch.from].some((pointer) => typeof pointer === "string" && pointer.includes("__proto__"));
+  return unsafePointer(patch.path) || unsafePointer(patch.from);
 }
 
 export function compileSpec(source: string): Spec {
@@ -34,29 +46,38 @@ function childKeys(element: UIElement | null | undefined): unknown[] {
   return keys;
 }
 
-/** Whether an element is, through `children` or `slots`, its own descendant. */
-export function hasChildCycle(spec: Spec): boolean {
+const MAX_SPEC_NODES = 500;
+const MAX_SPEC_DEPTH = 32;
+
+/**
+ * Walks the render tree by occurrence (not by unique key), so a diamond DAG that expands
+ * exponentially is rejected before React sees it.
+ */
+function inspectSpec(spec: Spec, maxNodes: number, maxDepth: number): boolean {
   const { root, elements } = spec;
-  if (!elements || typeof root !== "string" || !hasOwn(elements, root)) return false;
-  const done = new Set<string>();
+  if (!elements || typeof root !== "string" || !hasOwn(elements, root)) return true;
   const onPath = new Set<string>([root]);
-  const stack = [{ key: root, children: childKeys(elements[root]), next: 0 }];
+  const stack = [{ key: root, depth: 0, children: childKeys(elements[root]), next: 0 }];
+  let nodes = 1;
   while (stack.length > 0) {
     const frame = stack[stack.length - 1]!;
     if (frame.next === frame.children.length) {
       stack.pop();
       onPath.delete(frame.key);
-      done.add(frame.key);
       continue;
     }
     const child = frame.children[frame.next++];
     if (typeof child !== "string") continue;
-    if (onPath.has(child)) return true;
-    if (done.has(child) || !hasOwn(elements, child)) continue;
+    if (onPath.has(child)) return false;
+    nodes += 1;
+    if (nodes > maxNodes) return false;
+    if (!hasOwn(elements, child)) continue;
+    const depth = frame.depth + 1;
+    if (depth > maxDepth) return false;
     onPath.add(child);
-    stack.push({ key: child, children: childKeys(elements[child]), next: 0 });
+    stack.push({ key: child, depth, children: childKeys(elements[child]), next: 0 });
   }
-  return false;
+  return true;
 }
 
 /** The fence's spec, or `null` when it is not one json-render can render. */
@@ -64,7 +85,7 @@ export function renderableSpec(source: string): Spec | null {
   if (!isSpecStream(source)) return null;
   try {
     const compiled = compileSpec(source);
-    return hasChildCycle(compiled) ? null : compiled;
+    return inspectSpec(compiled, MAX_SPEC_NODES, MAX_SPEC_DEPTH) ? compiled : null;
   } catch {
     return null;
   }

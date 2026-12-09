@@ -9,6 +9,7 @@
 use crate::model::{AgentEntry, AgentImage};
 use base64::Engine;
 use prost::Message;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, PartialEq, Message)]
@@ -73,7 +74,21 @@ fn gemini_home(home: &Path) -> PathBuf {
     std::env::var_os("GEMINI_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".gemini"))
 }
 
+fn safe_session_id(session_id: &str) -> Option<&str> {
+    if session_id.is_empty()
+        || session_id.contains('\0')
+        || session_id.contains('/')
+        || session_id.contains('\\')
+        || session_id.contains("..")
+        || Path::new(session_id).file_name() != Some(OsStr::new(session_id))
+    {
+        return None;
+    }
+    Some(session_id)
+}
+
 fn conversation_db(home: &Path, session_id: &str) -> Option<PathBuf> {
+    let session_id = safe_session_id(session_id)?;
     let gemini = gemini_home(home);
     for dir in ["antigravity/conversations", "antigravity-cli/conversations", "antigravity-acp/conversations"] {
         let path = gemini.join(dir).join(format!("{session_id}.db"));
@@ -100,6 +115,26 @@ async fn read_payloads(path: &Path) -> Vec<Vec<u8>> {
     rows.into_iter().filter_map(|row| row.try_get::<Vec<u8>, _>(0).ok()).collect()
 }
 
+fn read_payloads_blocking(path: &Path) -> Vec<Vec<u8>> {
+    // A multi-thread runtime can run the blocking database read in place; spawning a fresh
+    // OS thread (and a nested runtime) for every import is both slow and unnecessary.
+    if let Ok(handle) = tokio::runtime::Handle::try_current()
+        && handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+    {
+        return tokio::task::block_in_place(|| handle.block_on(read_payloads(path)));
+    }
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map(|runtime| runtime.block_on(read_payloads(&path)))
+            .unwrap_or_default()
+    })
+    .join()
+    .unwrap_or_default()
+}
+
 fn text_of(input: &UserInput) -> String {
     if !input.query.trim().is_empty() {
         return input.query.clone();
@@ -123,19 +158,23 @@ fn entries_from_payload(payload: &[u8]) -> Vec<AgentEntry> {
     let mut out = Vec::new();
     if let Some(user) = step.user_input {
         let text = text_of(&user);
-        if !text.trim().is_empty() {
-            let images = user
-                .media
-                .into_iter()
-                .filter(|media| media.mime_type.starts_with("image/") && !media.data.is_empty())
-                .map(|media| AgentImage {
-                    mime_type: media.mime_type,
-                    data: base64::engine::general_purpose::STANDARD.encode(media.data),
-                    name: None,
-                    uri: None,
-                    inline_number: None,
-                })
-                .collect();
+        let images = user
+            .media
+            .into_iter()
+            .filter(|media| {
+                media.mime_type.starts_with("image/")
+                    && !media.data.is_empty()
+                    && media.data.len() as u64 <= crate::images::MAX_FILE_BYTES
+            })
+            .map(|media| AgentImage {
+                mime_type: media.mime_type,
+                data: base64::engine::general_purpose::STANDARD.encode(media.data),
+                name: None,
+                uri: None,
+                inline_number: None,
+            })
+            .collect::<Vec<_>>();
+        if !text.trim().is_empty() || !images.is_empty() {
             out.push(AgentEntry::User {
                 text,
                 attachments: Vec::new(),
@@ -164,15 +203,7 @@ fn entries_from_payload(payload: &[u8]) -> Vec<AgentEntry> {
 /// reason to fail the import itself.
 pub(crate) fn history_entries(home: &Path, session_id: &str) -> Vec<AgentEntry> {
     let Some(path) = conversation_db(home, session_id) else { return Vec::new() };
-    let payloads = std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map(|runtime| runtime.block_on(read_payloads(&path)))
-            .unwrap_or_default()
-    })
-    .join()
-    .unwrap_or_default();
+    let payloads = read_payloads_blocking(&path);
     let mut out: Vec<AgentEntry> = Vec::new();
     for payload in payloads {
         for entry in entries_from_payload(&payload) {
@@ -222,7 +253,17 @@ mod tests {
             user_input: None,
             planner_response: Some(PlannerResponse { response: "done".into(), thinking: String::new() }),
         };
-        for (idx, step) in [user, reply].into_iter().enumerate() {
+        let image_only = Step {
+            metadata: None,
+            user_input: Some(UserInput {
+                query: String::new(),
+                user_response: String::new(),
+                items: Vec::new(),
+                media: vec![UserMedia { mime_type: "image/png".into(), data: vec![1, 2, 3] }],
+            }),
+            planner_response: None,
+        };
+        for (idx, step) in [user, reply, image_only].into_iter().enumerate() {
             sqlx::query("INSERT INTO steps (idx, step_payload) VALUES (?1, ?2)")
                 .bind(idx as i64)
                 .bind(step.encode_to_vec())
@@ -233,10 +274,11 @@ mod tests {
         let _ = conn.close().await;
 
         let entries = history_entries(home, "session-1");
-        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.len(), 3);
         assert!(
             matches!(&entries[0], AgentEntry::User { text, sent_ms: Some(10_000.0), .. } if text == "fix the parser")
         );
         assert!(matches!(&entries[1], AgentEntry::Agent { text } if text == "done"));
+        assert!(matches!(&entries[2], AgentEntry::User { text, images, .. } if text.is_empty() && images.len() == 1));
     }
 }

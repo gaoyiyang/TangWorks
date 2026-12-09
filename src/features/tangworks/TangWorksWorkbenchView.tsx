@@ -464,9 +464,7 @@ export function TangWorksWorkbenchView() {
   const [renamingTask, setRenamingTask] = useState(false);
   // 在旧版 exe 降级模式下缓存当前窗口已导入的会话任务，防止刷新快照时丢失
   const localTasksRef = useRef<Map<string, AgentTask>>(new Map());
-  const refreshingRef = useRef(false);
-  const refreshQueuedRef = useRef(false);
-  const refreshWorkbenchRef = useRef<((opts?: { silent?: boolean }) => Promise<void>) | null>(null);
+  const refreshPromiseRef = useRef<Promise<WorkbenchSnapshot | null> | null>(null);
 
   // 左侧三大折叠分区（文件夹 / 聊天 / 最近，已归档会话按开关原位展示，不再单独分区）+ 自定义分组 + 显示与归档生命周期配置
   const [sectionsOpen, setSectionsOpen] = useState({ folders: true, chats: true, recent: true });
@@ -623,106 +621,105 @@ export function TangWorksWorkbenchView() {
   }, [bottomTerminalHeight]);
 
   /** 拉取跨项目工作台完整快照（支持静默后台刷新、并发去重与模块缓存，避免反复转圈卡顿） */
-  const refreshWorkbench = useCallback(async (opts?: { silent?: boolean }) => {
-    if (refreshingRef.current) {
-      // An import may ask for a refresh while the snapshot request it triggered is still in
-      // flight; that first snapshot predates the new project. Re-run once it finishes.
-      refreshQueuedRef.current = true;
-      return;
+  const refreshWorkbench = useCallback(async (opts?: { silent?: boolean }): Promise<WorkbenchSnapshot | null> => {
+    // A refresh already reading the backend may predate the caller's change (an import).
+    // Wait for it, then read once more so the returned projects include that change.
+    if (refreshPromiseRef.current) {
+      await refreshPromiseRef.current.catch(() => null);
     }
     // 纯浏览器静态预览模式（无 Tauri 桌面端且未接入 openidea-server --web）跳过后端调用，避免误报旧版二进制提示
     if (!isTauri()) {
       setStaleBackend(false);
       setLoadingTree(false);
-      return;
+      return null;
     }
-    refreshingRef.current = true;
     const silent = opts?.silent ?? cachedWorkbenchSnapshot !== null;
     if (!silent) setLoadingTree(true);
-    try {
-      const snap = await call(commands.workbenchSnapshot());
-      cachedWorkbenchSnapshot = snap;
-      lastWorkbenchRefreshAt = Date.now();
-      setNowAnchorMs(lastWorkbenchRefreshAt);
-      setStaleBackend(false);
-      setSnapshot(snap);
-      if (snap.chatRoot) {
-        useTangWorksMode.getState().setStandaloneChatRoot(snap.chatRoot);
-        // 若当前窗口尚未打开任何代码项目，静默挂载内置「自由聊天」目录作为后台上下文，确保 0 项目也能直接聊天
-        if (!useProject.getState().project) {
-          void openProject(snap.chatRoot).catch(() => {});
+    const run = (async (): Promise<WorkbenchSnapshot | null> => {
+      try {
+        const snap = await call(commands.workbenchSnapshot());
+        cachedWorkbenchSnapshot = snap;
+        lastWorkbenchRefreshAt = Date.now();
+        setNowAnchorMs(lastWorkbenchRefreshAt);
+        setStaleBackend(false);
+        setSnapshot(snap);
+        if (snap.chatRoot) {
+          useTangWorksMode.getState().setStandaloneChatRoot(snap.chatRoot);
+          // 若当前窗口尚未打开任何代码项目，静默挂载内置「自由聊天」目录作为后台上下文，确保 0 项目也能直接聊天
+          if (!useProject.getState().project) {
+            void openProject(snap.chatRoot).catch(() => {});
+          }
         }
-      }
-    } catch {
-      setStaleBackend(true);
-      const [recent, wts, ext] = await Promise.all([
-        commands.recentProjects().catch(() => []),
-        call(commands.vcsWorktrees(null)).catch(() => []),
-        call(commands.agentExternalSessions()).catch(() => []),
-      ]);
-      const curr = useProject.getState().project;
-      const projects: WorkbenchProject[] = [];
-      const seen = new Set<string>();
-      const pushProject = (pPath: string, pName: string, pBranch: string | null, pWts: WorkbenchWorktree[]) => {
-        const key = normPath(pPath);
-        if (!key || seen.has(key)) return;
-        seen.add(key);
-        const parts = pPath.replace(/\\/g, "/").split("/").filter(Boolean);
-        const group = parts.length >= 2 ? parts[parts.length - 2]! : "Workspace";
-        projects.push({
-          path: pPath,
-          name: pName || basename(pPath),
-          group,
-          isGit: pWts.length > 0,
-          branch: pBranch,
-          worktrees: pWts,
-        });
-      };
-      if (curr?.root) {
-        const currWts: WorkbenchWorktree[] =
-          wts.length > 0
-            ? wts.map((wt) => ({
-                path: wt.path,
-                name: basename(wt.path),
-                branch: wt.branch,
-                head: wt.head,
-                main: wt.main,
-                externalSessions: wt.main ? ext : [],
-              }))
-            : [{ path: curr.root, name: curr.name, branch: null, head: null, main: true, externalSessions: ext }];
-        pushProject(curr.root, curr.name, currWts.find((w) => w.main)?.branch ?? null, currWts);
-      }
-      for (const rp of recent) {
-        pushProject(rp.path, rp.name || basename(rp.path), rp.branch, [
-          {
-            path: rp.path,
-            name: rp.name || basename(rp.path),
-            branch: rp.branch,
-            head: null,
-            main: true,
-            externalSessions: [],
-          },
+        return snap;
+      } catch {
+        setStaleBackend(true);
+        const [recent, wts, ext] = await Promise.all([
+          commands.recentProjects().catch(() => []),
+          call(commands.vcsWorktrees(null)).catch(() => []),
+          call(commands.agentExternalSessions()).catch(() => []),
         ]);
+        const curr = useProject.getState().project;
+        const projects: WorkbenchProject[] = [];
+        const seen = new Set<string>();
+        const pushProject = (pPath: string, pName: string, pBranch: string | null, pWts: WorkbenchWorktree[]) => {
+          const key = normPath(pPath);
+          if (!key || seen.has(key)) return;
+          seen.add(key);
+          const parts = pPath.replace(/\\/g, "/").split("/").filter(Boolean);
+          const group = parts.length >= 2 ? parts[parts.length - 2]! : "Workspace";
+          projects.push({
+            path: pPath,
+            name: pName || basename(pPath),
+            group,
+            isGit: pWts.length > 0,
+            branch: pBranch,
+            worktrees: pWts,
+          });
+        };
+        if (curr?.root) {
+          const currWts: WorkbenchWorktree[] =
+            wts.length > 0
+              ? wts.map((wt) => ({
+                  path: wt.path,
+                  name: basename(wt.path),
+                  branch: wt.branch,
+                  head: wt.head,
+                  main: wt.main,
+                  externalSessions: wt.main ? ext : [],
+                }))
+              : [{ path: curr.root, name: curr.name, branch: null, head: null, main: true, externalSessions: ext }];
+          pushProject(curr.root, curr.name, currWts.find((w) => w.main)?.branch ?? null, currWts);
+        }
+        for (const rp of recent) {
+          pushProject(rp.path, rp.name || basename(rp.path), rp.branch, [
+            {
+              path: rp.path,
+              name: rp.name || basename(rp.path),
+              branch: rp.branch,
+              head: null,
+              main: true,
+              externalSessions: [],
+            },
+          ]);
+        }
+        const cachedTasks = Array.from(localTasksRef.current.values());
+        const fallbackSnap = { projects, tasks: cachedTasks, totalExternalSessions: ext.length, chatRoot: "" };
+        cachedWorkbenchSnapshot = fallbackSnap;
+        lastWorkbenchRefreshAt = Date.now();
+        setNowAnchorMs(lastWorkbenchRefreshAt);
+        setSnapshot(fallbackSnap);
+        return fallbackSnap;
+      } finally {
+        if (!silent) setLoadingTree(false);
       }
-      const cachedTasks = Array.from(localTasksRef.current.values());
-      const fallbackSnap = { projects, tasks: cachedTasks, totalExternalSessions: ext.length, chatRoot: "" };
-      cachedWorkbenchSnapshot = fallbackSnap;
-      lastWorkbenchRefreshAt = Date.now();
-      setSnapshot(fallbackSnap);
+    })();
+    refreshPromiseRef.current = run;
+    try {
+      return await run;
     } finally {
-      refreshingRef.current = false;
-      if (!silent) setLoadingTree(false);
-      if (refreshQueuedRef.current) {
-        refreshQueuedRef.current = false;
-        queueMicrotask(() => void refreshWorkbenchRef.current?.({ silent: true }));
-      }
+      if (refreshPromiseRef.current === run) refreshPromiseRef.current = null;
     }
   }, []);
-
-  // A refresh requested while another snapshot was in flight: run it once that one finished.
-  useEffect(() => {
-    refreshWorkbenchRef.current = refreshWorkbench;
-  }, [refreshWorkbench]);
 
   /** 渐进式拉取右侧检查器（MCP 服务、完整工具目录与禁用配置）；Git 变更按当前工作区路径单独刷新 */
   const refreshInspector = useCallback(async () => {
@@ -1676,10 +1673,10 @@ export function TangWorksWorkbenchView() {
    * after the user removed that worktree from the sidebar).
    */
   const revealWorkspace = useCallback(
-    (root: string | null | undefined) => {
+    (root: string | null | undefined, projects: WorkbenchProject[] = snapshot?.projects ?? []) => {
       if (!root) return;
       const key = normPath(root);
-      for (const project of snapshot?.projects ?? []) {
+      for (const project of projects) {
         if (normPath(project.path) === key) {
           unhideProject(project.path);
           return;
@@ -1725,10 +1722,11 @@ export function TangWorksWorkbenchView() {
       }
 
       localTasksRef.current.set(task.id, task);
-      revealWorkspace(task.cwd || task.projectRoot);
+      // Refresh first: revealing a folder that the snapshot does not know yet is a no-op.
+      const fresh = await refreshWorkbench({ silent: true });
+      revealWorkspace(task.cwd || task.projectRoot, fresh?.projects);
       await executeAction("agents.adoptTask", { task, provider: ext.provider, sessionId: ext.sessionId });
       await openLiveTask(task);
-      void refreshWorkbench({ silent: true });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setSessionError(msg);
@@ -1758,6 +1756,18 @@ export function TangWorksWorkbenchView() {
         return;
       }
       await openLiveTask(live);
+      return;
+    }
+    if (hit.isLive) {
+      // The task belongs to another open/headless project and is not in this window's store.
+      // Treating its UUID as an external session id would import nothing.
+      try {
+        const restored = await call(commands.agentRestoreTask(hit.sessionId));
+        useAgents.setState((s) => ({ tasks: new Map(s.tasks).set(restored.id, restored) }));
+        await openLiveTask(restored);
+      } catch (err) {
+        console.warn("restore live search hit failed", err);
+      }
       return;
     }
     const root = hit.cwd ?? targetProjectRoot ?? project?.root ?? snapshot?.chatRoot ?? "";
@@ -4612,8 +4622,8 @@ export function TangWorksWorkbenchView() {
           ) : activeCanvas.key === IMPORT_SESSIONS_KEY ? (
             <CodegImportSessionsPanel
               onImported={async (folders) => {
-                await refreshWorkbench({ silent: true });
-                for (const folder of folders) revealWorkspace(folder);
+                const fresh = await refreshWorkbench({ silent: true });
+                for (const folder of folders) revealWorkspace(folder, fresh?.projects);
               }}
               onClose={() => {
                 setActiveCanvas(HOME_INPUT);

@@ -11,9 +11,16 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 const DEBOUNCE: Duration = Duration::from_millis(1200);
 const SUMMARY_LIMIT: usize = 256 * 1024;
+
+enum IndexJob {
+    Rebuild { id: String, generation: u64 },
+    Remove { id: String },
+}
 
 struct LiveSessionIndexer {
     config_dir: PathBuf,
@@ -22,17 +29,34 @@ struct LiveSessionIndexer {
     runtime: tokio::runtime::Handle,
     /// Task id -> generation of the latest scheduled rebuild.
     pending: Mutex<HashMap<String, u64>>,
+    /// One debounce timer per task; a new event aborts the previous timer.
+    debounces: Mutex<HashMap<String, (u64, JoinHandle<()>)>>,
+    /// Serializes writes so a removal can never lose a race with an in-flight rebuild.
+    jobs: mpsc::UnboundedSender<IndexJob>,
 }
 
 /// Subscribes `agents` to the live index. `__`-prefixed, so closing the UI does
 /// not detach it while the project stays alive (automations continue running).
 pub(crate) fn attach(agents: &Arc<AgentManager>, config_dir: PathBuf, root: PathBuf, runtime: tokio::runtime::Handle) {
+    let (jobs, mut received) = mpsc::unbounded_channel();
     let indexer = Arc::new(LiveSessionIndexer {
         config_dir,
         root,
         manager: Arc::downgrade(agents),
-        runtime,
+        runtime: runtime.clone(),
         pending: Mutex::new(HashMap::new()),
+        debounces: Mutex::new(HashMap::new()),
+        jobs,
+    });
+    let worker = Arc::downgrade(&indexer);
+    runtime.spawn(async move {
+        while let Some(job) = received.recv().await {
+            let Some(indexer) = worker.upgrade() else { break };
+            match job {
+                IndexJob::Rebuild { id, generation } => indexer.rebuild(&id, generation).await,
+                IndexJob::Remove { id } => indexer.remove_now(&id).await,
+            }
+        }
     });
     let sink = indexer.clone();
     let tasks = agents.subscribe_as("__workbench-live-index", Arc::new(move |event| sink.on_event(event)));
@@ -59,33 +83,60 @@ impl LiveSessionIndexer {
             *generation
         };
         let this = self.clone();
-        let id = id.to_owned();
-        self.runtime.spawn(async move {
+        let task_id = id.to_owned();
+        let timer_id = task_id.clone();
+        let handle = self.runtime.spawn(async move {
             tokio::time::sleep(DEBOUNCE).await;
-            if this.pending.lock().get(&id).copied() != Some(generation) {
-                return;
+            let still_latest = {
+                let mut debounces = this.debounces.lock();
+                match debounces.get(&timer_id) {
+                    Some((current, _)) if *current == generation => {
+                        debounces.remove(&timer_id);
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            if still_latest {
+                let _ = this.jobs.send(IndexJob::Rebuild { id: task_id, generation });
             }
-            this.index(&id).await;
         });
+        if let Some((_, previous)) = self.debounces.lock().insert(id.to_owned(), (generation, handle)) {
+            previous.abort();
+        }
     }
 
     fn remove(self: &Arc<Self>, id: &str) {
         self.pending.lock().remove(id);
-        let config_dir = self.config_dir.clone();
-        let id = id.to_owned();
-        self.runtime.spawn(async move {
-            let _ = ide_agent::workbench_db::remove_session_summary(&config_dir, &id).await;
-        });
+        if let Some((_, timer)) = self.debounces.lock().remove(id) {
+            timer.abort();
+        }
+        let _ = self.jobs.send(IndexJob::Remove { id: id.to_owned() });
     }
 
-    async fn index(&self, id: &str) {
-        let Some(manager) = self.manager.upgrade() else { return };
-        let Some(task) = manager.task_snapshot(id) else { return };
-        if task.deleted_ms.is_some() {
-            let _ = ide_agent::workbench_db::remove_session_summary(&self.config_dir, id).await;
+    async fn rebuild(&self, id: &str, generation: u64) {
+        if self.pending.lock().get(id).copied() != Some(generation) {
             return;
         }
-        let Ok(entries) = manager.entries(id, None) else { return };
+        let Some(manager) = self.manager.upgrade() else {
+            self.clear_pending(id, generation);
+            return;
+        };
+        let Some(task) = manager.task_snapshot(id) else {
+            self.clear_pending(id, generation);
+            return;
+        };
+        if task.deleted_ms.is_some() {
+            if let Err(error) = ide_agent::workbench_db::remove_session_summary(&self.config_dir, id).await {
+                tracing::warn!("live index: cannot remove deleted session {id}: {error}");
+            }
+            self.clear_pending(id, generation);
+            return;
+        }
+        let Ok(entries) = manager.entries(id, None) else {
+            self.clear_pending(id, generation);
+            return;
+        };
         let summary = summary_text(&entries);
         let cwd = task.cwd.0.to_string_lossy().into_owned();
         let _ = ide_agent::workbench_db::index_session_summary(
@@ -99,6 +150,20 @@ impl LiveSessionIndexer {
             &summary,
         )
         .await;
+        self.clear_pending(id, generation);
+    }
+
+    async fn remove_now(&self, id: &str) {
+        if let Err(error) = ide_agent::workbench_db::remove_session_summary(&self.config_dir, id).await {
+            tracing::warn!("live index: cannot remove session {id}: {error}");
+        }
+    }
+
+    fn clear_pending(&self, id: &str, generation: u64) {
+        let mut pending = self.pending.lock();
+        if pending.get(id).copied() == Some(generation) {
+            pending.remove(id);
+        }
     }
 }
 
@@ -178,10 +243,12 @@ fn summary_text(entries: &[AgentEntry]) -> String {
         }
     }
     if out.len() > SUMMARY_LIMIT {
-        out.truncate(SUMMARY_LIMIT);
-        while !out.is_char_boundary(out.len()) {
-            out.pop();
+        // `String::truncate` panics when the index is inside a multi-byte character.
+        let mut end = SUMMARY_LIMIT;
+        while end > 0 && !out.is_char_boundary(end) {
+            end -= 1;
         }
+        out.truncate(end);
     }
     out
 }
@@ -223,5 +290,13 @@ mod tests {
         for text in ["fix PKCE", "a.ts", "done", "run tests", "pnpm test", "verify"] {
             assert!(summary.contains(text), "{text} missing from {summary:?}");
         }
+    }
+
+    #[test]
+    fn digest_truncates_a_large_multibyte_body_on_a_char_boundary() {
+        let summary = summary_text(&[AgentEntry::Agent { text: "中".repeat(SUMMARY_LIMIT) }]);
+        assert!(summary.len() <= SUMMARY_LIMIT);
+        assert!(summary.is_char_boundary(summary.len()));
+        assert!(summary.ends_with('中'));
     }
 }

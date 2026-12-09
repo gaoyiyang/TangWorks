@@ -12,9 +12,20 @@ import styles from "./RichContent.module.css";
 
 const roots = new WeakMap<HTMLElement, Root>();
 const inflight = new WeakMap<HTMLElement, AbortController>();
+const RICH_SELECTOR = "[data-json-render-spec], [data-plantuml], [data-graphviz]";
+
+/** SVG sanitizer with no global styles and no automatic external fetches. */
+const svgPurifier = DOMPurify(window);
+svgPurifier.addHook("uponSanitizeAttribute", (_node, data) => {
+  if (data.attrName === "href" || data.attrName === "xlink:href" || data.attrName === "src") {
+    // Diagram links may only point inside the SVG itself; `url(https://…)` and
+    // `<image href="https://…">` would otherwise fetch as soon as the block paints.
+    if (!data.attrValue.trim().startsWith("#")) data.keepAttr = false;
+  }
+});
 
 export function hasRichContent(root: HTMLElement): boolean {
-  return !!root.querySelector("[data-json-render-spec], [data-plantuml], [data-graphviz]");
+  return !!root.querySelector(RICH_SELECTOR);
 }
 
 function sourceOf(container: HTMLElement): string {
@@ -39,13 +50,21 @@ function mountSpec(container: HTMLElement, onDrawn?: () => void) {
   mount.className = styles.specMount!;
   container.appendChild(mount);
   container.dataset.richMounted = "1";
-  void import("./jsonRender").then(({ JsonRenderBlock }) => {
-    if (!container.isConnected) return;
-    const root = createRoot(mount);
-    roots.set(container, root);
-    root.render(<JsonRenderBlock source={source} />);
-    onDrawn?.();
-  });
+  void import("./jsonRender")
+    .then(({ JsonRenderBlock }) => {
+      if (!container.isConnected) return;
+      const root = createRoot(mount);
+      roots.set(container, root);
+      root.render(<JsonRenderBlock source={source} />);
+      onDrawn?.();
+    })
+    .catch(() => {
+      // A failed chunk load must not leave the source hidden behind an empty mount.
+      if (!container.isConnected) return;
+      mount.remove();
+      delete container.dataset.richMounted;
+      hideSource(container, false);
+    });
 }
 
 async function drawDiagram(container: HTMLElement, dark: boolean, onDrawn?: () => void) {
@@ -64,6 +83,7 @@ async function drawDiagram(container: HTMLElement, dark: boolean, onDrawn?: () =
   container.dataset.richTheme = theme;
   container.querySelector(`.${styles.diagramBody}`)?.remove();
   container.querySelector(`.${styles.diagramError}`)?.remove();
+  container.querySelector(`.${styles.diagramLoading}`)?.remove();
   const loading = document.createElement("div");
   loading.className = styles.diagramLoading!;
   loading.textContent = tx("Rendering diagram…");
@@ -74,20 +94,26 @@ async function drawDiagram(container: HTMLElement, dark: boolean, onDrawn?: () =
     const svg = isPlantUml
       ? await renderPlantUml(source, { dark, signal: controller.signal })
       : await renderGraphviz(source, { signal: controller.signal });
-    if (!container.isConnected || controller.signal.aborted) return;
+    if (!container.isConnected || controller.signal.aborted) {
+      loading.remove();
+      return;
+    }
     loading.remove();
     const body = document.createElement("div");
     body.className = styles.diagramBody!;
-    body.innerHTML = DOMPurify.sanitize(svg, {
+    body.innerHTML = svgPurifier.sanitize(svg, {
       USE_PROFILES: { svg: true, svgFilters: true },
       ADD_TAGS: ["foreignObject"],
-      FORBID_TAGS: ["script"],
+      FORBID_TAGS: ["script", "style"],
     });
     container.appendChild(body);
     container.dataset.richState = "ok";
     onDrawn?.();
   } catch (error) {
-    if (controller.signal.aborted) return;
+    if (controller.signal.aborted) {
+      loading.remove();
+      return;
+    }
     loading.remove();
     container.dataset.richState = "error";
     const message = document.createElement("div");
@@ -109,17 +135,27 @@ export function renderRichContentIn(root: HTMLElement, options: { dark: boolean;
 }
 
 /** Unmounts React roots and aborts renders under a block that is being removed. */
-export function disposeRichContent(root: HTMLElement) {
-  root.querySelectorAll<HTMLElement>("[data-json-render-spec]").forEach((el) => {
+export function disposeRichContent(root: ParentNode) {
+  const elements = new Set<HTMLElement>();
+  if (root instanceof Element && root.matches(RICH_SELECTOR)) elements.add(root as HTMLElement);
+  root.querySelectorAll<HTMLElement>(RICH_SELECTOR).forEach((el) => elements.add(el));
+  for (const el of elements) {
     const rich = roots.get(el);
     if (rich) {
       rich.unmount();
       roots.delete(el);
     }
     inflight.get(el)?.abort();
-  });
-  root.querySelectorAll<HTMLElement>("[data-plantuml], [data-graphviz]").forEach((el) => {
-    inflight.get(el)?.abort();
     inflight.delete(el);
-  });
+  }
+}
+
+/**
+ * The same for nodes already moved out of their temporary holder: `disposeRichContent` on
+ * that holder would find nothing and leak every React root and diagram request.
+ */
+export function disposeRichContentIn(nodes: Iterable<ChildNode>) {
+  for (const node of nodes) {
+    if (node instanceof Element) disposeRichContent(node);
+  }
 }

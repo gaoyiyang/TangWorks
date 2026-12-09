@@ -414,8 +414,22 @@ describe("rich content in a reply", () => {
     await waitFor(() => expect(dot).toHaveAttribute("data-rich-state", "ok"));
     expect(plant.querySelector("svg text")!.textContent).toBe("plant");
     expect(dot.querySelector("svg text")!.textContent).toBe("dot");
-    expect(rich.plantuml).toHaveBeenCalledWith("A -> B", expect.objectContaining({ dark: false }));
+    // No `data-theme` means the default dark palette; `dark-hc` must also count as dark.
+    expect(rich.plantuml).toHaveBeenCalledWith("A -> B", expect.objectContaining({ dark: true }));
     expect(rich.graphviz).toHaveBeenCalledWith("digraph { A -> B }", expect.any(Object));
+  });
+
+  it("strips global styles and external fetches from diagram SVGs", async () => {
+    rich.plantuml.mockResolvedValue(
+      '<svg xmlns="http://www.w3.org/2000/svg"><style>body{background:url(https://evil.test/x)}</style>' +
+        '<image href="https://evil.test/x.png"/><text>safe</text></svg>',
+    );
+    const { container } = render(<Markdown text={"```plantuml\nA -> B\n```"} cwd="/repo" />);
+    const plant = container.querySelector<HTMLElement>("[data-plantuml]")!;
+    await waitFor(() => expect(plant).toHaveAttribute("data-rich-state", "ok"));
+    expect(plant.querySelector("style")).toBeNull();
+    expect(plant.querySelector("image")?.getAttribute("href")).toBeNull();
+    expect(plant.querySelector("svg text")?.textContent).toBe("safe");
   });
 });
 

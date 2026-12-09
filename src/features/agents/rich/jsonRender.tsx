@@ -7,7 +7,7 @@
  * shadcn catalog: cards, stacks, grids, text, tables, badges and the charts an
  * agent needs for a result summary.
  */
-import { useMemo, type ReactNode } from "react";
+import { Component, useMemo, type ReactNode } from "react";
 import { defineCatalog } from "@json-render/core";
 import { defineRegistry, JSONUIProvider, Renderer, type BaseComponentProps } from "@json-render/react";
 import { schema } from "@json-render/react/schema";
@@ -50,12 +50,12 @@ const series = z.array(z.object({ key: z.string(), label: z.string().nullable().
 const curve = z.enum(["natural", "linear", "step"]).nullable().optional();
 
 const COLORS = [
-  "var(--palette-blue)",
-  "var(--palette-green)",
-  "var(--palette-orange)",
-  "var(--palette-violet)",
-  "var(--palette-cyan)",
-  "var(--palette-red)",
+  "var(--palette-blue, var(--accent))",
+  "var(--palette-green, var(--success))",
+  "var(--palette-orange, var(--warning))",
+  "var(--palette-violet, var(--syn-builtin))",
+  "var(--palette-cyan, var(--syn-number))",
+  "var(--palette-red, var(--danger))",
 ];
 
 const chartDefinitions = {
@@ -269,7 +269,7 @@ function seriesRows(rows: Record<string, unknown>[], xKey: string, fields: { key
 }
 
 function height(props: { height?: unknown }, fallback = 240): number {
-  return Math.max(80, number(props.height, fallback));
+  return Math.min(1200, Math.max(80, number(props.height, fallback)));
 }
 
 function ChartFrame({ children, box }: { children: ReactNode; box: number }) {
@@ -323,8 +323,17 @@ function SeriesChart({ kind, props }: { kind: "area" | "bar" | "line" | "radar";
       <ChartFrame box={box}>
         <BarChart data={data} layout={props.horizontal === true ? "vertical" : "horizontal"}>
           <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-          <XAxis dataKey="category" tick={{ fontSize: 11 }} />
-          <YAxis tick={{ fontSize: 11 }} />
+          {props.horizontal === true ? (
+            <>
+              <XAxis type="number" tick={{ fontSize: 11 }} />
+              <YAxis type="category" dataKey="category" tick={{ fontSize: 11 }} />
+            </>
+          ) : (
+            <>
+              <XAxis dataKey="category" tick={{ fontSize: 11 }} />
+              <YAxis type="number" tick={{ fontSize: 11 }} />
+            </>
+          )}
           {common}
           {fields.map((field, i) => (
             <Bar
@@ -438,6 +447,26 @@ function PieLike({ props, radial }: { props: Record<string, unknown>; radial: bo
   );
 }
 
+function keyedValues(values: unknown[]): { key: string; value: unknown }[] {
+  const seen = new Map<string, number>();
+  return values.map((value) => {
+    const base = String(value);
+    const occurrence = seen.get(base) ?? 0;
+    seen.set(base, occurrence + 1);
+    return { key: `${base}\u0000${occurrence}`, value };
+  });
+}
+
+function safeHref(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value, window.location.href);
+    return url.protocol === "http:" || url.protocol === "https:" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 const { registry } = defineRegistry(jsonRenderCatalog, {
   components: {
     Card: ({ props, children }) => (
@@ -470,7 +499,7 @@ const { registry } = defineRegistry(jsonRenderCatalog, {
       <div
         className={styles.grid}
         style={{
-          gridTemplateColumns: `repeat(${Math.max(1, number(props.columns, 2))}, minmax(0, 1fr))`,
+          gridTemplateColumns: `repeat(${Math.min(12, Math.max(1, number(props.columns, 2)))}, minmax(0, 1fr))`,
           gap: props.gap == null ? undefined : props.gap,
         }}
       >
@@ -478,7 +507,7 @@ const { registry } = defineRegistry(jsonRenderCatalog, {
       </div>
     ),
     Heading: ({ props, children }) => {
-      const level = Math.min(6, Math.max(1, number(props.level, 3)));
+      const level = Math.min(6, Math.max(1, Math.round(number(props.level, 3))));
       const Tag = `h${level}` as "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
       return <Tag className={styles.heading}>{props.text ?? children}</Tag>;
     },
@@ -498,37 +527,45 @@ const { registry } = defineRegistry(jsonRenderCatalog, {
         {props.label ?? props.text}
       </button>
     ),
-    Link: ({ props }) => (
-      <a className={styles.link} href={props.href} target="_blank" rel="noreferrer">
-        {props.label}
-      </a>
-    ),
-    Table: ({ props }) => (
-      <div className={styles.tableWrap}>
-        <table className={styles.table}>
-          {props.caption && <caption>{props.caption}</caption>}
-          <thead>
-            <tr>
-              {props.columns.map((column) => (
-                <th key={column}>{column}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {props.rows.map((row) => {
-              const rowKey = row.map((cell) => String(cell)).join("\u0000");
-              return (
-                <tr key={rowKey}>
-                  {row.map((cell) => (
-                    <td key={`${rowKey}:${String(cell)}`}>{cell == null ? "" : String(cell)}</td>
-                  ))}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    ),
+    Link: ({ props }) => {
+      const href = safeHref(props.href);
+      if (!href) return <span className={styles.link}>{props.label}</span>;
+      return (
+        <a className={styles.link} href={href} target="_blank" rel="noreferrer">
+          {props.label}
+        </a>
+      );
+    },
+    Table: ({ props }) => {
+      const columns = Array.isArray(props.columns) ? props.columns : [];
+      const rows = Array.isArray(props.rows) ? props.rows : [];
+      return (
+        <div className={styles.tableWrap}>
+          <table className={styles.table}>
+            {props.caption && <caption>{props.caption}</caption>}
+            <thead>
+              <tr>
+                {keyedValues(columns).map(({ key, value }) => (
+                  <th key={key}>{value as ReactNode}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {keyedValues(rows).map(({ key: rowKey, value: row }) => {
+                const cells = Array.isArray(row) ? row : [];
+                return (
+                  <tr key={rowKey}>
+                    {keyedValues(cells).map(({ key, value: cell }) => (
+                      <td key={`${rowKey}:${key}`}>{cell == null ? "" : String(cell)}</td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      );
+    },
     Alert: ({ props }) => (
       <div className={styles.alert} data-variant={props.variant ?? "info"}>
         {props.title && <strong>{props.title}</strong>}
@@ -582,6 +619,18 @@ const { registry } = defineRegistry(jsonRenderCatalog, {
   },
 });
 
+class RenderErrorBoundary extends Component<{ source: string; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed ? <pre className={styles.sourceFallback}>{this.props.source}</pre> : this.props.children;
+  }
+}
+
 export function JsonRenderBlock({ source }: { source: string }) {
   const spec = useMemo(() => renderableSpec(source), [source]);
   if (!spec) {
@@ -589,9 +638,11 @@ export function JsonRenderBlock({ source }: { source: string }) {
   }
   return (
     <div className={styles.jsonRender} data-json-render="">
-      <JSONUIProvider registry={registry} initialState={spec.state ?? {}}>
-        <Renderer spec={spec} registry={registry} />
-      </JSONUIProvider>
+      <RenderErrorBoundary source={source}>
+        <JSONUIProvider registry={registry} initialState={spec.state ?? {}}>
+          <Renderer spec={spec} registry={registry} />
+        </JSONUIProvider>
+      </RenderErrorBoundary>
     </div>
   );
 }

@@ -6,7 +6,10 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// Image files larger than this are not inlined into the conversation.
-const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// The opaque URI returned by the web upload endpoint; resolved against its upload root.
+const UPLOAD_URI_PREFIX: &str = "openidea-upload://";
 
 /// The image an ACP content block shows: an `image` (inline or by URI), a `resource` with an
 /// image blob, or a `resource_link` to an image file.
@@ -86,12 +89,56 @@ pub(crate) fn from_file(path: &Path) -> Option<AgentImage> {
     })
 }
 
-/// `image` as an ACP image content block. A web upload carries only a `file://` URI;
+/// `image` as an ACP image content block. A web upload carries only an opaque URI;
 /// its bytes are read here, after the small upload message, and inlined for the agent.
 pub(crate) fn content(image: &AgentImage) -> Value {
-    let hydrated = if image.data.is_empty() { image.uri.as_deref().and_then(from_uri) } else { None };
+    content_inner(image, None)
+        .unwrap_or_else(|| json!({ "type": "image", "mimeType": image.media_type(), "data": image.data }))
+}
+
+/// Like [`content`], but a URI is only hydrated below `upload_dir` (the web upload root).
+/// A prompt image is client-supplied: it must not be able to read arbitrary local files.
+pub(crate) fn content_within(image: &AgentImage, upload_dir: Option<&Path>) -> Option<Value> {
+    content_inner(image, upload_dir)
+}
+
+fn content_inner(image: &AgentImage, upload_dir: Option<&Path>) -> Option<Value> {
+    let hydrated = if image.data.is_empty() {
+        image.uri.as_deref().and_then(|uri| from_uri_within(uri, upload_dir))
+    } else {
+        None
+    };
+    if image.data.is_empty() && hydrated.is_none() {
+        return None;
+    }
     let image = hydrated.as_ref().unwrap_or(image);
-    json!({ "type": "image", "mimeType": image.media_type(), "data": image.data })
+    Some(json!({ "type": "image", "mimeType": image.media_type(), "data": image.data }))
+}
+
+/// A `data:` URL, an opaque upload URI, or a `file://` URI restricted to `upload_dir`.
+fn from_uri_within(uri: &str, upload_dir: Option<&Path>) -> Option<AgentImage> {
+    if let Some(name) = uri.strip_prefix(UPLOAD_URI_PREFIX) {
+        return from_upload(upload_dir?, name);
+    }
+    if let Some(root) = upload_dir
+        && uri.starts_with("file://")
+    {
+        let decoded = uri_path(uri);
+        let path = Path::new(&decoded);
+        return from_upload(root, path.file_name()?.to_str()?);
+    }
+    from_uri(uri)
+}
+
+fn from_upload(root: &Path, name: &str) -> Option<AgentImage> {
+    let name = Path::new(name).file_name()?;
+    let path = root.join(name);
+    let canon = dunce::canonicalize(&path).ok()?;
+    let root = dunce::canonicalize(root).ok()?;
+    if !canon.starts_with(&root) || mime_of(&canon) == Some("image/svg+xml") {
+        return None;
+    }
+    from_file(&canon)
 }
 
 fn mime_of(path: &Path) -> Option<&'static str> {
@@ -167,5 +214,30 @@ mod tests {
             inline_number: None,
         };
         assert_eq!(content(&uploaded)["data"], base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n"));
+    }
+
+    #[test]
+    fn uploaded_uris_read_only_inside_the_upload_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = dir.path().join("uploads");
+        std::fs::create_dir_all(&uploads).unwrap();
+        std::fs::write(uploads.join("ok.png"), b"\x89PNG\r\n").unwrap();
+        std::fs::write(uploads.join("x.svg"), b"<svg/>").unwrap();
+        let outside = dir.path().join("secret.png");
+        std::fs::write(&outside, b"\x89PNG\r\n").unwrap();
+        let uploaded = |uri: String| AgentImage {
+            mime_type: "image/png".into(),
+            data: String::new(),
+            name: None,
+            uri: Some(uri),
+            inline_number: None,
+        };
+
+        assert!(content_within(&uploaded("openidea-upload://ok.png".into()), Some(&uploads)).is_some());
+        // Traversal and a file elsewhere on disk must not be read.
+        assert!(content_within(&uploaded("openidea-upload://../secret.png".into()), Some(&uploads)).is_none());
+        assert!(content_within(&uploaded(crate::file_uri(&outside)), Some(&uploads)).is_none());
+        // Uploaded SVG is never hydrated, even if it somehow reaches the folder.
+        assert!(content_within(&uploaded("openidea-upload://x.svg".into()), Some(&uploads)).is_none());
     }
 }

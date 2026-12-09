@@ -21,7 +21,7 @@ import { useProject } from "@/platform/project";
 import { copyText } from "@/ui";
 import { editorService, type DeclarationChoice } from "@/workbench/contributions";
 import { hasMermaid, renderMermaidIn } from "@/features/viewers/markdown/mermaid";
-import { disposeRichContent, hasRichContent, renderRichContentIn } from "./rich/richContent";
+import { disposeRichContent, disposeRichContentIn, hasRichContent, renderRichContentIn } from "./rich/richContent";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { fileHref, pathLink, symbolRef, type PathLink, type SymbolRef } from "./conversation";
 import { normalizeAgentFilePath } from "./model";
@@ -376,10 +376,18 @@ function paintBlocks(
     // A streaming reply changes its last block on every frame: kept, those would push
     // the finished blocks of other messages out of the cache.
     holder.innerHTML = i === rest.length - 1 && !rendered.has(source) ? renderHtml(source) : markdownHtml(source);
-    const dispose = enhance(holder, cwd, images);
+    const disposeBase = enhance(holder, cwd, images);
     const nodes = [...holder.childNodes];
     root.append(...nodes);
-    painted.push({ source, nodes, dispose });
+    painted.push({
+      source,
+      nodes,
+      dispose: () => {
+        disposeBase();
+        // The holder is empty now; unmount/abort the rich roots where they actually live.
+        disposeRichContentIn(nodes);
+      },
+    });
   });
 }
 
@@ -474,7 +482,7 @@ export function Markdown({
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root || !hasRichContent(root)) return;
-    renderRichContentIn(root, { dark: document.documentElement.dataset.theme === "dark", onDrawn: onDiagramDrawn });
+    renderRichContentIn(root, { dark: document.documentElement.dataset.theme !== "light", onDrawn: onDiagramDrawn });
   }, [text, theme, onDiagramDrawn]);
   return (
     <div

@@ -2922,7 +2922,7 @@ fn image_blocks_declare_the_type_of_their_bytes() {
     ];
     for (image, expected) in cases {
         let p = AgentPrompt { text: String::new(), files: vec![], images: vec![image] };
-        assert_eq!(blocks(&p, &[])[0]["mimeType"], expected, "{:?}", p.images[0].data);
+        assert_eq!(blocks(&p, &[], None)[0]["mimeType"], expected, "{:?}", p.images[0].data);
     }
 }
 
@@ -2940,7 +2940,7 @@ fn prompts_become_acp_content_blocks() {
         }],
     };
     assert_eq!(
-        blocks(&p, &[]),
+        blocks(&p, &[], None),
         [
             json!({"type": "text", "text": "look"}),
             json!({"type": "resource_link", "uri": "file:///p/my%20file.rs", "name": "my file.rs"}),
@@ -2948,12 +2948,12 @@ fn prompts_become_acp_content_blocks() {
         ]
     );
     assert_eq!(
-        blocks(&p, &[Some("fn a() {}".into())])[1],
+        blocks(&p, &[Some("fn a() {}".into())], None)[1],
         json!({"type": "resource", "resource": {"uri": "file:///p/my%20file.rs", "text": "fn a() {}"}})
     );
     // A slash command goes through as typed: the agent runs it.
     let skill = clean(text(" /triage dry-run\n")).unwrap();
-    assert_eq!(blocks(&skill, &[]), [json!({"type": "text", "text": "/triage dry-run"})]);
+    assert_eq!(blocks(&skill, &[], None), [json!({"type": "text", "text": "/triage dry-run"})]);
     let old = upgrade(
         json!({"task": {"id": "t"}, "entries": [{"type": "user", "text": "hi"}, {"type": "agent", "text": "a"}]}),
     );
@@ -2985,7 +2985,7 @@ fn inline_images_are_distinct_content_blocks_in_text_order() {
         images: vec![image(1, "AAA"), image(2, "BBB"), image(3, "CCC")],
         ..Default::default()
     };
-    let content = blocks(&prompt, &[]);
+    let content = blocks(&prompt, &[], None);
     assert_eq!(content.len(), 5);
     assert_eq!(content[0], json!({"type": "text", "text": "😀 "}));
     assert_eq!(content[1]["type"], "image");

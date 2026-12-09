@@ -25,6 +25,7 @@ import type {
 } from "@/bindings";
 import { useEditorRegistry, openEditorPaths } from "@/editor/api";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { isWebMode } from "@/platform/webBridge";
 import { uploadWebImage, uploadedAgentImage } from "@/platform/webUploads";
 import { isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
@@ -997,7 +998,7 @@ export function Composer(props: ComposerProps) {
       files.map((file) => {
         // The web build uploads the bytes and sends only a URI: a 10 MB screenshot
         // cannot bloat every WebSocket RPC frame or the prompt JSON.
-        if (!isTauri()) return uploadWebImage(file).then(uploadedAgentImage);
+        if (isWebMode()) return uploadWebImage(file).then(uploadedAgentImage);
         return new Promise<AgentImage | null>((resolve) => {
           const reader = new FileReader();
           reader.onloadend = () =>

@@ -1103,11 +1103,17 @@ pub async fn agent_search_sessions(
     let mut out: Vec<SessionSearchHit> = Vec::new();
     let mut seen = HashSet::new();
     let mut live: HashMap<String, ide_agent::AgentTask> = HashMap::new();
+    // Live tasks removed while SQLite still has their row: the debounce window must not
+    // resurrect them as external history hits.
+    let mut deleted_live: HashSet<String> = HashSet::new();
 
     for proj in host.projects() {
         for t in proj.agents.list_tasks() {
-            if !show_deleted && t.deleted_ms.is_some() {
-                continue;
+            if t.deleted_ms.is_some() {
+                deleted_live.insert(t.id.clone());
+                if !show_deleted {
+                    continue;
+                }
             }
             live.insert(t.id.clone(), t.clone());
             if t.title.to_lowercase().contains(&q_lower)
@@ -1132,11 +1138,15 @@ pub async fn agent_search_sessions(
 
     let db_hits = ide_agent::workbench_db::search_sessions(&host.config_dir, trimmed, show_deleted, max_hits).await;
     for mut hit in db_hits {
+        if !show_deleted && deleted_live.contains(&hit.session_id) {
+            continue;
+        }
         if let Some(task) = live.get(&hit.session_id) {
             hit.is_live = true;
             hit.title = task.title.clone();
             hit.cwd = Some(task.cwd.0.to_string_lossy().into_owned());
             hit.updated_ms = task.updated_ms;
+            hit.deleted_ms = task.deleted_ms;
         }
         if seen.insert(hit.session_id.clone()) {
             out.push(hit);
