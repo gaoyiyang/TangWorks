@@ -1102,12 +1102,14 @@ pub async fn agent_search_sessions(
     let q_lower = trimmed.to_lowercase();
     let mut out: Vec<SessionSearchHit> = Vec::new();
     let mut seen = HashSet::new();
+    let mut live: HashMap<String, ide_agent::AgentTask> = HashMap::new();
 
     for proj in host.projects() {
         for t in proj.agents.list_tasks() {
             if !show_deleted && t.deleted_ms.is_some() {
                 continue;
             }
+            live.insert(t.id.clone(), t.clone());
             if t.title.to_lowercase().contains(&q_lower)
                 || t.id.to_lowercase().contains(&q_lower)
                 || t.provider.to_lowercase().contains(&q_lower)
@@ -1129,7 +1131,13 @@ pub async fn agent_search_sessions(
     }
 
     let db_hits = ide_agent::workbench_db::search_sessions(&host.config_dir, trimmed, show_deleted, max_hits).await;
-    for hit in db_hits {
+    for mut hit in db_hits {
+        if let Some(task) = live.get(&hit.session_id) {
+            hit.is_live = true;
+            hit.title = task.title.clone();
+            hit.cwd = Some(task.cwd.0.to_string_lossy().into_owned());
+            hit.updated_ms = task.updated_ms;
+        }
         if seen.insert(hit.session_id.clone()) {
             out.push(hit);
         }

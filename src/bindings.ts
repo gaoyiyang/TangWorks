@@ -77,7 +77,7 @@ export const commands = {
 	agentCopilotAuthStatus: () => typedError<CopilotAuthStatus, IdeError>(__TAURI_INVOKE("agent_copilot_auth_status")),
 	agentCreate: (request: NewAgentTask_Deserialize) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_create", { request })),
 	/**  Creates an interactive Ask side-conversation referencing an existing parent conversation. */
-	agentCreateAskSession: (request: AskSessionRequest) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_create_ask_session", { request })),
+	agentCreateAskSession: (request: AskSessionRequest_Deserialize) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_create_ask_session", { request })),
 	/**  Imports a JetBrains `acp.json` file's `agent_servers` entries as custom agents. */
 	agentCustomImport: (text: string) => typedError<AcpImportOutcome[], IdeError>(__TAURI_INVOKE("agent_custom_import", { text })),
 	/**  Removes a custom agent's file (registry installs go through `agent_registry_remove`). */
@@ -194,7 +194,7 @@ export const commands = {
 	 */
 	agentProbe: (provider: string, refresh: boolean) => typedError<AgentProbe, IdeError>(__TAURI_INVOKE("agent_probe", { provider, refresh })),
 	/**  Sends a message; while the agent works it is queued, or with `now` it interrupts the turn. */
-	agentPrompt: (task: string, prompt: AgentPrompt, now: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("agent_prompt", { task, prompt, now })),
+	agentPrompt: (task: string, prompt: AgentPrompt_Deserialize, now: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("agent_prompt", { task, prompt, now })),
 	/**
 	 *  Reads the ACP registry's install state for every provider from disk, so it runs on the
 	 *  blocking pool.
@@ -246,7 +246,7 @@ export const commands = {
 	agentRollback: (task: string, turns: number, files: boolean) => typedError<{
 	text: string,
 	files: IpcPath[],
-	images: AgentImage[],
+	images: AgentImage_Serialize[],
 } | null, IdeError>(__TAURI_INVOKE("agent_rollback", { task, turns, files })),
 	/**  Rollback: the task's changed files among `paths` (all without) back as `view` compares them. */
 	agentRollbackChanges: (task: string, paths: string[] | null, view: 
@@ -261,7 +261,7 @@ export const commands = {
 	/**  Sends a queued message now, interrupting the current turn. */
 	agentSendQueuedNow: (task: string, queued: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_send_queued_now", { task, queued })),
 	/**  Attaches a `Send Later` one-shot or `/loop` recurring schedule to an existing task session. */
-	agentSessionScheduleCreate: (input: CreateSessionScheduleInput) => typedError<SessionSchedule_Serialize, IdeError>(__TAURI_INVOKE("agent_session_schedule_create", { input })),
+	agentSessionScheduleCreate: (input: CreateSessionScheduleInput_Deserialize) => typedError<SessionSchedule_Serialize, IdeError>(__TAURI_INVOKE("agent_session_schedule_create", { input })),
 	/**  Cancels and deletes an in-session `Send Later` or `/loop` schedule. */
 	agentSessionScheduleDelete: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_session_schedule_delete", { id })),
 	/**  Sends a queued `Send Later` prompt or fires a `/loop` iteration immediately. */
@@ -3329,7 +3329,7 @@ export type AgentAutomation_Deserialize = {
 	id: string,
 	name: string,
 	enabled: boolean,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Deserialize,
 	workspace: AutomationWorkspace_Deserialize,
 	continuity: AutomationContinuity,
 	lastTaskId?: string | null,
@@ -3371,7 +3371,7 @@ export type AgentAutomation_Serialize = {
 	id: string,
 	name: string,
 	enabled: boolean,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Serialize,
 	workspace: AutomationWorkspace_Serialize,
 	continuity: AutomationContinuity,
 	lastTaskId?: string | null,
@@ -3634,7 +3634,7 @@ export type AgentEntry_Deserialize = ({ type: "user"; text: string;
 /**  Names of the files and images sent with it. */
 attachments: string[]; 
 /**  The images sent with it, shown in the conversation. */
-images?: AgentImage[]; 
+images?: AgentImage_Deserialize[]; 
 /**  When it was sent (ms since the epoch); `None` in tasks saved before this was kept. */
 sentMs?: number | null; 
 /**  When the turn it started ended; `None` while it runs or when it was cut off. */
@@ -3654,7 +3654,7 @@ startedMs?: number | null }) & { activity?: never; attachments?: never; cancella
 /**  ACP tool kind: `read`, `edit`, `execute`, `search`, `fetch`, `think`… */
 kind: string; status: AgentToolStatus; locations: IpcPath[]; 
 /**  Images returned by the tool, kept separately from its truncated text. */
-images?: AgentImage[]; 
+images?: AgentImage_Deserialize[]; 
 /**  Text the tool reported (command output…), truncated. */
 output: string | null; diffs: AgentToolDiff[]; 
 /**  When the call started and ended (ms since the epoch); `None` in tasks saved before. */
@@ -3704,7 +3704,7 @@ export type AgentEntry_Serialize = ({ type: "user"; text: string;
 /**  Names of the files and images sent with it. */
 attachments: string[]; 
 /**  The images sent with it, shown in the conversation. */
-images: AgentImage[]; 
+images: AgentImage_Serialize[]; 
 /**  When it was sent (ms since the epoch); `None` in tasks saved before this was kept. */
 sentMs: number | null; 
 /**  When the turn it started ended; `None` while it runs or when it was cut off. */
@@ -3724,7 +3724,7 @@ startedMs: number | null }) & { activity?: never; attachments?: never; cancellab
 /**  ACP tool kind: `read`, `edit`, `execute`, `search`, `fetch`, `think`… */
 kind: string; status: AgentToolStatus; locations: IpcPath[]; 
 /**  Images returned by the tool, kept separately from its truncated text. */
-images: AgentImage[]; 
+images: AgentImage_Serialize[]; 
 /**  Text the tool reported (command output…), truncated. */
 output: string | null; diffs: AgentToolDiff[]; 
 /**  When the call started and ended (ms since the epoch); `None` in tasks saved before. */
@@ -3885,11 +3885,26 @@ export type AgentFormOption = {
 	description?: string,
 };
 
-export type AgentImage = {
+export type AgentImage = AgentImage_Serialize | AgentImage_Deserialize;
+
+export type AgentImage_Deserialize = {
 	mimeType: string,
-	/**  Base64, without a `data:` prefix. */
+	/**  Base64, without a `data:` prefix. Empty for a web upload, whose bytes stay on the server. */
 	data: string,
 	name: string | null,
+	/**  A `file://` URI of a server-side upload, hydrated to `data` right before the prompt. */
+	uri?: string | null,
+	/**  The `[Image #n]` label in the prompt text for an inline attachment. */
+	inlineNumber?: number | null,
+};
+
+export type AgentImage_Serialize = {
+	mimeType: string,
+	/**  Base64, without a `data:` prefix. Empty for a web upload, whose bytes stay on the server. */
+	data: string,
+	name: string | null,
+	/**  A `file://` URI of a server-side upload, hydrated to `data` right before the prompt. */
+	uri?: string | null,
 	/**  The `[Image #n]` label in the prompt text for an inline attachment. */
 	inlineNumber?: number | null,
 };
@@ -4663,10 +4678,20 @@ export type AgentProbe = {
 };
 
 /**  A message to the agent: text, plus files to look at and images. */
-export type AgentPrompt = {
+export type AgentPrompt = AgentPrompt_Serialize | AgentPrompt_Deserialize;
+
+/**  A message to the agent: text, plus files to look at and images. */
+export type AgentPrompt_Deserialize = {
 	text: string,
 	files: IpcPath[],
-	images: AgentImage[],
+	images: AgentImage_Deserialize[],
+};
+
+/**  A message to the agent: text, plus files to look at and images. */
+export type AgentPrompt_Serialize = {
+	text: string,
+	files: IpcPath[],
+	images: AgentImage_Serialize[],
 };
 
 export type AgentProvider = AgentProvider_Serialize | AgentProvider_Deserialize;
@@ -4774,12 +4799,12 @@ export type AgentQueued = AgentQueued_Serialize | AgentQueued_Deserialize;
 
 export type AgentQueued_Deserialize = {
 	id: string,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Deserialize,
 };
 
 export type AgentQueued_Serialize = {
 	id: string,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Serialize,
 };
 
 /**  Summary returned when reconciling interrupted tasks for a connected project window. */
@@ -5700,12 +5725,24 @@ export type ArtifactKey = {
 export type ArtifactKind = "jar" | "war" | "warExploded";
 
 /**  Request to create an interactive Ask side-conversation referencing an existing parent task. */
-export type AskSessionRequest = {
+export type AskSessionRequest = AskSessionRequest_Serialize | AskSessionRequest_Deserialize;
+
+/**  Request to create an interactive Ask side-conversation referencing an existing parent task. */
+export type AskSessionRequest_Deserialize = {
 	parentTaskId: string,
 	quoteText?: string | null,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Deserialize,
 	provider?: string | null,
 	config?: AgentConfigChoice[],
+};
+
+/**  Request to create an interactive Ask side-conversation referencing an existing parent task. */
+export type AskSessionRequest_Serialize = {
+	parentTaskId: string,
+	quoteText: string | null,
+	prompt: AgentPrompt_Serialize,
+	provider: string | null,
+	config: AgentConfigChoice[],
 };
 
 /**  What an askpass prompt asks for. */
@@ -7432,9 +7469,19 @@ export type CreateRequest = {
 };
 
 /**  Request to attach a `Send Later` or `/loop` schedule to an existing session. */
-export type CreateSessionScheduleInput = {
+export type CreateSessionScheduleInput = CreateSessionScheduleInput_Serialize | CreateSessionScheduleInput_Deserialize;
+
+/**  Request to attach a `Send Later` or `/loop` schedule to an existing session. */
+export type CreateSessionScheduleInput_Deserialize = {
 	taskId: string,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Deserialize,
+	kind: SessionScheduleKind,
+};
+
+/**  Request to attach a `Send Later` or `/loop` schedule to an existing session. */
+export type CreateSessionScheduleInput_Serialize = {
+	taskId: string,
+	prompt: AgentPrompt_Serialize,
 	kind: SessionScheduleKind,
 };
 
@@ -13726,7 +13773,7 @@ export type NewAgentTask = NewAgentTask_Serialize | NewAgentTask_Deserialize;
 export type NewAgentTask_Deserialize = {
 	/**  Validated by the host; defaults to the window project root. */
 	projectRoot?: IpcPath | null,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Deserialize,
 	provider: string,
 	/**  Settings for the new session (model, mode…). */
 	config: AgentConfigChoice[],
@@ -13754,7 +13801,7 @@ export type NewAgentTask_Deserialize = {
 export type NewAgentTask_Serialize = {
 	/**  Validated by the host; defaults to the window project root. */
 	projectRoot: IpcPath | null,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Serialize,
 	provider: string,
 	/**  Settings for the new session (model, mode…). */
 	config: AgentConfigChoice[],
@@ -16439,7 +16486,7 @@ export type SaveAutomationInput_Deserialize = {
 	id?: string | null,
 	name: string,
 	enabled: boolean,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Deserialize,
 	workspace: AutomationWorkspace_Deserialize,
 	continuity?: AutomationContinuity,
 	provider: string,
@@ -16465,7 +16512,7 @@ export type SaveAutomationInput_Serialize = {
 	id?: string | null,
 	name: string,
 	enabled: boolean,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Serialize,
 	workspace: AutomationWorkspace_Serialize,
 	continuity: AutomationContinuity,
 	provider: string,
@@ -16755,7 +16802,7 @@ export type SessionSchedule_Deserialize = {
 	id: string,
 	taskId: string,
 	projectRoot: IpcPath,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Deserialize,
 	kind: SessionScheduleKind,
 	paused?: boolean,
 	pausedReason?: string | null,
@@ -16769,7 +16816,7 @@ export type SessionSchedule_Serialize = {
 	id: string,
 	taskId: string,
 	projectRoot: IpcPath,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Serialize,
 	kind: SessionScheduleKind,
 	paused: boolean,
 	pausedReason?: string | null,

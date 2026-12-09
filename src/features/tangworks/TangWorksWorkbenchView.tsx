@@ -464,6 +464,8 @@ export function TangWorksWorkbenchView() {
   // 在旧版 exe 降级模式下缓存当前窗口已导入的会话任务，防止刷新快照时丢失
   const localTasksRef = useRef<Map<string, AgentTask>>(new Map());
   const refreshingRef = useRef(false);
+  const refreshQueuedRef = useRef(false);
+  const refreshWorkbenchRef = useRef<((opts?: { silent?: boolean }) => Promise<void>) | null>(null);
 
   // 左侧三大折叠分区（文件夹 / 聊天 / 最近，已归档会话按开关原位展示，不再单独分区）+ 自定义分组 + 显示与归档生命周期配置
   const [sectionsOpen, setSectionsOpen] = useState({ folders: true, chats: true, recent: true });
@@ -471,7 +473,6 @@ export function TangWorksWorkbenchView() {
   const groupAssignments = useWorkbenchGroups((s) => s.assignments);
   const projectOrder = useWorkbenchGroups((s) => s.projectOrder);
   const pinnedWorktrees = useWorkbenchGroups((s) => s.pinnedWorktrees);
-  const dismissedWorktrees = useWorkbenchGroups((s) => s.dismissedWorktrees);
   const hiddenProjects = useWorkbenchGroups((s) => s.hiddenProjects);
   const recentSessionLimit = useWorkbenchGroups((s) => s.recentSessionLimit);
   const recentGroupedByTime = useWorkbenchGroups((s) => s.recentGroupedByTime);
@@ -619,7 +620,12 @@ export function TangWorksWorkbenchView() {
 
   /** 拉取跨项目工作台完整快照（支持静默后台刷新、并发去重与模块缓存，避免反复转圈卡顿） */
   const refreshWorkbench = useCallback(async (opts?: { silent?: boolean }) => {
-    if (refreshingRef.current) return;
+    if (refreshingRef.current) {
+      // An import may ask for a refresh while the snapshot request it triggered is still in
+      // flight; that first snapshot predates the new project. Re-run once it finishes.
+      refreshQueuedRef.current = true;
+      return;
+    }
     // 纯浏览器静态预览模式（无 Tauri 桌面端且未接入 openidea-server --web）跳过后端调用，避免误报旧版二进制提示
     if (!isTauri()) {
       setStaleBackend(false);
@@ -702,8 +708,17 @@ export function TangWorksWorkbenchView() {
     } finally {
       refreshingRef.current = false;
       if (!silent) setLoadingTree(false);
+      if (refreshQueuedRef.current) {
+        refreshQueuedRef.current = false;
+        queueMicrotask(() => void refreshWorkbenchRef.current?.({ silent: true }));
+      }
     }
   }, []);
+
+  // A refresh requested while another snapshot was in flight: run it once that one finished.
+  useEffect(() => {
+    refreshWorkbenchRef.current = refreshWorkbench;
+  }, [refreshWorkbench]);
 
   /** 渐进式拉取右侧检查器（MCP 服务、完整工具目录与禁用配置）；Git 变更按当前工作区路径单独刷新 */
   const refreshInspector = useCallback(async () => {
@@ -977,7 +992,6 @@ export function TangWorksWorkbenchView() {
   const { customGroupBuckets, ungroupedProjects } = useMemo(() => {
     const q = treeQuery.trim().toLowerCase();
     const tasks = allTasks;
-    const dismissedSet = new Set(dismissedWorktrees);
 
     const tasksByPath = new Map<string, AgentTask[]>();
     for (const task of tasks) {
@@ -1036,9 +1050,11 @@ export function TangWorksWorkbenchView() {
           return showArchivedSessions || !archivedExtSet.has(extKey);
         });
 
-        // Codeg 按需工作树策略：未搜索时，非主工作树只有在被引入（pinned）或拥有可见会话且未被移除时才展示
+        // Codeg 按需工作树策略：未搜索时，非主工作树只有在被引入（pinned）或拥有可见会话时才展示。
+        // A worktree that holds an imported/live session is always reachable; dismissing an empty
+        // worktree still hides it, but a session must never become orphaned outside the tree.
         const hasSessions = liveTasks.length > 0 || visibleExt.length > 0;
-        const isIntroduced = wt.main || pinnedSet.has(wtKey) || (hasSessions && !dismissedSet.has(wtKey));
+        const isIntroduced = wt.main || pinnedSet.has(wtKey) || hasSessions;
         if (!q && !isIntroduced) continue;
 
         const wtHit =
@@ -1099,7 +1115,6 @@ export function TangWorksWorkbenchView() {
     archivedExtSet,
     customGroups,
     deletedExtSet,
-    dismissedWorktrees,
     groupAssignments,
     pinnedWorktrees,
     projectOrder,
@@ -1650,6 +1665,31 @@ export function TangWorksWorkbenchView() {
     return () => window.removeEventListener("tangworks:focus-task", onFocusTask);
   }, []);
 
+  /**
+   * Makes an imported task's folder visible: a top-level project is unhidden, and a linked
+   * worktree is introduced again (importing a session is an explicit request to see it, even
+   * after the user removed that worktree from the sidebar).
+   */
+  const revealWorkspace = useCallback(
+    (root: string | null | undefined) => {
+      if (!root) return;
+      const key = normPath(root);
+      for (const project of snapshot?.projects ?? []) {
+        if (normPath(project.path) === key) {
+          unhideProject(project.path);
+          return;
+        }
+        const worktree = project.worktrees.find((wt) => normPath(wt.path) === key);
+        if (worktree) {
+          unhideProject(project.path);
+          pinWorktree(project.path, worktree.path);
+          return;
+        }
+      }
+    },
+    [snapshot?.projects, unhideProject, pinWorktree],
+  );
+
   const handleImportExternal = async (ext: ExternalSession, worktreeRoot: string) => {
     const key = `${ext.provider}:${ext.sessionId}`;
     setImportingId(key);
@@ -1663,6 +1703,7 @@ export function TangWorksWorkbenchView() {
             (t.title === ext.title && normPath(t.cwd || t.projectRoot) === normPath(worktreeRoot))),
       );
       if (existing) {
+        revealWorkspace(existing.cwd || existing.projectRoot);
         await openLiveTask(existing);
         return;
       }
@@ -1673,9 +1714,13 @@ export function TangWorksWorkbenchView() {
         task = await call(commands.workbenchImportSession(ext.provider, ext.sessionId, worktreeRoot));
       } catch {
         task = await call(commands.agentImportSession(ext.provider, ext.sessionId));
+        // Older binaries lack `workbench_import_session`; still bring the chat's folder into
+        // the sidebar so the imported task is not orphaned outside every project.
+        await call(commands.workbenchAddFolder(worktreeRoot)).catch(() => undefined);
       }
 
       localTasksRef.current.set(task.id, task);
+      revealWorkspace(task.cwd || task.projectRoot);
       await executeAction("agents.adoptTask", { task, provider: ext.provider, sessionId: ext.sessionId });
       await openLiveTask(task);
       void refreshWorkbench({ silent: true });
@@ -4561,8 +4606,9 @@ export function TangWorksWorkbenchView() {
             />
           ) : activeCanvas.key === IMPORT_SESSIONS_KEY ? (
             <CodegImportSessionsPanel
-              onImported={async () => {
+              onImported={async (folders) => {
                 await refreshWorkbench({ silent: true });
+                for (const folder of folders) revealWorkspace(folder);
               }}
               onClose={() => {
                 setActiveCanvas(HOME_INPUT);

@@ -8,6 +8,7 @@
 //! next prompt when the agent supports `session/load`.
 
 mod acp;
+mod antigravity_history;
 mod async_questions;
 pub mod automation;
 mod catalogs;
@@ -2010,10 +2011,21 @@ impl AgentManager {
             tags: Vec::new(),
             deleted_ms: None,
         };
+        let entries = if provider == "antigravity" {
+            self.shared
+                .paths
+                .home_dir
+                .clone()
+                .or_else(home_dir)
+                .map(|home| antigravity_history::history_entries(&home, session_id))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let file = TaskFile {
             task: task.clone(),
             session_id: Some(session_id.to_owned()),
-            entries: Vec::new(),
+            entries,
             wanted: Vec::new(),
             pending_model: None,
             pending_switch: None,
@@ -2037,7 +2049,11 @@ impl AgentManager {
         };
         handle.emit_task();
         handle.persist();
-        handle.load_recorded_session(epoch);
+        // Antigravity does not replay `session/load`; its turns are already read from the
+        // conversation DB above. Opening it here would only spin a process and fail.
+        if provider != "antigravity" {
+            handle.load_recorded_session(epoch);
+        }
         Ok(task)
     }
 
@@ -5009,6 +5025,9 @@ impl Task {
 
     /// A task whose conversation is at hand (a new task, a copy).
     fn restore(mut file: TaskFile, shared: Arc<Shared>) -> Arc<Self> {
+        if file.entries.is_empty() {
+            file.entries = recorded_antigravity_entries(&shared, &file.task.provider, file.session_id.as_deref());
+        }
         let adopt = file.entries.is_empty() && file.session_id.is_some();
         let history = History::new(
             std::mem::take(&mut file.entries),
@@ -5021,7 +5040,14 @@ impl Task {
 
     /// A task read from the store without its conversation (`head`, see [`read_head`]): the
     /// conversation is read from `path` once something needs it.
-    fn restore_saved(head: TaskFile, entries: usize, path: PathBuf, shared: Arc<Shared>) -> Arc<Self> {
+    fn restore_saved(mut head: TaskFile, entries: usize, path: PathBuf, shared: Arc<Shared>) -> Arc<Self> {
+        if entries == 0 {
+            let history = recorded_antigravity_entries(&shared, &head.task.provider, head.session_id.as_deref());
+            if !history.is_empty() {
+                head.entries = history;
+                return Self::restore(head, shared);
+            }
+        }
         let adopt = entries == 0 && head.session_id.is_some();
         Self::assemble(head, StoredHistory::on_disk(path), adopt, shared)
     }
@@ -8532,6 +8558,22 @@ fn now_ms() -> f64 {
 /// The user's home, for tools that keep state there (Codex sessions).
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+}
+
+/// Antigravity does not replay `session/load`, so a recorded import must carry its turns
+/// from the conversation DB. Empty for every other provider.
+fn recorded_antigravity_entries(shared: &Shared, provider: &str, session_id: Option<&str>) -> Vec<AgentEntry> {
+    if provider != "antigravity" {
+        return Vec::new();
+    }
+    let Some(session_id) = session_id else { return Vec::new() };
+    shared
+        .paths
+        .home_dir
+        .clone()
+        .or_else(home_dir)
+        .map(|home| antigravity_history::history_entries(&home, session_id))
+        .unwrap_or_default()
 }
 
 /// How many times each file was written, in test builds: lets a test count a task's saves.

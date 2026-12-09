@@ -2907,6 +2907,7 @@ fn image_blocks_declare_the_type_of_their_bytes() {
         mime_type: mime.into(),
         data: data.into(),
         name: None,
+        uri: None,
         inline_number: None,
     };
     let cases = [
@@ -2930,7 +2931,13 @@ fn prompts_become_acp_content_blocks() {
     let p = AgentPrompt {
         text: "look".into(),
         files: vec![IpcPath(PathBuf::from("/p/my file.rs"))],
-        images: vec![AgentImage { mime_type: "image/png".into(), data: "AAA".into(), name: None, inline_number: None }],
+        images: vec![AgentImage {
+            mime_type: "image/png".into(),
+            data: "AAA".into(),
+            name: None,
+            uri: None,
+            inline_number: None,
+        }],
     };
     assert_eq!(
         blocks(&p, &[]),
@@ -2970,6 +2977,7 @@ fn inline_images_are_distinct_content_blocks_in_text_order() {
         mime_type: "image/png".into(),
         data: data.into(),
         name: None,
+        uri: None,
         inline_number: Some(number),
     };
     let prompt = AgentPrompt {
@@ -5342,7 +5350,13 @@ fn a_running_tools_output_is_sent_as_appends() {
     // An image the tool returned is not part of the appended text: it goes with the whole entry.
     let mut shown = titled.clone();
     if let AgentEntry::Tool { images, output, .. } = &mut shown {
-        images.push(AgentImage { mime_type: "image/png".into(), data: "AAAA".into(), name: None, inline_number: None });
+        images.push(AgentImage {
+            mime_type: "image/png".into(),
+            data: "AAAA".into(),
+            name: None,
+            uri: None,
+            inline_number: None,
+        });
         output.as_mut().unwrap().push('!');
     }
     let imaged = event(&mut streamed, None, 2, &shown).unwrap();

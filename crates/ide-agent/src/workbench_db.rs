@@ -213,6 +213,13 @@ pub async fn index_session_summary(
 ) -> Result<(), String> {
     let mut conn = open_rw(config_dir).await?;
     let rk = root_key(root);
+    // A live task can move to another project; its old row must not stay behind as a
+    // second search hit with the same provider/session.
+    let _ = sqlx::query("DELETE FROM workbench_sessions WHERE provider = ?1 AND session_id = ?2")
+        .bind(provider)
+        .bind(session_id)
+        .execute(&mut conn)
+        .await;
     sqlx::query(
         "INSERT INTO workbench_sessions (root_key, provider, session_id, title, cwd, updated_ms, in_use, summary_text) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7) \
@@ -248,6 +255,19 @@ pub async fn index_session_summary(
     .bind(summary_text)
     .execute(&mut conn)
     .await;
+    let _ = conn.close().await;
+    Ok(())
+}
+
+/// Removes a live session's rows when its task is deleted.
+pub async fn remove_session_summary(config_dir: &Path, session_id: &str) -> Result<(), String> {
+    let mut conn = open_rw(config_dir).await?;
+    let _ = sqlx::query("DELETE FROM workbench_sessions_fts WHERE session_id = ?1")
+        .bind(session_id)
+        .execute(&mut conn)
+        .await;
+    let _ =
+        sqlx::query("DELETE FROM workbench_sessions WHERE session_id = ?1").bind(session_id).execute(&mut conn).await;
     let _ = conn.close().await;
     Ok(())
 }
@@ -473,5 +493,29 @@ mod tests {
         save_quick_messages(dir.path(), &quick).await.unwrap();
         let loaded_qm = load_quick_messages(dir.path()).await.unwrap();
         assert_eq!(loaded_qm, quick);
+    }
+
+    #[tokio::test]
+    async fn removes_a_live_session_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        index_session_summary(
+            dir.path(),
+            &root,
+            "claude",
+            "live-1",
+            "Live task",
+            Some(&root.to_string_lossy()),
+            1.0,
+            "live body fingerprint",
+        )
+        .await
+        .unwrap();
+        assert_eq!(search_sessions(dir.path(), "fingerprint", false, 10).await.len(), 1);
+        remove_session_summary(dir.path(), "live-1").await.unwrap();
+        assert!(search_sessions(dir.path(), "fingerprint", false, 10).await.is_empty());
+        let loaded = load_sessions_for_roots(dir.path(), std::slice::from_ref(&root)).await;
+        assert_eq!(loaded.get(&root).map_or(0, Vec::len), 0);
     }
 }

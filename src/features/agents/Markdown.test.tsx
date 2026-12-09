@@ -29,6 +29,13 @@ vi.mock("mermaid", () => ({
   default: { initialize: mermaid.initialize, render: mermaid.render },
 }));
 
+const rich = vi.hoisted(() => ({ plantuml: vi.fn(), graphviz: vi.fn() }));
+vi.mock("./rich/plantuml", () => ({ renderPlantUml: rich.plantuml }));
+vi.mock("./rich/graphviz", () => ({ renderGraphviz: rich.graphviz }));
+vi.mock("./rich/jsonRender", () => ({
+  JsonRenderBlock: ({ source }: { source: string }) => <div data-testid="json-render">{source}</div>,
+}));
+
 const DIAGRAM = "flowchart TD\n    A-->B";
 const FENCE = `\`\`\`mermaid\n${DIAGRAM}\n\`\`\`\n`;
 
@@ -49,6 +56,8 @@ beforeEach(() => {
         `<path class="flowchart-link" d="M0,4" marker-end="url(#${id}-arrow)"/><text>${text.split("\n")[0]}</text></svg>`,
     };
   });
+  rich.plantuml.mockReset().mockResolvedValue('<svg xmlns="http://www.w3.org/2000/svg"><text>plant</text></svg>');
+  rich.graphviz.mockReset().mockResolvedValue('<svg xmlns="http://www.w3.org/2000/svg"><text>dot</text></svg>');
   mockIPC((cmd, args) => (cmd === "fs_read_image" ? readImage((args as { path: string }).path) : null));
 });
 afterEach(clearMocks);
@@ -369,6 +378,44 @@ describe("mermaid diagrams in a reply", () => {
     rerender(<Markdown text={`${FENCE}\n\nDone.`} cwd="/repo" onDiagramDrawn={onDiagramDrawn} />);
     await act(async () => {});
     expect(onDiagramDrawn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("rich content in a reply", () => {
+  it("mounts a json-render spec and keeps its source copyable", async () => {
+    const spec = [
+      JSON.stringify({ op: "add", path: "/root", value: "main" }),
+      JSON.stringify({
+        op: "add",
+        path: "/elements/main",
+        value: { type: "Stack", props: {}, children: ["title"] },
+      }),
+      JSON.stringify({
+        op: "add",
+        path: "/elements/title",
+        value: { type: "Text", props: { text: "Quarterly result" } },
+      }),
+    ].join("\n");
+    const { container } = render(<Markdown text={`\`\`\`spec\n${spec}\n\`\`\``} cwd="/repo" />);
+    const block = container.querySelector<HTMLElement>("[data-json-render-spec]")!;
+    await waitFor(() => expect(block.querySelector("[data-testid='json-render']")).not.toBeNull());
+    expect(block.querySelector("pre")!.hidden).toBe(true);
+    const copy = block.querySelector<HTMLElement>("button[data-copy]");
+    expect(copy?.dataset.copy).toBe(spec);
+  });
+
+  it("draws PlantUML and Graphviz fences and keeps their source", async () => {
+    const { container } = render(
+      <Markdown text={"```plantuml\nA -> B\n```\n\n```dot\ndigraph { A -> B }\n```"} cwd="/repo" />,
+    );
+    const plant = container.querySelector<HTMLElement>("[data-plantuml]")!;
+    const dot = container.querySelector<HTMLElement>("[data-graphviz]")!;
+    await waitFor(() => expect(plant).toHaveAttribute("data-rich-state", "ok"));
+    await waitFor(() => expect(dot).toHaveAttribute("data-rich-state", "ok"));
+    expect(plant.querySelector("svg text")!.textContent).toBe("plant");
+    expect(dot.querySelector("svg text")!.textContent).toBe("dot");
+    expect(rich.plantuml).toHaveBeenCalledWith("A -> B", expect.objectContaining({ dark: false }));
+    expect(rich.graphviz).toHaveBeenCalledWith("digraph { A -> B }", expect.any(Object));
   });
 });
 

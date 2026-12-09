@@ -17,6 +17,7 @@ ide-vcs.workspace = true
 ide-tools = { path = "../ide-tools" }
 serde.workspace = true
 serde_json.workspace = true
+prost.workspace = true
 specta.workspace = true
 sqlx.workspace = true
 tokio.workspace = true

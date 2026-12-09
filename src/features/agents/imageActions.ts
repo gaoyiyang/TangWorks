@@ -3,7 +3,11 @@ import type { Action } from "@/platform/actions";
 import { writeClipboardPng } from "@/platform/clipboard";
 import { notifications } from "@/workbench/contributions";
 
-export const imageSrc = (image: AgentImage) => `data:${image.mimeType};base64,${image.data}`;
+export const imageSrc = (image: AgentImage) => {
+  if (image.data) return `data:${image.mimeType};base64,${image.data}`;
+  const name = image.uri?.split(/[\\/]/).pop();
+  return name ? `api/files/upload/${encodeURIComponent(name)}` : "";
+};
 
 /** The clipboard accepts PNG; keep PNG bytes intact and render other formats at full resolution. */
 export async function imagePng(image: AgentImage): Promise<Blob> {

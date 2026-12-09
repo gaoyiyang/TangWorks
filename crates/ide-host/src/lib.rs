@@ -4,6 +4,7 @@
 //! runs one on a remote machine and serves it over JSON-RPC ([`rpc`]).
 
 pub mod agent_secrets;
+mod agent_session_index;
 pub mod automations;
 pub mod catalogue;
 #[cfg(unix)]

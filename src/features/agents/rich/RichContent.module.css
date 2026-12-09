@@ -1,0 +1,44 @@
+.specBlock,
+.diagram {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-2) 0;
+}
+
+.diagram {
+  overflow-x: auto;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-app);
+}
+
+.diagramBody {
+  display: flex;
+  min-width: 0;
+  justify-content: center;
+  overflow-x: auto;
+}
+
+.diagramBody svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.diagramLoading,
+.diagramError {
+  padding: var(--space-1) var(--space-2);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+}
+
+.diagramError {
+  color: var(--danger);
+  white-space: pre-wrap;
+}
+
+.specMount {
+  min-width: 0;
+}

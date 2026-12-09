@@ -25,6 +25,7 @@ import type {
 } from "@/bindings";
 import { useEditorRegistry, openEditorPaths } from "@/editor/api";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { uploadWebImage, uploadedAgentImage } from "@/platform/webUploads";
 import { isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { invokeLocal } from "@/platform/tauriCore";
@@ -993,18 +994,27 @@ export function Composer(props: ComposerProps) {
     if (!files.length) return;
     const insert = rememberImageCaret();
     void Promise.all(
-      files.map(
-        (file) =>
-          new Promise<AgentImage | null>((resolve) => {
-            const reader = new FileReader();
-            reader.onloadend = () =>
-              resolve(typeof reader.result === "string" ? imageFromDataUrl(reader.result, file.name || "image") : null);
-            reader.readAsDataURL(file);
-          }),
-      ),
+      files.map((file) => {
+        // The web build uploads the bytes and sends only a URI: a 10 MB screenshot
+        // cannot bloat every WebSocket RPC frame or the prompt JSON.
+        if (!isTauri()) return uploadWebImage(file).then(uploadedAgentImage);
+        return new Promise<AgentImage | null>((resolve) => {
+          const reader = new FileReader();
+          reader.onloadend = () =>
+            resolve(typeof reader.result === "string" ? imageFromDataUrl(reader.result, file.name || "image") : null);
+          reader.readAsDataURL(file);
+        });
+      }),
     ).then(
       (images) => insert(images.filter((image) => image !== null)),
-      () => insert([]),
+      (error: unknown) => {
+        insert([]);
+        notifications().notify({
+          level: "error",
+          title: tx("Cannot insert image"),
+          body: error instanceof Error ? error.message : String(error),
+        });
+      },
     );
   };
 

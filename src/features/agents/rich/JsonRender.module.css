@@ -1,0 +1,252 @@
+/* json-render cards in a reply: compact, part of the message, never a layer above it. */
+.jsonRender {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-island);
+  color: var(--fg);
+  font-size: var(--fs-small);
+}
+
+.card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-app);
+}
+
+.cardHeader,
+.cardContent,
+.cardFooter {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.cardFooter {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.cardTitle,
+.heading {
+  margin: 0;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.cardDescription,
+.text {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+}
+
+.text[data-size="small"] {
+  font-size: var(--fs-tiny);
+}
+
+.text[data-muted] {
+  color: var(--fg-muted);
+}
+
+.stack {
+  display: flex;
+  min-width: 0;
+  gap: var(--space-2);
+}
+
+.grid {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-2);
+}
+
+.badge {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  padding: 1px var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-control);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  line-height: 1.5;
+}
+
+.badge[data-variant="success"] {
+  border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+  color: var(--success);
+}
+
+.badge[data-variant="warning"] {
+  border-color: color-mix(in srgb, var(--warning, var(--palette-orange)) 45%, var(--border));
+  color: var(--warning, var(--palette-orange));
+}
+
+.badge[data-variant="destructive"] {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  color: var(--danger);
+}
+
+.separator {
+  width: 100%;
+  height: 1px;
+  margin: var(--space-1) 0;
+  border: 0;
+  background: var(--border);
+}
+
+.button {
+  width: fit-content;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-button);
+  color: var(--fg);
+  font: inherit;
+  cursor: default;
+}
+
+.button[data-variant="primary"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--fg-on-accent);
+}
+
+.link {
+  color: var(--link);
+  text-decoration: underline;
+}
+
+.tableWrap {
+  min-width: 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-small);
+}
+
+.table caption {
+  padding: var(--space-2);
+  color: var(--fg-muted);
+  text-align: left;
+}
+
+.table th,
+.table td {
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+.table th {
+  background: var(--bg-control);
+  font-weight: 600;
+}
+
+.table tr:last-child td {
+  border-bottom: 0;
+}
+
+.alert {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--link);
+  border-radius: var(--radius-small);
+  background: color-mix(in srgb, var(--link) 8%, var(--bg-app));
+  font-size: var(--fs-small);
+}
+
+.alert[data-variant="warning"] {
+  border-left-color: var(--warning, var(--palette-orange));
+  background: color-mix(in srgb, var(--warning, var(--palette-orange)) 10%, var(--bg-app));
+}
+
+.alert[data-variant="destructive"] {
+  border-left-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg-app));
+}
+
+.progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+}
+
+.progressTrack {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-control);
+}
+
+.progressFill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.chart {
+  width: 100%;
+  min-width: 0;
+}
+
+.pieWrap {
+  position: relative;
+  width: 100%;
+}
+
+.pieCenter {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  pointer-events: none;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+}
+
+.pieCenter strong {
+  color: var(--fg);
+  font-size: var(--fs-ui);
+}
+
+.sourceFallback {
+  overflow-x: auto;
+  margin: var(--space-2) 0;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-app);
+  font-size: var(--fs-tiny);
+}

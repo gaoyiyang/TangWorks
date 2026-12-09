@@ -557,6 +557,7 @@ fn generated_image(item: &Value) -> Option<crate::model::AgentImage> {
             mime_type: "image/png".into(),
             data: data.into(),
             name: None,
+            uri: None,
             inline_number: None,
         };
         return Some(crate::model::AgentImage { mime_type: image.media_type().into(), ..image });

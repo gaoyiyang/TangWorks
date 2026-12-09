@@ -56,8 +56,8 @@ export function CodegImportSessionsPanel({
   onImported,
   onClose,
 }: {
-  /** 导入完成后回调工作台刷新侧边栏与本地 SQLite 缓存 */
-  onImported: () => Promise<void> | void;
+  /** 导入完成后回调工作台刷新侧边栏与本地 SQLite 缓存，并显式展示导入目录 */
+  onImported: (folders: string[]) => Promise<void> | void;
   /** 关闭导入面板回到主画布 */
   onClose: () => void;
 }) {
@@ -231,7 +231,7 @@ export function CodegImportSessionsPanel({
       const res = await call(commands.workbenchImportSelectedSessions(selections));
       setImportResult(res);
       setPhase("done");
-      await onImported();
+      await onImported([...new Set(selections.map((selection) => selection.folderPath))]);
     } catch (e) {
       setScanError(e instanceof Error ? e.message : String(e));
       setPhase("error");

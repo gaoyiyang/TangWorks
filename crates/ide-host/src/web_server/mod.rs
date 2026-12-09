@@ -215,6 +215,7 @@ struct ServerState {
     web_dir: PathBuf,
     base_path: Option<String>,
     auth_token: Option<String>,
+    upload_dir: PathBuf,
     instance: String,
 }
 
@@ -245,6 +246,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
 
     let hub = Arc::new(WebEventHub::default());
     let sink_hub = hub.clone();
+    let upload_dir = data_dir.join("uploads");
     let host = Arc::new(Host::new(HostConfig {
         config_dir: config_dir.clone(),
         local_data_dir: data_dir.clone(),
@@ -299,6 +301,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         web_dir,
         base_path: config.base_path.as_deref().and_then(normalize_base_path),
         auth_token: config.auth_token,
+        upload_dir,
         instance: generate_token()[..16].to_owned(),
     });
 
@@ -605,6 +608,119 @@ fn is_same_origin(origin: Option<&str>, host: Option<&str>, forwarded_host: Opti
     host.is_some_and(matches_host) || forwarded_host.is_some_and(matches_host)
 }
 
+/// Web composer image uploads are kept here; a prompt carries only the `file://` URI.
+const MAX_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
+
+fn upload_extension(mime: &str) -> Option<&'static str> {
+    Some(match mime {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/bmp" => "bmp",
+        _ => return None,
+    })
+}
+
+/// `file:///C:/x` on Windows, `file:///home/x` elsewhere.
+fn upload_uri(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") }
+}
+
+async fn handle_upload(req: Request<Incoming>, state: &ServerState) -> Response<Full<Bytes>> {
+    let mime = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.split(';').next().unwrap_or(v).trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let Some(extension) = upload_extension(&mime) else {
+        return text_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "application/json",
+            r#"{"error":"only png, jpeg, gif, webp and bmp images can be uploaded"}"#,
+        );
+    };
+    let name = req
+        .headers()
+        .get("x-file-name")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or("image")
+        .to_owned();
+    if req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok())
+        .is_some_and(|len| len > MAX_UPLOAD_BYTES)
+    {
+        return text_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "application/json",
+            r#"{"error":"image must be between 1 byte and 20 MB"}"#,
+        );
+    }
+    let body = match req.into_body().collect().await {
+        Ok(body) => body.to_bytes(),
+        Err(_) => return text_response(StatusCode::BAD_REQUEST, "application/json", r#"{"error":"unreadable body"}"#),
+    };
+    if body.is_empty() || body.len() > MAX_UPLOAD_BYTES {
+        return text_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "application/json",
+            r#"{"error":"image must be between 1 byte and 20 MB"}"#,
+        );
+    }
+    if let Err(error) = tokio::fs::create_dir_all(&state.upload_dir).await {
+        return text_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "application/json",
+            json!({ "error": format!("cannot create upload directory: {error}") }).to_string(),
+        );
+    }
+    let path = state.upload_dir.join(format!("{}.{}", uuid::Uuid::new_v4().simple(), extension));
+    if let Err(error) = tokio::fs::write(&path, &body).await {
+        return text_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "application/json",
+            json!({ "error": format!("cannot save upload: {error}") }).to_string(),
+        );
+    }
+    let body = json!({ "uri": upload_uri(&path), "name": name, "mimeType": mime });
+    text_response(StatusCode::OK, "application/json", body.to_string())
+}
+
+fn upload_mime(name: &str) -> Option<&'static str> {
+    Some(match Path::new(name).extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        _ => return None,
+    })
+}
+
+async fn serve_upload(name: &str, state: &ServerState) -> Response<Full<Bytes>> {
+    let safe = Path::new(name).file_name().and_then(|n| n.to_str()) == Some(name);
+    let Some(mime) = safe.then(|| upload_mime(name)).flatten() else {
+        return text_response(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "Not Found");
+    };
+    let path = state.upload_dir.join(name);
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(header::CACHE_CONTROL, "private, max-age=3600")
+            .body(Full::new(Bytes::from(bytes)))
+            .unwrap(),
+        Err(_) => text_response(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "Not Found"),
+    }
+}
+
 fn text_response(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>) -> Response<Full<Bytes>> {
     Response::builder()
         .status(status)
@@ -641,6 +757,23 @@ async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
     // Token login POST endpoint when auth is enabled.
     if req.method() == Method::POST && is_endpoint(&effective_path, "/api/auth") {
         return handle_auth_post(req, &raw_path, &state).await;
+    }
+
+    // Image upload for the web composer: the prompt then carries only a file URI.
+    if req.method() == Method::POST && is_endpoint(&effective_path, "/api/files/upload") {
+        if matches!(check_auth(&req, state.auth_token.as_deref()), AuthStatus::Unauthorized) {
+            return text_response(StatusCode::UNAUTHORIZED, "application/json", r#"{"error":"unauthorized"}"#);
+        }
+        return handle_upload(req, &state).await;
+    }
+    // The same upload, for the composer's thumbnail (an `<img>` cannot read `file://`).
+    if req.method() == Method::GET
+        && let Some(name) = effective_path.strip_prefix("/api/files/upload/")
+    {
+        if matches!(check_auth(&req, state.auth_token.as_deref()), AuthStatus::Unauthorized) {
+            return text_response(StatusCode::UNAUTHORIZED, "application/json", r#"{"error":"unauthorized"}"#);
+        }
+        return serve_upload(name, &state).await;
     }
 
     // WebSocket RPC upgrade endpoint.
@@ -1284,6 +1417,19 @@ mod tests {
         assert_eq!(strip_base_path("/other/path", Some("ide")), "/other/path");
     }
 
+    #[test]
+    fn accepts_only_raster_image_uploads() {
+        assert_eq!(upload_extension("image/png"), Some("png"));
+        assert_eq!(upload_extension("image/jpeg"), Some("jpg"));
+        assert_eq!(upload_extension("image/gif"), Some("gif"));
+        assert_eq!(upload_extension("image/webp"), Some("webp"));
+        assert_eq!(upload_extension("image/bmp"), Some("bmp"));
+        assert_eq!(upload_extension("image/svg+xml"), None);
+        assert_eq!(upload_extension("application/octet-stream"), None);
+        assert!(upload_uri(Path::new("C:/work/a.png")).starts_with("file:///C:/work/"));
+        assert_eq!(upload_uri(Path::new("/tmp/a.png")), "file:///tmp/a.png");
+    }
+
     async fn http_get(
         addr: SocketAddr,
         path: &str,
@@ -1310,6 +1456,67 @@ mod tests {
             }
         }
         (status, headers, body.to_owned())
+    }
+
+    async fn http_post_bytes(
+        addr: SocketAddr,
+        path: &str,
+        content_type: &str,
+        file_name: &str,
+        body: &[u8],
+    ) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: {content_type}\r\nX-File-Name: {file_name}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(body).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf).into_owned();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, body.to_owned())
+    }
+
+    #[tokio::test]
+    async fn uploads_a_web_composer_image_to_a_file_uri() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><body>ok</body></html>").unwrap();
+        let server = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: false,
+                auth_token: None,
+            },
+            tmp.path().join("home"),
+        )
+        .await
+        .expect("start web server");
+
+        let png = b"\x89PNG\r\n\x1a\n";
+        let (status, body) = http_post_bytes(server.addr, "/api/files/upload", "image/png", "shot.png", png).await;
+        assert_eq!(status, 200);
+        let response: Value = serde_json::from_str(&body).unwrap();
+        let uri = response["uri"].as_str().expect("file uri");
+        let path = uri.strip_prefix("file://").expect("file uri prefix");
+        let path = if cfg!(windows) { path.trim_start_matches('/') } else { path };
+        assert_eq!(std::fs::read(path).unwrap(), png);
+        assert_eq!(response["mimeType"], "image/png");
+        assert_eq!(response["name"], "shot.png");
+
+        // SVG would be active content, not an image the composer accepts.
+        let (status, _) = http_post_bytes(server.addr, "/api/files/upload", "image/svg+xml", "x.svg", b"<svg/>").await;
+        assert_eq!(status, 415);
+        server.shutdown().await;
     }
 
     #[tokio::test]

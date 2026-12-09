@@ -25,7 +25,7 @@ export function ImagePreview({ image, onClose }: { image: AgentImage | null; onC
       buttons={[
         {
           label: tx(image && copied === image ? "Copied" : "Copy Image"),
-          disabled: !target,
+          disabled: !target || !image?.data,
           onClick: () => target && void executeAction(copyImageAction.id, target),
         },
         { label: tx("Close"), role: "cancel" },

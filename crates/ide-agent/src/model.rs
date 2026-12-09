@@ -537,9 +537,13 @@ pub struct AgentLimit {
 #[serde(rename_all = "camelCase")]
 pub struct AgentImage {
     pub mime_type: String,
-    /// Base64, without a `data:` prefix.
+    /// Base64, without a `data:` prefix. Empty for a web upload, whose bytes stay on the server.
     pub data: String,
     pub name: Option<String>,
+    /// A `file://` URI of a server-side upload, hydrated to `data` right before the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub uri: Option<String>,
     /// The `[Image #n]` label in the prompt text for an inline attachment.
     #[specta(optional)]
     pub inline_number: Option<u32>,

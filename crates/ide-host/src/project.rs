@@ -1110,6 +1110,7 @@ impl Host {
         let approvals = self.mcp_approvals.clone();
         let secrets = self.agent_secrets.clone();
         let root = root.to_path_buf();
+        crate::agent_session_index::attach(&agents, self.config_dir.clone(), root.clone(), self.runtime.clone());
         // The skill policies sessions resolve against: both settings layers and the
         // workspace's trust as it stands when a session starts.
         let skill_settings = settings.clone();

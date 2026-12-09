@@ -16,7 +16,13 @@ pub(crate) fn from_content(content: &Value) -> Option<AgentImage> {
             if let (Some(data), Some(mime)) = (str_of(content, "data"), str_of(content, "mimeType"))
                 && mime.starts_with("image/")
             {
-                return Some(AgentImage { mime_type: mime.into(), data: data.into(), name: None, inline_number: None });
+                return Some(AgentImage {
+                    mime_type: mime.into(),
+                    data: data.into(),
+                    name: None,
+                    uri: None,
+                    inline_number: None,
+                });
             }
             from_uri(str_of(content, "uri")?)
         }
@@ -27,6 +33,7 @@ pub(crate) fn from_content(content: &Value) -> Option<AgentImage> {
                 mime_type: mime.into(),
                 data: data.into(),
                 name: None,
+                uri: None,
                 inline_number: None,
             })
         }
@@ -56,6 +63,7 @@ pub(crate) fn from_uri(uri: &str) -> Option<AgentImage> {
             mime_type: mime.into(),
             data: data.into(),
             name: None,
+            uri: None,
             inline_number: None,
         });
     }
@@ -73,12 +81,16 @@ pub(crate) fn from_file(path: &Path) -> Option<AgentImage> {
         mime_type: mime.into(),
         data: base64::engine::general_purpose::STANDARD.encode(bytes),
         name: path.file_name().and_then(|n| n.to_str()).map(str::to_owned),
+        uri: None,
         inline_number: None,
     })
 }
 
-/// `image` as an ACP image content block.
+/// `image` as an ACP image content block. A web upload carries only a `file://` URI;
+/// its bytes are read here, after the small upload message, and inlined for the agent.
 pub(crate) fn content(image: &AgentImage) -> Value {
+    let hydrated = if image.data.is_empty() { image.uri.as_deref().and_then(from_uri) } else { None };
+    let image = hydrated.as_ref().unwrap_or(image);
     json!({ "type": "image", "mimeType": image.media_type(), "data": image.data })
 }
 
@@ -146,5 +158,14 @@ mod tests {
         assert!(from_content(&json!({"type": "resource", "resource": {"uri": "x", "text": "t"}})).is_none());
         assert!(from_content(&json!({"type": "image", "uri": "https://example.com/a.png"})).is_none());
         assert!(from_file(&dir.path().join("missing.png")).is_none());
+        // A web upload carries only the URI; the bytes are read when the prompt is built.
+        let uploaded = AgentImage {
+            mime_type: "image/png".into(),
+            data: String::new(),
+            name: Some("shot 1.png".into()),
+            uri: Some(uri),
+            inline_number: None,
+        };
+        assert_eq!(content(&uploaded)["data"], base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n"));
     }
 }

@@ -21,6 +21,7 @@ import { useProject } from "@/platform/project";
 import { copyText } from "@/ui";
 import { editorService, type DeclarationChoice } from "@/workbench/contributions";
 import { hasMermaid, renderMermaidIn } from "@/features/viewers/markdown/mermaid";
+import { disposeRichContent, hasRichContent, renderRichContentIn } from "./rich/richContent";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { fileHref, pathLink, symbolRef, type PathLink, type SymbolRef } from "./conversation";
 import { normalizeAgentFilePath } from "./model";
@@ -37,8 +38,22 @@ const marked = new Marked({
   breaks: true,
   renderer: {
     code({ text, lang }) {
-      if (lang?.trim().split(/\s+/)[0]?.toLowerCase() !== "mermaid") return false;
-      return `<div data-mermaid=""><pre><code class="language-mermaid">${escapeHtml(text)}</code></pre></div>\n`;
+      const language = lang?.trim().split(/\s+/)[0]?.toLowerCase();
+      if (language === "mermaid") {
+        return `<div data-mermaid=""><pre><code class="language-mermaid">${escapeHtml(text)}</code></pre></div>\n`;
+      }
+      // A ```spec fence is also how RPM spec files are shown; only a stream of
+      // json-render patches is UI.
+      if ((language === "spec" || language === "json-render") && /^\s*\{\s*"op"\s*:/.test(text)) {
+        return `<div data-json-render-spec=""><pre><code class="language-spec">${escapeHtml(text)}</code></pre></div>\n`;
+      }
+      if (language === "plantuml" || language === "puml") {
+        return `<div data-plantuml=""><pre><code class="language-plantuml">${escapeHtml(text)}</code></pre></div>\n`;
+      }
+      if (language === "graphviz" || language === "dot" || language === "gv") {
+        return `<div data-graphviz=""><pre><code class="language-dot">${escapeHtml(text)}</code></pre></div>\n`;
+      }
+      return false;
     },
   },
 }).use(mathExtension());
@@ -140,9 +155,9 @@ function renderHtml(text: string): string {
     FORBID_TAGS: ["style", "form", "source"],
     FORBID_ATTR: ["style", "srcset"],
     ALLOW_DATA_ATTR: false,
-    // Only the mermaid and math placeholders written by the renderer above; data attributes
-    // quoted in a reply stay out.
-    ADD_ATTR: ["data-mermaid", "data-math"],
+    // Only the mermaid, math and rich-content placeholders written by the renderer above;
+    // data attributes quoted in a reply stay out.
+    ADD_ATTR: ["data-mermaid", "data-math", "data-json-render-spec", "data-plantuml", "data-graphviz"],
   }) as HTMLElement;
   renderMath(root);
   root.querySelectorAll("li").forEach(wrapLooseText);
@@ -295,7 +310,12 @@ function enhance(root: HTMLElement, cwd: string, images: MessageImages): () => v
     const block = pre.parentElement!;
     block.appendChild(copy);
     copies.push(copy);
-    if (!block.hasAttribute("data-mermaid")) void highlightInto(code, text, lang);
+    if (
+      !block.hasAttribute("data-mermaid") &&
+      !block.closest("[data-json-render-spec], [data-plantuml], [data-graphviz]")
+    ) {
+      void highlightInto(code, text, lang);
+    }
   });
   root.querySelectorAll<HTMLElement>("code").forEach((code) => {
     if (code.parentElement?.tagName === "PRE" || code.closest("a")) return;
@@ -316,6 +336,7 @@ function enhance(root: HTMLElement, cwd: string, images: MessageImages): () => v
       clearTimeout(copiedTimers.get(copy));
       copy.remove();
     });
+    disposeRichContent(root);
     disposeImages();
   };
 }
@@ -447,6 +468,13 @@ export function Markdown({
       live = false;
       pass.cancel();
     };
+  }, [text, theme, onDiagramDrawn]);
+  // json-render cards and PlantUML / Graphviz diagrams mount after the HTML is in the
+  // document (charts need a width); the heavy engines are imported on first use.
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root || !hasRichContent(root)) return;
+    renderRichContentIn(root, { dark: document.documentElement.dataset.theme === "dark", onDrawn: onDiagramDrawn });
   }, [text, theme, onDiagramDrawn]);
   return (
     <div
