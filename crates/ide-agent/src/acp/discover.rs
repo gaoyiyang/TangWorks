@@ -61,7 +61,7 @@ async fn run_once(
     let _stop = crate::catalogs::KillPeer(peer.clone());
     let conn = Conn::new(peer.clone(), client);
     let work = async {
-        conn.initialize(&client_info()).await.map_err(discovery_error)?;
+        conn.initialize(&client_info(), false).await.map_err(discovery_error)?;
         let cwd_s = cwd.to_string_lossy().into_owned();
         // No project MCP during discovery: Cursor can spend a long time spawning servers.
         let new: Value = conn

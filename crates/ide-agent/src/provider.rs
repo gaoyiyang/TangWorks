@@ -166,6 +166,12 @@ impl ProviderSpec {
         self.managed_cli.as_deref().unwrap_or(&self.command)
     }
 
+    /// Which side hosts ACP's file and terminal channels for this launch. The agent file's
+    /// environment decides, so the switch needs no separate settings storage.
+    pub(crate) fn host_tools(&self) -> crate::host_tools::HostToolsPolicy {
+        crate::host_tools::HostToolsPolicy::from_env(&self.env)
+    }
+
     pub(crate) fn login_hint(&self, program: &Path) -> String {
         if !program.is_absolute() {
             return self.login_hint.clone();

@@ -1,0 +1,671 @@
+//! Structured preflight checks and an environment diagnostics report for one agent.
+//!
+//! The Agent SDK page runs these once per selected agent: they explain *why* an agent cannot
+//! start (missing adapter, old Node.js, missing system CLI) before a session is opened, and
+//! offer the fixes the page already knows how to run.
+//!
+//! The checks mirror Codeg's five-row layout per distribution:
+//! - `npx`: adapter, version, Node.js, npm, Node.js version;
+//! - `binary`: managed binary, version, platform;
+//! - `uvx`: ACP package, uv/uvx, Python runtime;
+//! - `system`: system CLI, local version.
+
+use crate::catalog::{self, Distribution};
+use crate::{AgentPaths, provider};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PreflightStatus {
+    Pass,
+    Warn,
+    Fail,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum FixActionKind {
+    /// Installs the catalog package into the managed prefix (or downloads the binary).
+    Install,
+    /// Upgrades a managed install to the catalog's pinned version.
+    Upgrade,
+    /// Installs a specific version typed by the user.
+    CustomVersion,
+    /// Removes the managed install and installs it again.
+    CleanReinstall,
+    /// Uninstalls/removes the agent from the list.
+    Uninstall,
+    /// Opens a documentation / download page.
+    OpenUrl,
+    /// Copies the vendor's own install command.
+    CopyCommand,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FixAction {
+    pub label: String,
+    pub kind: FixActionKind,
+    /// A URL, a version, or a shell command, depending on `kind`.
+    pub payload: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckItem {
+    pub id: String,
+    pub label: String,
+    pub status: PreflightStatus,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub detail: Option<String>,
+    pub fixes: Vec<FixAction>,
+}
+
+/// The adapter/vendor-CLI split for agents that run through an ACP adapter.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AdapterInfo {
+    pub adapter_package: String,
+    pub adapter_cmd: String,
+    pub adapter_installed: bool,
+    pub native_cmd: String,
+    pub native_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub native_path: Option<String>,
+    pub native_required: bool,
+    pub shared_config_dir: String,
+    pub docs_url: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PreflightResult {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub passed: bool,
+    pub checks: Vec<CheckItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub adapter: Option<AdapterInfo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DiagLevel {
+    Ok,
+    Warn,
+    Fail,
+    Info,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagCheck {
+    pub label: String,
+    pub value: String,
+    pub level: DiagLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub hint: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagSection {
+    pub title: String,
+    pub checks: Vec<DiagCheck>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticsVerdict {
+    pub level: DiagLevel,
+    pub code: String,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDiagnosticsReport {
+    pub generated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub agent_id: Option<String>,
+    pub verdict: DiagnosticsVerdict,
+    pub sections: Vec<DiagSection>,
+    /// The same content as one copyable plain-text report.
+    pub plain_text: String,
+}
+
+fn pass(id: &str, label: &str, summary: impl Into<String>) -> CheckItem {
+    CheckItem {
+        id: id.into(),
+        label: label.into(),
+        status: PreflightStatus::Pass,
+        summary: summary.into(),
+        detail: None,
+        fixes: Vec::new(),
+    }
+}
+
+fn warn(id: &str, label: &str, summary: impl Into<String>) -> CheckItem {
+    CheckItem {
+        id: id.into(),
+        label: label.into(),
+        status: PreflightStatus::Warn,
+        summary: summary.into(),
+        detail: None,
+        fixes: Vec::new(),
+    }
+}
+
+fn fail(id: &str, label: &str, summary: impl Into<String>, fixes: Vec<FixAction>) -> CheckItem {
+    CheckItem {
+        id: id.into(),
+        label: label.into(),
+        status: PreflightStatus::Fail,
+        summary: summary.into(),
+        detail: None,
+        fixes,
+    }
+}
+
+fn install_fix(label: impl Into<String>) -> FixAction {
+    FixAction { label: label.into(), kind: FixActionKind::Install, payload: String::new() }
+}
+
+fn open_fix(label: impl Into<String>, url: &str) -> FixAction {
+    FixAction { label: label.into(), kind: FixActionKind::OpenUrl, payload: url.into() }
+}
+
+fn search_path() -> std::ffi::OsString {
+    ide_core::tool_path::search_path()
+}
+
+fn which(command: &str) -> Option<PathBuf> {
+    ide_core::process::find_executable(command, &search_path())
+}
+
+/// The first line of `<program> --version`, trimmed. Diagnostics bound this by the process
+/// launcher's own timeout; preflight only runs it for a command that already resolved.
+fn version_output(program: &Path) -> Option<String> {
+    let mut cmd = Command::new(program);
+    ide_core::process::prepare(&mut cmd);
+    let out = cmd.arg("--version").envs(ide_core::process::shell_env()).output().ok()?;
+    let text = if out.stdout.is_empty() { &out.stderr } else { &out.stdout };
+    let line = String::from_utf8_lossy(text).lines().next()?.trim().to_owned();
+    (!line.is_empty()).then_some(line)
+}
+
+/// `x.y.z` from a free-form version line ("v20.11.1", "node v20.11.1").
+fn semver(text: &str) -> Option<Vec<u64>> {
+    text.split_whitespace()
+        .find_map(|word| {
+            let parts: Vec<u64> = word.trim_start_matches('v').split('.').map_while(|p| p.parse().ok()).collect();
+            (parts.len() >= 2).then_some(parts)
+        })
+        .or_else(|| {
+            let start = text.find(|c: char| c.is_ascii_digit())?;
+            let parts: Vec<u64> =
+                text[start..].split(|c: char| !c.is_ascii_digit()).take(3).map_while(|p| p.parse().ok()).collect();
+            (parts.len() >= 2).then_some(parts)
+        })
+}
+
+fn version_cmp(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    let a = semver(a)?;
+    let b = semver(b)?;
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        match x.cmp(&y) {
+            std::cmp::Ordering::Equal => {}
+            other => return Some(other),
+        }
+    }
+    Some(std::cmp::Ordering::Equal)
+}
+
+fn spec_of(paths: &AgentPaths, id: &str) -> Option<provider::ProviderSpec> {
+    paths.provider_specs().into_iter().find(|spec| spec.id == id)
+}
+
+/// The npm package version installed in the managed prefix, when that exact package owns it.
+fn managed_npm_version(paths: &AgentPaths, id: &str, pkg: &str) -> Option<String> {
+    let modules = paths.cli_dir.join(id).join(if cfg!(windows) { "node_modules" } else { "lib/node_modules" });
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(modules.join(pkg).join("package.json")).ok()?).ok()?;
+    (manifest["name"].as_str() == Some(pkg)).then(|| manifest["version"].as_str().map(str::to_owned)).flatten()
+}
+
+fn adapter_info(id: &str, spec: &provider::ProviderSpec) -> Option<AdapterInfo> {
+    let agent = catalog::agent(id)?;
+    agent.adapter_relation?;
+    let (native_cmd, native_label, shared_config_dir, docs_url, native_required) = match id {
+        "claude-acp" => {
+            ("claude", "Claude Code CLI", "~/.claude", "https://github.com/agentclientprotocol/claude-agent-acp", false)
+        }
+        "codex-acp" => ("codex", "Codex CLI", "~/.codex", "https://github.com/agentclientprotocol/codex-acp", false),
+        "zcode" => ("zcode", "ZCode CLI", "~/.zcode", "https://github.com/zai-org/ZCode", true),
+        _ => return None,
+    };
+    let package = agent.package.map(|p| agent.version.map(|v| format!("{p}@{v}")).unwrap_or_else(|| p.to_owned()))?;
+    Some(AdapterInfo {
+        adapter_package: package,
+        adapter_cmd: agent.command.into(),
+        adapter_installed: provider::installed_with_env(spec.executable(), &spec.env),
+        native_cmd: native_cmd.into(),
+        native_label: native_label.into(),
+        native_path: which(native_cmd).map(|p| p.display().to_string()),
+        native_required,
+        shared_config_dir: shared_config_dir.into(),
+        docs_url: docs_url.into(),
+    })
+}
+
+fn version_check(
+    installed: Option<&str>,
+    pinned: Option<&str>,
+    id: &str,
+    installed_ok: bool,
+    missing_fixes: Vec<FixAction>,
+) -> CheckItem {
+    let pinned = pinned.unwrap_or_default();
+    if !installed_ok {
+        let label = if pinned.is_empty() {
+            "Not installed".to_owned()
+        } else {
+            format!("Not installed (recommended v{pinned})")
+        };
+        return fail("version", "Version status", label, missing_fixes);
+    }
+    match installed {
+        Some(current) if !pinned.is_empty() && current != pinned => {
+            let status = version_cmp(current, pinned);
+            let mut check = warn(
+                "version",
+                "Version status",
+                match status {
+                    Some(std::cmp::Ordering::Less) => format!("v{current} is older than the recommended v{pinned}"),
+                    Some(_) => format!("v{current} (recommended v{pinned})"),
+                    None => format!("v{current} (recommended v{pinned})"),
+                },
+            );
+            check.detail = Some(id.to_owned());
+            check.fixes = vec![FixAction {
+                label: "Upgrade to recommended".into(),
+                kind: FixActionKind::Upgrade,
+                payload: pinned.to_owned(),
+            }];
+            check
+        }
+        Some(current) => pass("version", "Version status", format!("v{current}")),
+        None if !pinned.is_empty() => pass("version", "Version status", format!("Installed (recommended v{pinned})")),
+        None => pass("version", "Version status", "Installed".to_owned()),
+    }
+}
+
+/// Runs the checks for `id` without touching the network: every version is read from disk or
+/// from a `--version` spawn of a command that already resolved.
+pub fn run(paths: &AgentPaths, id: &str) -> PreflightResult {
+    let id = catalog::canonical_id(id);
+    let Some(agent) = catalog::agent(id) else {
+        return PreflightResult {
+            agent_id: id.into(),
+            agent_name: id.into(),
+            passed: false,
+            checks: vec![fail("agent", "Agent", format!("Unknown agent `{id}`"), Vec::new())],
+            adapter: None,
+        };
+    };
+    let Some(spec) = spec_of(paths, id) else {
+        return PreflightResult {
+            agent_id: id.into(),
+            agent_name: agent.name.into(),
+            passed: false,
+            checks: vec![fail("agent", "Agent", format!("{} is not configured", agent.name), Vec::new())],
+            adapter: None,
+        };
+    };
+    let installed = provider::installed_with_env(spec.executable(), &spec.env);
+    let adapter = adapter_info(id, &spec);
+    let mut checks = Vec::new();
+
+    if let Some(info) = &adapter {
+        let mut check = if info.adapter_installed {
+            pass("adapter", "ACP adapter", format!("{} resolves", info.adapter_cmd))
+        } else {
+            fail(
+                "adapter",
+                "ACP adapter",
+                format!("{} is not installed", info.adapter_package),
+                vec![install_fix("Install adapter")],
+            )
+        };
+        check.detail = Some(agent.adapter_relation.unwrap_or_default().into());
+        checks.push(check);
+    }
+
+    match agent.distribution {
+        Distribution::Npx => {
+            let installed_version = agent.package.and_then(|pkg| managed_npm_version(paths, id, pkg));
+            checks.push(version_check(
+                installed_version.as_deref(),
+                agent.version,
+                id,
+                installed,
+                vec![install_fix("Install")],
+            ));
+
+            let node = which("node");
+            checks.push(match &node {
+                Some(path) => {
+                    let mut check = pass("node", "Node.js", path.display().to_string());
+                    check.detail = version_output(path);
+                    check
+                }
+                None => fail(
+                    "node",
+                    "Node.js",
+                    "Node.js is not on PATH",
+                    vec![open_fix("Download Node.js", "https://nodejs.org/")],
+                ),
+            });
+            checks.push(match which("npm") {
+                Some(path) => pass("npm", "npm", path.display().to_string()),
+                None => {
+                    fail("npm", "npm", "npm is not on PATH", vec![open_fix("Download Node.js", "https://nodejs.org/")])
+                }
+            });
+            if let Some(required) = agent.node_required {
+                let current = node.as_deref().and_then(version_output);
+                let too_old =
+                    current.as_deref().and_then(|v| version_cmp(v, required)) == Some(std::cmp::Ordering::Less);
+                let mut check = if node.is_none() {
+                    warn("node_version", "Node.js version", format!("Requires Node.js >= {required}"))
+                } else if too_old {
+                    fail(
+                        "node_version",
+                        "Node.js version",
+                        format!("{} is older than the required {required}", current.as_deref().unwrap_or("unknown")),
+                        vec![open_fix("Download Node.js", "https://nodejs.org/")],
+                    )
+                } else {
+                    pass(
+                        "node_version",
+                        "Node.js version",
+                        format!("{} (requires >= {required})", current.as_deref().unwrap_or("unknown")),
+                    )
+                };
+                check.detail = Some(required.into());
+                checks.push(check);
+            }
+        }
+        Distribution::Binary | Distribution::Uvx => {
+            let managed = crate::binary_cache::installed(paths, id);
+            let path = managed.as_deref().map(|p| p.display().to_string());
+            // Cursor and Antigravity need their vendor installer: the ACP Registry currently
+            // points at an older adapter / lacks their directory-tree entry point.
+            let vendor_only = matches!(id, "cursor" | "antigravity");
+            let missing_fixes = if vendor_only {
+                agent.install_url.map(|url| vec![open_fix("Open install page", url)]).unwrap_or_default()
+            } else {
+                vec![install_fix("Install")]
+            };
+            if agent.distribution == Distribution::Uvx {
+                checks.push(match which("uvx").or_else(|| which("uv")) {
+                    Some(uv) => pass("uv", "uv / uvx", uv.display().to_string()),
+                    None => fail("uv", "uv / uvx", "uv is not on PATH", Vec::new()),
+                });
+            }
+            checks.push(match path {
+                Some(path) => pass(
+                    if agent.distribution == Distribution::Binary { "binary" } else { "uv_package" },
+                    if agent.distribution == Distribution::Binary { "Managed binary" } else { "ACP package" },
+                    path,
+                ),
+                None if installed => pass(
+                    if agent.distribution == Distribution::Binary { "binary" } else { "uv_package" },
+                    if agent.distribution == Distribution::Binary { "Managed binary" } else { "ACP package" },
+                    "Resolved on PATH",
+                ),
+                None => fail(
+                    if agent.distribution == Distribution::Binary { "binary" } else { "uv_package" },
+                    if agent.distribution == Distribution::Binary { "Managed binary" } else { "ACP package" },
+                    "Not installed",
+                    missing_fixes.clone(),
+                ),
+            });
+            checks.push(version_check(agent.version, agent.version, id, installed, missing_fixes));
+            checks.push(pass(
+                "platform",
+                "Platform compatibility",
+                format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            ));
+        }
+        Distribution::System => {
+            checks.push(match which(agent.command) {
+                Some(path) => pass("system_cli", "System CLI", path.display().to_string()),
+                None => fail(
+                    "system_cli",
+                    "System CLI",
+                    format!("`{}` is not on PATH", agent.command),
+                    agent.install_url.map(|url| vec![open_fix("Open install page", url)]).unwrap_or_default(),
+                ),
+            });
+            checks.push(version_check(
+                None,
+                None,
+                id,
+                installed,
+                agent.install_url.map(|url| vec![open_fix("Open install page", url)]).unwrap_or_default(),
+            ));
+        }
+    }
+
+    let passed = checks.iter().all(|check| check.status != PreflightStatus::Fail);
+    PreflightResult { agent_id: id.into(), agent_name: agent.name.into(), passed, checks, adapter }
+}
+
+fn redact(name: &str, value: &str) -> String {
+    let upper = name.to_ascii_uppercase();
+    let secret = ["KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH"].iter().any(|needle| upper.contains(needle));
+    if !secret || value.is_empty() {
+        return value.to_owned();
+    }
+    if value.len() <= 8 {
+        return "****".into();
+    }
+    format!("{}****{}", &value[..3], &value[value.len() - 2..])
+}
+
+fn env_check(label: &str, value: Option<String>) -> DiagCheck {
+    match value {
+        Some(value) => DiagCheck { label: label.into(), value, level: DiagLevel::Ok, hint: None },
+        None => DiagCheck { label: label.into(), value: "not found".into(), level: DiagLevel::Warn, hint: None },
+    }
+}
+
+/// A redacted environment report for the Diagnostics dialog: what TangWorks sees, not what a
+/// terminal inherits. Values of keys that look secret are masked.
+pub fn diagnostics(paths: &AgentPaths, id: Option<&str>) -> AgentDiagnosticsReport {
+    let mut sections = Vec::new();
+    let mut environment = vec![
+        DiagCheck {
+            label: "Platform".into(),
+            value: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            level: DiagLevel::Info,
+            hint: None,
+        },
+        DiagCheck {
+            label: "PATH".into(),
+            value: search_path().to_string_lossy().into_owned(),
+            level: DiagLevel::Info,
+            hint: None,
+        },
+    ];
+    for name in ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"] {
+        if let Ok(value) = std::env::var(name) {
+            environment.push(DiagCheck {
+                label: name.into(),
+                value: redact(name, &value),
+                level: DiagLevel::Info,
+                hint: None,
+            });
+        }
+    }
+    if let Some(home) = &paths.home_dir {
+        environment.push(DiagCheck {
+            label: "Home".into(),
+            value: home.display().to_string(),
+            level: DiagLevel::Info,
+            hint: None,
+        });
+    }
+    sections.push(DiagSection { title: "Environment".into(), checks: environment });
+
+    let tools = ["node", "npm", "npx", "uv", "uvx"]
+        .into_iter()
+        .map(|name| {
+            let path = which(name);
+            let version = path.as_deref().and_then(version_output);
+            match (path, version) {
+                (Some(path), version) => DiagCheck {
+                    label: name.into(),
+                    value: path.display().to_string(),
+                    level: DiagLevel::Ok,
+                    hint: version,
+                },
+                _ => DiagCheck { label: name.into(), value: "not found".into(), level: DiagLevel::Warn, hint: None },
+            }
+        })
+        .collect();
+    sections.push(DiagSection { title: "Tools".into(), checks: tools });
+
+    let mut verdict = DiagnosticsVerdict {
+        level: DiagLevel::Ok,
+        code: "ok".into(),
+        summary: "No obvious environment problem.".into(),
+    };
+    if let Some(id) = id {
+        let id = catalog::canonical_id(id);
+        if let Some(agent) = catalog::agent(id) {
+            let spec = spec_of(paths, id);
+            let installed = spec.as_ref().is_some_and(|s| provider::installed_with_env(s.executable(), &s.env));
+            let resolved = spec.as_ref().map(|s| s.executable().to_owned()).unwrap_or_default();
+            let mut checks = vec![DiagCheck {
+                label: "Agent".into(),
+                value: format!("{} ({})", agent.name, id),
+                level: DiagLevel::Info,
+                hint: Some(format!("{:?} distribution", agent.distribution)),
+            }];
+            checks.push(DiagCheck {
+                label: "Executable".into(),
+                value: if resolved.is_empty() { "not configured".into() } else { resolved },
+                level: if installed { DiagLevel::Ok } else { DiagLevel::Fail },
+                hint: None,
+            });
+            checks.push(env_check("Node.js", which("node").map(|p| p.display().to_string())));
+            checks.push(env_check("npm", which("npm").map(|p| p.display().to_string())));
+            if let Some(spec) = &spec {
+                let env = spec
+                    .env
+                    .iter()
+                    .map(|(name, value)| DiagCheck {
+                        label: name.clone(),
+                        value: redact(name, value),
+                        level: DiagLevel::Info,
+                        hint: None,
+                    })
+                    .collect();
+                sections.push(DiagSection { title: "Agent environment".into(), checks: env });
+            }
+            if !installed {
+                verdict = DiagnosticsVerdict {
+                    level: DiagLevel::Fail,
+                    code: "not_installed".into(),
+                    summary: format!("{} is not installed or cannot be resolved.", agent.name),
+                };
+            }
+            sections.push(DiagSection { title: format!("{} ({id})", agent.name), checks });
+        }
+    }
+    if verdict.level != DiagLevel::Fail {
+        if which("node").is_none() && diagnostics_needs_node(paths, id) {
+            verdict = DiagnosticsVerdict {
+                level: DiagLevel::Fail,
+                code: "node_missing".into(),
+                summary: "Node.js is not on PATH; npm-distributed agents cannot install.".into(),
+            };
+        } else if which("npm").is_none() && diagnostics_needs_node(paths, id) {
+            verdict = DiagnosticsVerdict {
+                level: DiagLevel::Warn,
+                code: "npm_missing".into(),
+                summary: "npm is not on PATH; managed npm installs will fail.".into(),
+            };
+        }
+    }
+
+    let mut plain = String::new();
+    plain.push_str(&format!("TangWorks agent diagnostics\nGenerated: {}\n", now()));
+    if let Some(id) = id {
+        plain.push_str(&format!("Agent: {}\n", catalog::canonical_id(id)));
+    }
+    plain.push_str(&format!("Verdict: {:?} — {}\n", verdict.level, verdict.summary));
+    for section in &sections {
+        plain.push_str(&format!("\n[{}]\n", section.title));
+        for check in &section.checks {
+            plain.push_str(&format!("{}: {}", check.label, check.value));
+            if let Some(hint) = &check.hint {
+                plain.push_str(&format!(" ({hint})"));
+            }
+            plain.push('\n');
+        }
+    }
+    AgentDiagnosticsReport {
+        generated_at: now(),
+        agent_id: id.map(|id| catalog::canonical_id(id).to_owned()),
+        verdict,
+        sections,
+        plain_text: plain,
+    }
+}
+
+fn diagnostics_needs_node(paths: &AgentPaths, id: Option<&str>) -> bool {
+    let Some(agent) = id.and_then(catalog::agent) else { return false };
+    let _ = paths;
+    agent.distribution == Distribution::Npx
+}
+
+fn now() -> String {
+    // Milliseconds since the epoch is enough for a copied report and needs no date crate.
+    let ms =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or_default();
+    ms.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_compare_numerically() {
+        assert_eq!(version_cmp("20.9.1", "20.11.0"), Some(std::cmp::Ordering::Less));
+        assert_eq!(version_cmp("22.19.0", "22.19.0"), Some(std::cmp::Ordering::Equal));
+        assert_eq!(semver("v24.16.0"), Some(vec![24, 16, 0]));
+        assert_eq!(semver("node v20.11.1"), Some(vec![20, 11, 1]));
+    }
+
+    #[test]
+    fn secrets_are_redacted() {
+        assert_eq!(redact("ANTHROPIC_API_KEY", "sk-ant-123456789"), "sk-****89");
+        assert_eq!(redact("ANTHROPIC_BASE_URL", "https://x"), "https://x");
+        assert_eq!(redact("TOKEN", "short"), "****");
+    }
+}

@@ -8,6 +8,7 @@
 //! next prompt when the agent supports `session/load`.
 
 mod acp;
+pub mod agent_config;
 mod antigravity_history;
 mod async_questions;
 pub mod automation;
@@ -21,18 +22,21 @@ mod delegation;
 mod elicitation;
 mod external;
 pub mod hermes;
+mod host_tools;
 mod images;
 pub mod mcp;
 pub mod memory;
 mod model;
 mod native;
 pub mod plugins;
+pub mod preflight;
 mod provider;
 pub mod registry;
 pub mod security;
 mod shell;
 pub mod skill_installer;
 pub mod skills;
+mod system_instructions;
 mod timeline;
 pub mod workbench_db;
 mod worktree;
@@ -48,6 +52,7 @@ pub use skill_installer::{
     InstallRemoteSkillRequest, RemoteSkillBrowseResult, RemoteSkillCandidate, RemoteSkillFile, RemoteSkillPreview,
     SkillScanWarning, SkillScanWarningKind,
 };
+pub use system_instructions::SystemInstructions;
 pub use worktree::canonical_repo_root;
 
 use conversation::{Conversation, SavedSubagent, Session};
@@ -256,7 +261,7 @@ impl AgentPaths {
         Some(local_data.join("tangworks").join("acp-binaries"))
     }
 
-    fn provider_specs(&self) -> Vec<provider::ProviderSpec> {
+    pub(crate) fn provider_specs(&self) -> Vec<provider::ProviderSpec> {
         let mut specs = provider::load(self.custom_agents_dir.as_deref(), self.env_secrets.as_deref());
         for spec in &mut specs {
             if spec.source == AgentSource::Builtin
@@ -1035,6 +1040,9 @@ pub struct McpCallerSession {
     pub project_root: Option<PathBuf>,
     pub delegation_depth: u32,
     pub relation: TaskRelation,
+    /// True when the session runs in agent mode: its `fs/*`/`terminal/*` channels are withheld
+    /// and the collaboration server must not expose delegation tools.
+    pub host_tools_agent: bool,
     pub is_automation_session: bool,
     /// `true` while the task is actively executing an unattended scheduled turn
     /// (`AgentAutomation`, `Send Later`, or `/loop`).
@@ -1551,6 +1559,36 @@ impl AgentManager {
     /// Directory holding linked Git worktrees created for agent tasks of this project.
     pub fn worktrees_dir(&self) -> &Path {
         &self.shared.paths.worktrees_dir
+    }
+
+    /// Structured preflight checks for the Agent SDK page (no network).
+    pub fn agent_preflight(&self, id: &str) -> preflight::PreflightResult {
+        preflight::run(&self.shared.paths, id)
+    }
+
+    /// A redacted PATH / tool / environment report for the Diagnostics dialog.
+    pub fn agent_diagnostics(&self, id: Option<&str>) -> preflight::AgentDiagnosticsReport {
+        preflight::diagnostics(&self.shared.paths, id)
+    }
+
+    /// The agent's global instructions file and its current content.
+    pub fn agent_system_instructions(&self, id: &str) -> system_instructions::SystemInstructions {
+        system_instructions::load(&self.shared.paths, id)
+    }
+
+    /// Writes the agent's global instructions file (empty content removes it).
+    pub fn save_agent_system_instructions(&self, id: &str, content: &str) -> IdeResult<()> {
+        system_instructions::save(&self.shared.paths, id, content)
+    }
+
+    /// Reads the vendor configuration keys its panel edits (Codex/Claude/OpenCode/Gemini).
+    pub fn agent_config(&self, id: &str) -> IdeResult<agent_config::AgentConfigFile> {
+        agent_config::read(&self.shared.paths, id)
+    }
+
+    /// Writes only the panel keys, preserving every other key in the vendor file.
+    pub fn save_agent_config(&self, id: &str, values: &std::collections::BTreeMap<String, String>) -> IdeResult<()> {
+        agent_config::write(&self.shared.paths, id, values)
     }
 
     /// The agents (custom ones re-read), whether each is installed, and what they offered last time.
@@ -3083,7 +3121,7 @@ impl AgentManager {
                 !native::copilot::is_missing_binary_error(&e),
             )),
             Ok(peer) => {
-                let params = acp::initialize_params(&client_info());
+                let params = acp::initialize_params(&client_info(), false);
                 let r = tokio::time::timeout(PROBE_TIMEOUT, peer.request::<_, Value>("initialize", params, None)).await;
                 peer.kill();
                 match r {
@@ -3620,6 +3658,8 @@ impl AgentManager {
         let in_scheduled_turn = s.active_scheduled_turn.is_some();
         let active_automation_id =
             if ready { s.active_scheduled_turn.as_ref().and_then(|m| m.automation_id.clone()) } else { None };
+        let host_tools_agent =
+            self.shared.spec(&s.task.provider).map(|spec| spec.host_tools().agent_mode()).unwrap_or(true);
         Some(McpCallerSession {
             task_id,
             provider: s.task.provider.clone(),
@@ -3627,6 +3667,7 @@ impl AgentManager {
             project_root: s.task.project_root.as_ref().map(|p| p.0.clone()),
             delegation_depth: s.task.delegation_depth,
             relation: s.task.relation,
+            host_tools_agent,
             is_automation_session,
             in_scheduled_turn,
             active_automation_id,
@@ -7143,7 +7184,8 @@ impl Task {
             }
         });
         // Speaks ACP v1 or v2, whichever the agent chooses; the task sees v1 either way.
-        let client = Client::new(self, epoch, saved.as_deref().filter(|_| pending_model.is_some()));
+        let host_tools = spec.host_tools().hosts_channels();
+        let client = Client::new(self, epoch, saved.as_deref().filter(|_| pending_model.is_some()), cwd, host_tools);
         let handler = acp::Dialect::wrap(client.clone());
         let raw_peer =
             (self.shared.connector)(&spec, cwd, handler.clone(), on_stderr).map_err(|e| SessionOpenError {
@@ -7156,7 +7198,7 @@ impl Task {
         })?;
         let peer = acp::Conn::new(raw_peer.clone(), handler);
 
-        let init = peer.initialize(&client_info()).await.map_err(|e| {
+        let init = peer.initialize(&client_info(), host_tools).await.map_err(|e| {
             let is_auth = matches!(&e, RpcError::Server { code, message, .. } if acp::auth_required(*code, message));
             SessionOpenError { message: self.describe(e), allow_acp_fallback: !is_auth }
         })?;
@@ -8216,6 +8258,12 @@ struct Client {
     task: Weak<Task>,
     epoch: u64,
     opening_config: Mutex<Option<OpeningConfig>>,
+    /// The session's working directory, for relative `fs/*` paths and `terminal/create`.
+    cwd: std::path::PathBuf,
+    /// Whether this launch advertised ACP's `fs/*` + `terminal/*` channels.
+    host_tools: bool,
+    /// The child terminals and file operations behind those channels.
+    host: crate::host_tools::Runtime,
 }
 
 /// Config replays belong to the candidate connection until its model and settings are confirmed.
@@ -8225,13 +8273,16 @@ struct OpeningConfig {
 }
 
 impl Client {
-    fn new(task: &Arc<Task>, epoch: u64, opening_session: Option<&str>) -> Arc<Self> {
+    fn new(task: &Arc<Task>, epoch: u64, opening_session: Option<&str>, cwd: &Path, host_tools: bool) -> Arc<Self> {
         Arc::new(Self {
             task: Arc::downgrade(task),
             epoch,
             opening_config: Mutex::new(
                 opening_session.map(|id| OpeningConfig { session: id.to_owned(), options: None }),
             ),
+            cwd: cwd.to_path_buf(),
+            host_tools,
+            host: crate::host_tools::Runtime::default(),
         })
     }
 
@@ -8275,6 +8326,18 @@ impl Handler for Client {
         match method {
             "session/request_permission" => Ok(task.ask_permission(&params, self.epoch)),
             "elicitation/create" => task.elicit(&params, None, self.epoch).map_err(|e| (codes::INVALID_PARAMS, e)),
+            "fs/read_text_file" if self.host_tools => self.host.read_text_file(&self.cwd, &params),
+            "fs/write_text_file" if self.host_tools => self.host.write_text_file(&self.cwd, &params),
+            "terminal/create" if self.host_tools => self.host.create_terminal(&self.cwd, &params),
+            "terminal/output" if self.host_tools => self.host.terminal_output(&params),
+            "terminal/wait_for_exit" if self.host_tools => self.host.wait_for_exit(&params),
+            "terminal/kill" if self.host_tools => self.host.kill_terminal(&params),
+            "terminal/release" if self.host_tools => self.host.release_terminal(&params),
+            // Agent mode withheld both channels at initialize; an agent calling them anyway is
+            // refused rather than silently served outside its own sandbox.
+            m if !self.host_tools && (m.starts_with("fs/") || m.starts_with("terminal/")) => {
+                Err((codes::METHOD_NOT_FOUND, "host tools are disabled for this agent".to_owned()))
+            }
             _ => Err((codes::METHOD_NOT_FOUND, format!("unsupported method {method}"))),
         }
     }

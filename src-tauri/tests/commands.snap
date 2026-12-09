@@ -22,6 +22,8 @@ agent_cli_install_streamed                   trusted            project_host bin
 agent_cli_update                             trusted            project_host bindings async
 agent_cli_update_check                       trusted            project_host bindings async
 agent_commands                               always             project_host bindings async
+agent_config_get                             trusted            project_host bindings async
+agent_config_set                             trusted            project_host bindings async
 agent_context_usage                          trusted            project_host bindings async
 agent_copilot_auth_status                    outside_restricted project_host bindings async
 agent_create                                 trusted            project_host bindings async
@@ -34,6 +36,7 @@ agent_detach_subsession                      always             project_host bin
 agent_dismiss_interrupted                    always             project_host bindings async
 agent_entries                                always             project_host bindings async
 agent_entries_page                           always             project_host bindings async
+agent_env_diagnostics                        trusted            project_host bindings async
 agent_external_sessions                      trusted            project_host bindings async
 agent_fork                                   trusted            project_host bindings async
 agent_fork_session                           trusted            project_host bindings async
@@ -68,6 +71,7 @@ agent_plugins_preview                        always             project_host bin
 agent_plugins_remove_marketplace             always             project_host bindings async
 agent_plugins_set_enabled                    always             project_host bindings async
 agent_poke_network                           always             project_host bindings sync
+agent_preflight                              trusted            project_host bindings async
 agent_preview_copilot_models                 trusted            project_host bindings async
 agent_probe                                  trusted            project_host bindings async
 agent_prompt                                 trusted            project_host bindings async
@@ -88,6 +92,7 @@ agent_resume_all_interrupted                 trusted            project_host bin
 agent_resume_task                            trusted            project_host bindings async
 agent_rollback                               trusted            project_host bindings async
 agent_rollback_changes                       trusted            project_host bindings async
+agent_save_system_instructions               trusted            project_host bindings async
 agent_search_sessions                        always             project_host bindings async
 agent_send_queued_now                        trusted            project_host bindings async
 agent_session_schedule_create                trusted            project_host bindings async
@@ -113,6 +118,7 @@ agent_skills_set_mode                        always             project_host bin
 agent_soft_delete_task                       always             project_host bindings sync
 agent_stop_background                        always             project_host bindings async
 agent_subscribe                              always             project_host bindings sync
+agent_system_instructions                    trusted            project_host bindings async
 agent_unarchive                              always             project_host bindings sync
 agent_unqueue                                always             project_host bindings sync
 agent_unsubscribe                            always             project_host bindings sync

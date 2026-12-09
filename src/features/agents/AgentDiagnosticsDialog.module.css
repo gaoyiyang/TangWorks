@@ -1,0 +1,128 @@
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.error {
+  color: var(--text-error);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.verdict {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.ok {
+  color: var(--text-success);
+  border-color: var(--border-success, var(--border-subtle));
+}
+
+.warn {
+  color: var(--text-warning, var(--text-secondary));
+  border-color: var(--border-warning, var(--border-subtle));
+}
+
+.fail {
+  color: var(--text-error);
+  border-color: var(--border-error, var(--border-subtle));
+}
+
+.info {
+  color: var(--text-secondary);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sectionTitle {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.checks {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.check {
+  display: grid;
+  grid-template-columns: 8px minmax(90px, max-content) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.check + .check {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+}
+
+.dot.ok {
+  background: var(--text-success);
+}
+
+.dot.warn {
+  background: var(--text-warning, var(--text-secondary));
+}
+
+.dot.fail {
+  background: var(--text-error);
+}
+
+.label {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.value {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.hint {
+  grid-column: 3;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+}

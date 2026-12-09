@@ -71,6 +71,13 @@ export const commands = {
 	 *  before a task exists (skills and custom commands on disk included).
 	 */
 	agentCommands: (provider: string, task: string | null) => typedError<AgentCommand[], IdeError>(__TAURI_INVOKE("agent_commands", { provider, task })),
+	/**
+	 *  The vendor configuration keys the agent's panel edits (Codex `config.toml`,
+	 *  Claude `settings.json`, OpenCode `opencode.json`, Gemini `settings.json`).
+	 */
+	agentConfigGet: (id: string) => typedError<AgentConfigFile, IdeError>(__TAURI_INVOKE("agent_config_get", { id })),
+	/**  Writes only the panel's keys, leaving the rest of the vendor file untouched. */
+	agentConfigSet: (id: string, values: { [key in string]: string }) => typedError<null, IdeError>(__TAURI_INVOKE("agent_config_set", { id, values })),
 	/**  Reads the running session's context categories without sending a prompt. */
 	agentContextUsage: (task: string) => typedError<AgentContextUsage, IdeError>(__TAURI_INVOKE("agent_context_usage", { task })),
 	/**  Default Copilot CLI sign-in status alongside authenticated `github.com` accounts in `gh`. */
@@ -100,6 +107,8 @@ export const commands = {
 	agentEntries: (task: string, subagent: string | null) => typedError<AgentEntry_Serialize[], IdeError>(__TAURI_INVOKE("agent_entries", { task, subagent })),
 	/**  Paginated conversation slice (default 120 turns) starting from tail or before `before_turn`. */
 	agentEntriesPage: (task: string, subagent: string | null, beforeTurn: number | null, limit: number | null) => typedError<AgentEntriesPage_Serialize, IdeError>(__TAURI_INVOKE("agent_entries_page", { task, subagent, beforeTurn, limit })),
+	/**  A redacted environment report for the Diagnostics dialog. */
+	agentEnvDiagnostics: (id: string | null) => typedError<AgentDiagnosticsReport_Serialize, IdeError>(__TAURI_INVOKE("agent_env_diagnostics", { id })),
 	/**  Sessions of the project on this machine that no task holds yet, newest first. */
 	agentExternalSessions: () => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions")),
 	/**  Copies the task's conversation into a new task, up to its first `turns` turns (all when `None`). */
@@ -186,6 +195,11 @@ export const commands = {
 	agentPluginsSetEnabled: (id: string, scope: McpScope, enabled: boolean, approveCapabilities: boolean, capabilityHash: string | null) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_set_enabled", { id, scope, enabled, approveCapabilities, capabilityHash })),
 	/**  Wakes any task waiting in the transient network outage loop so reachability is probed now. */
 	agentPokeNetwork: () => typedError<null, IdeError>(__TAURI_INVOKE("agent_poke_network")),
+	/**
+	 *  Structured preflight checks for one agent (adapter/version/Node/npm/Node version, or the
+	 *  binary/system equivalents). Runs on the blocking pool: it spawns `--version` probes.
+	 */
+	agentPreflight: (id: string) => typedError<PreflightResult_Serialize, IdeError>(__TAURI_INVOKE("agent_preflight", { id })),
 	/**  Probes Copilot's model catalog for a staged GitHub account without persisting until Apply. */
 	agentPreviewCopilotModels: (account: string, model: string | null) => typedError<AgentModelCatalog, IdeError>(__TAURI_INVOKE("agent_preview_copilot_models", { account, model })),
 	/**
@@ -256,6 +270,8 @@ export const commands = {
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn" | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_rollback_changes", { task, paths, view })),
+	/**  Writes the agent's global instructions file; empty content removes it. */
+	agentSaveSystemInstructions: (id: string, content: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_save_system_instructions", { id, content })),
 	/**  Cross-project SQLite FTS5 + in-memory session search (`⌘K`). */
 	agentSearchSessions: (query: string, includeDeleted: boolean | null, limit: number | null) => typedError<SessionSearchHit_Serialize[], IdeError>(__TAURI_INVOKE("agent_search_sessions", { query, includeDeleted, limit })),
 	/**  Sends a queued message now, interrupting the current turn. */
@@ -327,6 +343,8 @@ export const commands = {
 	 *  host sees them all as one `window`); returns every task.
 	 */
 	agentSubscribe: (onEvent: Channel<AgentEvent_Deserialize>, subscriber: string) => typedError<AgentTask_Serialize[], IdeError>(__TAURI_INVOKE("agent_subscribe", { onEvent, subscriber })),
+	/**  The agent's global instructions file (`CLAUDE.md`, `AGENTS.md`, …) and its content. */
+	agentSystemInstructions: (id: string) => typedError<SystemInstructions_Serialize, IdeError>(__TAURI_INVOKE("agent_system_instructions", { id })),
 	agentUnarchive: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_unarchive", { task })),
 	/**  Drops a queued message and returns it (to edit it). */
 	agentUnqueue: (task: string, queued: string) => typedError<AgentQueued_Serialize, IdeError>(__TAURI_INVOKE("agent_unqueue", { task, queued })),
@@ -3202,6 +3220,35 @@ export type ActiveTheme = {
 	theme: ThemeDef,
 };
 
+/**  The adapter/vendor-CLI split for agents that run through an ACP adapter. */
+export type AdapterInfo = AdapterInfo_Serialize | AdapterInfo_Deserialize;
+
+/**  The adapter/vendor-CLI split for agents that run through an ACP adapter. */
+export type AdapterInfo_Deserialize = {
+	adapterPackage: string,
+	adapterCmd: string,
+	adapterInstalled: boolean,
+	nativeCmd: string,
+	nativeLabel: string,
+	nativePath?: string | null,
+	nativeRequired: boolean,
+	sharedConfigDir: string,
+	docsUrl: string,
+};
+
+/**  The adapter/vendor-CLI split for agents that run through an ACP adapter. */
+export type AdapterInfo_Serialize = {
+	adapterPackage: string,
+	adapterCmd: string,
+	adapterInstalled: boolean,
+	nativeCmd: string,
+	nativeLabel: string,
+	nativePath?: string | null,
+	nativeRequired: boolean,
+	sharedConfigDir: string,
+	docsUrl: string,
+};
+
 /**  What accepting a worktree task's changes copied into the local checkout. */
 export type AgentAcceptOutcome = {
 	/**  Relative paths copied into the checkout (uncommitted), including ones already identical. */
@@ -3546,6 +3593,16 @@ export type AgentConfigChoice = {
 	value: string,
 };
 
+export type AgentConfigFile = {
+	/**  The vendor file the panel reads and writes. */
+	path: string,
+	/**  `toml` or `json`. */
+	format: string,
+	/**  One entry per panel key; a missing key is an empty string. */
+	values: { [key in string]: string },
+	exists: boolean,
+};
+
 /**  A session setting: an ACP select config option, or the older `modes` / `models`. */
 export type AgentConfigOption = {
 	id: string,
@@ -3605,6 +3662,26 @@ export type AgentCost = {
 	amount: number | null,
 	/**  ISO 4217 code (e.g. `USD`), or `"credits"` for AI-credit billing. */
 	currency: string,
+};
+
+export type AgentDiagnosticsReport = AgentDiagnosticsReport_Serialize | AgentDiagnosticsReport_Deserialize;
+
+export type AgentDiagnosticsReport_Deserialize = {
+	generatedAt: string,
+	agentId?: string | null,
+	verdict: DiagnosticsVerdict,
+	sections: DiagSection_Deserialize[],
+	/**  The same content as one copyable plain-text report. */
+	plainText: string,
+};
+
+export type AgentDiagnosticsReport_Serialize = {
+	generatedAt: string,
+	agentId?: string | null,
+	verdict: DiagnosticsVerdict,
+	sections: DiagSection_Serialize[],
+	/**  The same content as one copyable plain-text report. */
+	plainText: string,
 };
 
 /**  Paginated slice of a long conversation timeline grouped on user turn boundaries. */
@@ -6606,6 +6683,26 @@ export type ChannelFrame = {
 	data: string,
 };
 
+export type CheckItem = CheckItem_Serialize | CheckItem_Deserialize;
+
+export type CheckItem_Deserialize = {
+	id: string,
+	label: string,
+	status: PreflightStatus,
+	summary: string,
+	detail?: string | null,
+	fixes: FixAction[],
+};
+
+export type CheckItem_Serialize = {
+	id: string,
+	label: string,
+	status: PreflightStatus,
+	summary: string,
+	detail?: string | null,
+	fixes: FixAction[],
+};
+
 export type CheckStatus = "pending" | "success" | "failure" | "cancelled" | "skipped" | "neutral";
 
 /**
@@ -8753,6 +8850,36 @@ export type DevContainerResourceStatus = {
 	hostRequirements: HostRequirementsCheck,
 };
 
+export type DiagCheck = DiagCheck_Serialize | DiagCheck_Deserialize;
+
+export type DiagCheck_Deserialize = {
+	label: string,
+	value: string,
+	level: DiagLevel,
+	hint?: string | null,
+};
+
+export type DiagCheck_Serialize = {
+	label: string,
+	value: string,
+	level: DiagLevel,
+	hint?: string | null,
+};
+
+export type DiagLevel = "ok" | "warn" | "fail" | "info";
+
+export type DiagSection = DiagSection_Serialize | DiagSection_Deserialize;
+
+export type DiagSection_Deserialize = {
+	title: string,
+	checks: DiagCheck_Deserialize[],
+};
+
+export type DiagSection_Serialize = {
+	title: string,
+	checks: DiagCheck_Serialize[],
+};
+
 export type Diagnostic = {
 	range: Range,
 	severity: Severity,
@@ -8767,6 +8894,12 @@ export type Diagnostic = {
 	 *  is what the producer calls itself. Inspection profiles key on this.
 	 */
 	server?: string | null,
+};
+
+export type DiagnosticsVerdict = {
+	level: DiagLevel,
+	code: string,
+	summary: string,
 };
 
 export type DiffEntry = {
@@ -10121,6 +10254,29 @@ export type FilesChanged = {
 	modified: string[],
 	removed: string[],
 };
+
+export type FixAction = {
+	label: string,
+	kind: FixActionKind,
+	/**  A URL, a version, or a shell command, depending on `kind`. */
+	payload: string,
+};
+
+export type FixActionKind = 
+/**  Installs the catalog package into the managed prefix (or downloads the binary). */
+"install" | 
+/**  Upgrades a managed install to the catalog's pinned version. */
+"upgrade" | 
+/**  Installs a specific version typed by the user. */
+"customVersion" | 
+/**  Removes the managed install and installs it again. */
+"cleanReinstall" | 
+/**  Uninstalls/removes the agent from the list. */
+"uninstall" | 
+/**  Opens a documentation / download page. */
+"openUrl" | 
+/**  Copies the vendor's own install command. */
+"copyCommand";
 
 /**  See [`FlutterDeviceList`]. */
 export type FlutterDaemonStatus = { kind: "stopped" } | 
@@ -14951,6 +15107,26 @@ export type PrTimelineItem = {
 	url: string | null,
 };
 
+export type PreflightResult = PreflightResult_Serialize | PreflightResult_Deserialize;
+
+export type PreflightResult_Deserialize = {
+	agentId: string,
+	agentName: string,
+	passed: boolean,
+	checks: CheckItem_Deserialize[],
+	adapter?: AdapterInfo_Deserialize | null,
+};
+
+export type PreflightResult_Serialize = {
+	agentId: string,
+	agentName: string,
+	passed: boolean,
+	checks: CheckItem_Serialize[],
+	adapter?: AdapterInfo_Serialize | null,
+};
+
+export type PreflightStatus = "pass" | "warn" | "fail";
+
 export type PreparedPartialCommit = {
 	/**  LF version of the selected text before running the language server. */
 	before: string,
@@ -17939,6 +18115,20 @@ export type SyntaxNodeSnapshot = {
 	name: string,
 	range: Range,
 	parent: number | null,
+};
+
+export type SystemInstructions = SystemInstructions_Serialize | SystemInstructions_Deserialize;
+
+export type SystemInstructions_Deserialize = {
+	/**  The file the editor shows, even when it does not exist yet. */
+	path?: string | null,
+	content?: string | null,
+};
+
+export type SystemInstructions_Serialize = {
+	/**  The file the editor shows, even when it does not exist yet. */
+	path?: string | null,
+	content?: string | null,
 };
 
 /**  A sortable table's order: the column and the direction. */

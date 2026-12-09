@@ -16,43 +16,30 @@ import clsx from "clsx";
 import { Channel } from "@tauri-apps/api/core";
 import type {
   AgentCliUpdateResult,
+  AgentConfigFile,
   AgentProbe,
   AgentProvider_Serialize,
   InstallEvent,
+  PreflightResult,
   RegistryAgent,
   RequestId,
+  SystemInstructions,
 } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { Badge, Button, Icon, IconButton, SearchField, Spinner, T, copyText } from "@/ui";
+import { AddCustomAgentDialog } from "./AddCustomAgentDialog";
+import { AgentDiagnosticsDialog } from "./AgentDiagnosticsDialog";
+import { agentPanel } from "./agentPanels";
 import { sortProvidersByPreferences, useAgentPreferences } from "./agentPreferences";
 import { getCodegInstallGuide } from "./codegCatalog";
-import { providerIcon, slugifyId } from "./model";
+import { envToText, parseEnvText } from "./envText";
+import { hostToolsAgentMode, setHostToolsAgentMode } from "./hostTools";
+import { providerIcon } from "./model";
 import { readCachedProviders, writeCachedProviders } from "./providersCache";
 import { useAgents } from "./store";
 import styles from "./CodegAgentSdkSettings.module.css";
-
-function envToText(env: Record<string, string | undefined>): string {
-  return Object.entries(env)
-    .filter(([, v]) => typeof v === "string")
-    .map(([k, v]) => `${k}=${v}`)
-    .join("\n");
-}
-
-function parseEnvText(raw: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const eq = trimmed.indexOf("=");
-    if (eq <= 0) continue;
-    const key = trimmed.slice(0, eq).trim();
-    const value = trimmed.slice(eq + 1).trim();
-    if (key) out[key] = value;
-  }
-  return out;
-}
 
 function kindBadgeLabel(p: AgentProvider_Serialize): string {
   if (p.distribution) return p.distribution;
@@ -111,6 +98,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
 
   // 预检与版本检测缓存（按 agent id）
   const [probes, setProbes] = useState<Record<string, AgentProbe>>({});
+  const [preflights, setPreflights] = useState<Record<string, PreflightResult>>({});
   const [updateChecks, setUpdateChecks] = useState<Record<string, AgentCliUpdateResult>>({});
   const [probingIds, setProbingIds] = useState<Set<string>>(() => new Set());
   const [expandedChecks, setExpandedChecks] = useState<Record<string, boolean>>({ version: true });
@@ -134,12 +122,15 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
   const [copiedNotice, setCopiedNotice] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  // 新增自定义智能体表单
-  const [addingCustom, setAddingCustom] = useState(false);
-  const [customName, setCustomName] = useState("");
-  const [customCmd, setCustomCmd] = useState("");
-  const [customArgs, setCustomArgs] = useState("");
-  const [customEnv, setCustomEnv] = useState("");
+  // 弹窗与专属面板
+  const [addCustomOpen, setAddCustomOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [instructions, setInstructions] = useState<SystemInstructions | null>(null);
+  const [instructionsDraft, setInstructionsDraft] = useState("");
+  const [savingInstructions, setSavingInstructions] = useState(false);
+  const [configFile, setConfigFile] = useState<AgentConfigFile | null>(null);
+  const [configDraft, setConfigDraft] = useState<Record<string, string>>({});
+  const [savingConfig, setSavingConfig] = useState(false);
 
   const refreshAll = useCallback(async () => {
     setLoading(true);
@@ -199,15 +190,19 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     [visibleProviders, selectedId],
   );
 
-  // 真实诊断：并行运行 `agentProbe` 与 `agentCliUpdateCheck`，检测本地版本与可升级版本
+  // 真实诊断：并行运行结构化预检、`agentProbe` 与 `agentCliUpdateCheck`
   const runDiagnose = useCallback(async (id: string) => {
     setProbingIds((prev) => new Set(prev).add(id));
     const req = nextRequestId();
     try {
-      const [probeRes, updateRes] = await Promise.all([
+      const [preflightRes, probeRes, updateRes] = await Promise.all([
+        call(commands.agentPreflight(id)).catch(() => null),
         call(commands.agentProbe(id, true)).catch(() => null),
         call(commands.agentCliUpdateCheck(id, req)).catch(() => null),
       ]);
+      if (preflightRes) {
+        setPreflights((prev) => ({ ...prev, [id]: preflightRes }));
+      }
       if (probeRes) {
         setProbes((prev) => ({ ...prev, [id]: probeRes }));
       }
@@ -235,11 +230,33 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
       setSaveNotice(null);
       setCopiedNotice(false);
       setErrorBanner(null);
+      setInstructions(null);
+      setInstructionsDraft("");
+      setConfigFile(null);
+      setConfigDraft({});
       if (!probedOnceRef.current.has(id)) {
         probedOnceRef.current.add(id);
         void runDiagnose(id);
       }
     });
+    let alive = true;
+    void call(commands.agentSystemInstructions(id))
+      .then((next) => {
+        if (!alive) return;
+        setInstructions(next);
+        setInstructionsDraft(next.content ?? "");
+      })
+      .catch(() => {});
+    void call(commands.agentConfigGet(id))
+      .then((next) => {
+        if (!alive) return;
+        setConfigFile(next.path ? next : null);
+        setConfigDraft({ ...next.values });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
   }, [selected, runDiagnose]);
 
   const activeLogs = selected ? (installLogs[selected.id] ?? []) : [];
@@ -266,7 +283,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     setInstallStatus((prev) => ({ ...prev, [p.id]: "running" }));
     setInstallLogs((prev) => ({
       ...prev,
-      [p.id]: [`[${new Date().toLocaleTimeString()}] Starting installation for ${p.name}…`],
+      [p.id]: [`Starting installation for ${p.name}…`],
     }));
 
     try {
@@ -323,7 +340,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     setUpgradingId(p.id);
     setErrorBanner(null);
     setInstallStatus((prev) => ({ ...prev, [p.id]: "running" }));
-    appendLog(p.id, `[${new Date().toLocaleTimeString()}] Upgrading ${p.name} (${check.current} → ${check.latest})…`);
+    appendLog(p.id, `Upgrading ${p.name} (${check.current} → ${check.latest})…`);
     try {
       const res = await call(
         commands.agentCliUpdate(p.id, { current: check.current, latest: check.latest, prefix: check.prefix }, req),
@@ -389,35 +406,48 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     }
   };
 
-  const handleAddCustom = async () => {
-    const name = customName.trim();
-    const command = customCmd.trim();
-    if (!name || !command) return;
-    setSavingEnv(true);
+  const handleSaveInstructions = async () => {
+    if (!selected) return;
+    setSavingInstructions(true);
     setErrorBanner(null);
     try {
-      const id = slugifyId(name) || `custom-${Date.now().toString(36)}`;
-      await call(
-        commands.agentCustomSave({
-          id,
-          name,
-          command,
-          args: customArgs.trim() ? customArgs.trim().split(/\s+/) : [],
-          env: parseEnvText(customEnv),
-        }),
-      );
-      setAddingCustom(false);
-      setCustomName("");
-      setCustomCmd("");
-      setCustomArgs("");
-      setCustomEnv("");
+      await call(commands.agentSaveSystemInstructions(selected.id, instructionsDraft));
+      setInstructions((prev) => ({ ...(prev ?? { path: instructions?.path }), content: instructionsDraft }));
+      setSaveNotice(tx("Saved"));
+    } catch (e) {
+      setErrorBanner(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingInstructions(false);
+    }
+  };
+
+  const handleSavePanel = async () => {
+    if (!selected) return;
+    setSavingConfig(true);
+    setErrorBanner(null);
+    try {
+      const spec = agentPanel(selected.id);
+      const configValues: Record<string, string> = {};
+      const envValues = parseEnvText(envDraft);
+      for (const field of spec?.fields ?? []) {
+        const value = (configDraft[field.key] ?? "").trim();
+        if (field.source === "config") configValues[field.key] = value;
+        else if (value) envValues[field.key] = value;
+        else delete envValues[field.key];
+      }
+      if (Object.keys(configValues).length > 0) {
+        await call(commands.agentConfigSet(selected.id, configValues));
+      }
+      if (spec?.fields.some((field) => field.source === "env")) {
+        await call(commands.agentSetEnv(selected.id, envValues));
+      }
+      setSaveNotice(tx("Saved"));
       await refreshAll();
-      setSelectedId(id);
       onChanged?.();
     } catch (e) {
       setErrorBanner(e instanceof Error ? e.message : String(e));
     } finally {
-      setSavingEnv(false);
+      setSavingConfig(false);
     }
   };
 
@@ -444,18 +474,18 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
   const toggleCheck = (key: string) => setExpandedChecks((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const selectedProbe = selected ? probes[selected.id] : undefined;
+  const selectedPreflight = selected ? preflights[selected.id] : undefined;
   const selectedUpdate = selected ? updateChecks[selected.id] : undefined;
   const selectedHealth = selected ? resolveAgentHealth(selected, selectedProbe, selectedUpdate) : "fail";
   const selectedGuide = selected ? getCodegInstallGuide(selected.id) : null;
   const selectedReg = selected ? registryById.get(selected.id) : undefined;
   const selectedEnabled = selected ? !disabledIds.includes(selected.id) : true;
   const selectedInstallStatus = selected ? installStatus[selected.id] : undefined;
-  const hasAutoInstall = Boolean(
-    selected?.cliInstallCommand ||
-    selectedReg ||
-    selected?.distribution === "binary" ||
-    selected?.distribution === "uvx",
-  );
+  const panel = selected ? agentPanel(selected.id) : null;
+  const checks = selectedPreflight?.checks ?? [];
+  const hasAutoInstall =
+    Boolean(selected?.cliInstallCommand || selectedReg || selected?.distribution === "uvx") ||
+    (selected?.distribution === "binary" && selected.id !== "cursor" && selected.id !== "antigravity");
   const canUpgrade = selectedUpdate?.status === "available" || selectedUpdate?.status === "permission";
 
   const versionSummaryText = () => {
@@ -479,56 +509,54 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     return tx("Installed and ready on PATH.");
   };
 
+  const displayedChecks =
+    checks.length > 0
+      ? checks
+      : selected
+        ? [
+            {
+              id: "version",
+              label: "Version Status",
+              status: selectedHealth === "pass" ? "pass" : selectedHealth === "warn" ? "warn" : "fail",
+              summary: versionSummaryText(),
+              detail: null,
+              fixes: [],
+            },
+            {
+              id: "adapter",
+              label: "ACP Adapter",
+              status: selected.installed ? "pass" : "fail",
+              summary: formatLaunchCommand(selected),
+              detail: null,
+              fixes: [],
+            },
+            {
+              id: "platform",
+              label: "Platform",
+              status: "pass",
+              summary: `${navigator.platform} · ${formatLaunchCommand(selected)}`,
+              detail: null,
+              fixes: [],
+            },
+          ]
+        : [];
+
   return (
     <div className={styles.page}>
-      {/* 添加自定义智能体表单 */}
-      {addingCustom && (
-        <div className={styles.customForm}>
-          <div className={styles.customFormRow}>
-            <input
-              type="text"
-              className={styles.input}
-              placeholder={tx("Display Name")}
-              value={customName}
-              onChange={(e) => setCustomName(e.target.value)}
-            />
-            <input
-              type="text"
-              className={styles.input}
-              placeholder={tx("Command (e.g. my-agent)")}
-              value={customCmd}
-              onChange={(e) => setCustomCmd(e.target.value)}
-            />
-            <input
-              type="text"
-              className={styles.input}
-              placeholder={tx("Arguments (e.g. --acp)")}
-              value={customArgs}
-              onChange={(e) => setCustomArgs(e.target.value)}
-            />
-          </div>
-          <textarea
-            className={styles.envTextarea}
-            rows={2}
-            placeholder="KEY=VALUE"
-            value={customEnv}
-            onChange={(e) => setCustomEnv(e.target.value)}
-          />
-          <div className={styles.customFormActions}>
-            <Button size="small" onClick={() => setAddingCustom(false)}>
-              <T>Cancel</T>
-            </Button>
-            <Button
-              size="small"
-              variant="primary"
-              disabled={savingEnv || !customName.trim() || !customCmd.trim()}
-              onClick={() => void handleAddCustom()}
-            >
-              <T>Create</T>
-            </Button>
-          </div>
-        </div>
-      )}
+      <AddCustomAgentDialog
+        open={addCustomOpen}
+        onClose={() => setAddCustomOpen(false)}
+        onAdded={() => {
+          void refreshAll();
+          onChanged?.();
+        }}
+      />
+      <AgentDiagnosticsDialog
+        open={diagnosticsOpen}
+        onClose={() => setDiagnosticsOpen(false)}
+        agentId={selected?.id}
+        agentName={selected?.name}
+      />
 
       {errorBanner && <div className={styles.errorBanner}>{errorBanner}</div>}
 
@@ -543,7 +571,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
               placeholder={tx("Search agents")}
               aria-label={tx("Search agents")}
             />
-            <IconButton icon="plus" title={tx("Add Custom Agent")} onClick={() => setAddingCustom((v) => !v)} />
+            <IconButton icon="plus" title={tx("Add Custom Agent")} onClick={() => setAddCustomOpen(true)} />
             <IconButton icon="refresh" title={tx("Refresh")} disabled={loading} onClick={() => void refreshAll()} />
           </div>
 
@@ -691,143 +719,154 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                 </button>
               </div>
 
-              {/* 预检项分组（完全对齐 Codeg：版本状态内嵌 升级 / 卸载 / 自定义安装） */}
+              {/* 预检项分组：结构化 3~5 项，来自后端 `agent_preflight` */}
               <div className={styles.sectionHeadingRow}>
                 <span className={styles.sectionHeading}>
-                  <T>Preflight checks</T> (3)
+                  <T>Preflight checks</T> ({displayedChecks.length})
                 </span>
                 <span className={styles.sectionRule} />
                 <div className={styles.preflightBtns}>
+                  <Button size="small" onClick={() => setDiagnosticsOpen(true)}>
+                    <Icon name="info" size={12} />
+                    <T>Diagnose</T>
+                  </Button>
                   <Button
                     size="small"
                     disabled={probingIds.has(selected.id)}
                     onClick={() => void runDiagnose(selected.id)}
                   >
                     {probingIds.has(selected.id) ? <Spinner size={11} /> : <Icon name="refresh" size={12} />}
-                    <T>Diagnose</T>
+                    <T>Refresh</T>
                   </Button>
                 </div>
               </div>
 
               <div className={styles.checkList}>
-                {/* 1. 版本状态（含升级 / 卸载 / 自定义安装） */}
-                <div className={styles.checkRowWrap}>
-                  <button type="button" className={styles.checkRow} onClick={() => toggleCheck("version")}>
-                    <Icon name={expandedChecks.version ? "chevron-down" : "chevron-right"} size={12} />
-                    <span className={styles.checkLabel}>
-                      <T>Version Status</T>
-                    </span>
-                    <span
-                      className={clsx(
-                        styles.statusText,
-                        selectedHealth === "pass"
-                          ? styles.tagPass
-                          : selectedHealth === "warn"
-                            ? styles.tagWarn
-                            : styles.tagFail,
-                      )}
-                    >
-                      {selectedHealth === "pass" ? "PASS" : selectedHealth === "warn" ? "WARN" : "FAIL"}
-                    </span>
-                  </button>
-                  {expandedChecks.version && (
-                    <div className={styles.versionDetail}>
-                      <div className={styles.versionText}>{versionSummaryText()}</div>
-                      <div className={styles.versionActions}>
-                        {canUpgrade && selectedUpdate && (
-                          <Button
-                            size="small"
-                            variant="primary"
-                            disabled={upgradingId !== null || installingId !== null}
-                            onClick={() => void handleUpgrade(selected, selectedUpdate)}
-                          >
-                            {upgradingId === selected.id ? <Spinner size={11} /> : <Icon name="download" size={12} />}
-                            <T>Upgrade</T>
-                          </Button>
+                {displayedChecks.map((check) => (
+                  <div key={check.id} className={styles.checkRowWrap}>
+                    <button type="button" className={styles.checkRow} onClick={() => toggleCheck(check.id)}>
+                      <Icon
+                        name={(expandedChecks[check.id] ?? check.id === "version") ? "chevron-down" : "chevron-right"}
+                        size={12}
+                      />
+                      <span className={styles.checkLabel}>{check.label}</span>
+                      <span
+                        className={clsx(
+                          styles.statusText,
+                          check.status === "pass"
+                            ? styles.tagPass
+                            : check.status === "warn"
+                              ? styles.tagWarn
+                              : styles.tagFail,
                         )}
-                        {!selected.installed &&
-                          (hasAutoInstall ? (
-                            installingId === selected.id ? (
-                              <Button size="small" onClick={handleCancelInstall}>
-                                <T>Cancel</T>
-                              </Button>
-                            ) : (
-                              <Button
-                                size="small"
-                                variant="primary"
-                                disabled={installingId !== null}
-                                onClick={() => void handleStreamedInstall(selected)}
-                              >
-                                <Icon name="download" size={12} />
-                                <T>Install CLI</T>
-                              </Button>
-                            )
-                          ) : selectedGuide?.command ? (
+                      >
+                        {check.status.toUpperCase()}
+                      </span>
+                    </button>
+                    {(expandedChecks[check.id] ?? check.id === "version") && (
+                      <div className={styles.versionDetail}>
+                        <div className={styles.versionText}>{check.summary}</div>
+                        {check.detail && <div className={styles.checkDetail}>{check.detail}</div>}
+                        <div className={styles.versionActions}>
+                          {check.fixes.map((fix) => (
                             <Button
+                              key={`${fix.kind}-${fix.label}-${fix.payload}`}
                               size="small"
-                              variant="primary"
+                              variant={fix.kind === "install" || fix.kind === "upgrade" ? "primary" : "secondary"}
                               onClick={() => {
-                                void copyText(selectedGuide.command).then(() => setCopiedNotice(true));
+                                if (fix.kind === "openUrl") void openExternalUrl(fix.payload);
+                                else if (fix.kind === "install") void handleStreamedInstall(selected);
+                                else if (fix.kind === "upgrade" && selectedUpdate)
+                                  void handleUpgrade(selected, selectedUpdate);
+                                else if (fix.kind === "copyCommand") void copyText(fix.payload);
+                                else if (fix.kind === "uninstall") void handleUninstallOrRemove(selected);
+                                else setShowCustomInstall(true);
                               }}
                             >
-                              <Icon name="copy" size={12} />
-                              {copiedNotice ? <T>Copied</T> : <T>Copy Install Command</T>}
+                              {fix.label}
                             </Button>
-                          ) : null)}
-                        <Button size="small" onClick={() => void handleUninstallOrRemove(selected)}>
-                          <Icon name="trash" size={12} />
-                          <T>Uninstall</T>
-                        </Button>
-                        <Button size="small" onClick={() => setShowCustomInstall((v) => !v)}>
-                          <T>Custom Install</T>
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* 2. ACP 适配器 / 启动命令 */}
-                <div className={styles.checkRowWrap}>
-                  <button type="button" className={styles.checkRow} onClick={() => toggleCheck("binary")}>
-                    <Icon name={expandedChecks.binary ? "chevron-down" : "chevron-right"} size={12} />
-                    <span className={styles.checkLabel}>
-                      <T>ACP Adapter</T>
-                    </span>
-                    <span className={clsx(styles.statusText, selected.installed ? styles.tagPass : styles.tagFail)}>
-                      {selected.installed ? "PASS" : "FAIL"}
-                    </span>
-                  </button>
-                  {expandedChecks.binary && (
-                    <div className={styles.checkDetail}>
-                      <code>{formatLaunchCommand(selected)}</code>
-                      {(selected.cliInstallCommand || selectedGuide?.command) && (
-                        <div className={styles.installCmdHint}>
-                          <span>{selected.cliInstallCommand || selectedGuide?.command}</span>
-                          <IconButton
-                            icon="copy"
-                            title={tx("Copy")}
-                            onClick={() => void copyText((selected.cliInstallCommand || selectedGuide?.command)!)}
-                          />
+                          ))}
+                          {check.id === "version" && (
+                            <>
+                              {canUpgrade && selectedUpdate && (
+                                <Button
+                                  size="small"
+                                  variant="primary"
+                                  disabled={upgradingId !== null || installingId !== null}
+                                  onClick={() => void handleUpgrade(selected, selectedUpdate)}
+                                >
+                                  {upgradingId === selected.id ? (
+                                    <Spinner size={11} />
+                                  ) : (
+                                    <Icon name="download" size={12} />
+                                  )}
+                                  <T>Upgrade</T>
+                                </Button>
+                              )}
+                              {!selected.installed &&
+                                (hasAutoInstall ? (
+                                  installingId === selected.id ? (
+                                    <Button size="small" onClick={handleCancelInstall}>
+                                      <T>Cancel</T>
+                                    </Button>
+                                  ) : (
+                                    <Button
+                                      size="small"
+                                      variant="primary"
+                                      disabled={installingId !== null}
+                                      onClick={() => void handleStreamedInstall(selected)}
+                                    >
+                                      <Icon name="download" size={12} />
+                                      <T>Install CLI</T>
+                                    </Button>
+                                  )
+                                ) : selectedGuide?.command ? (
+                                  <Button
+                                    size="small"
+                                    variant="primary"
+                                    onClick={() => {
+                                      void copyText(selectedGuide.command).then(() => setCopiedNotice(true));
+                                    }}
+                                  >
+                                    <Icon name="copy" size={12} />
+                                    {copiedNotice ? <T>Copied</T> : <T>Copy Install Command</T>}
+                                  </Button>
+                                ) : null)}
+                              <Button size="small" onClick={() => void handleUninstallOrRemove(selected)}>
+                                <Icon name="trash" size={12} />
+                                <T>Uninstall</T>
+                              </Button>
+                              <Button size="small" onClick={() => setShowCustomInstall((v) => !v)}>
+                                <T>Custom Install</T>
+                              </Button>
+                            </>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* 3. Platform */}
-                <div className={styles.checkRowWrap}>
-                  <button type="button" className={styles.checkRow} onClick={() => toggleCheck("platform")}>
-                    <Icon name={expandedChecks.platform ? "chevron-down" : "chevron-right"} size={12} />
-                    <span className={styles.checkLabel}>Platform</span>
-                    <span className={clsx(styles.statusText, styles.tagPass)}>PASS</span>
-                  </button>
-                  {expandedChecks.platform && (
-                    <div className={styles.checkDetail}>
-                      {navigator.platform} · {formatLaunchCommand(selected)}
-                    </div>
-                  )}
-                </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
+
+              {/* 适配器 vs 原厂 CLI 说明 */}
+              {selectedPreflight?.adapter && (
+                <div className={styles.adapterCard}>
+                  <div className={styles.adapterTitle}>
+                    <Icon name="info" size={13} />
+                    <span>
+                      <T>ACP adapter</T>: {selectedPreflight.adapter.adapterPackage}
+                    </span>
+                  </div>
+                  <div className={styles.adapterBody}>
+                    {selectedPreflight.adapter.nativePath
+                      ? `${selectedPreflight.adapter.nativeLabel}: ${selectedPreflight.adapter.nativePath}`
+                      : `${selectedPreflight.adapter.nativeLabel}: not found`}
+                    {" · "}
+                    {selectedPreflight.adapter.sharedConfigDir}
+                    {selectedPreflight.adapter.nativeRequired && " · required runtime"}
+                  </div>
+                </div>
+              )}
 
               {/* 实时安装/升级日志面板（主题自适应） */}
               {activeLogs.length > 0 && (
@@ -900,6 +939,144 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                 placeholder={"ANTHROPIC_BASE_URL=https://...\nANTHROPIC_AUTH_TOKEN=sk-..."}
                 onChange={(e) => setEnvDraft(e.target.value)}
               />
+
+              {/* HostToolsPolicy：由 Agent 自行处理文件与命令 */}
+              <div className={styles.panelCard}>
+                <div className={styles.panelCardText}>
+                  <div className={styles.panelCardTitle}>
+                    <T>Agent handles files and commands itself</T>
+                  </div>
+                  <div className={styles.panelCardHint}>
+                    <T>
+                      TangWorks stops advertising fs and terminal channels and hides delegation, so the agent's own
+                      sandbox and permission rules apply. Only enable this when the agent has a sandbox configured.
+                    </T>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={hostToolsAgentMode(envDraft)}
+                  aria-label={tx("Agent handles files and commands itself")}
+                  className={clsx(styles.switchTrack, hostToolsAgentMode(envDraft) && styles.switchOn)}
+                  onClick={() => setEnvDraft((prev) => setHostToolsAgentMode(prev, !hostToolsAgentMode(prev)))}
+                >
+                  <span className={styles.switchThumb} />
+                </button>
+              </div>
+
+              {/* 系统级提示词（写回各厂商自己的全局指令文件） */}
+              {instructions?.path && (
+                <>
+                  <div className={styles.sectionHeadingRow}>
+                    <span className={styles.sectionHeading}>
+                      <T>System instructions</T>
+                    </span>
+                    <span className={styles.sectionRule} />
+                  </div>
+                  <div className={styles.instructionsPath} title={instructions.path}>
+                    <Icon name="file" size={12} />
+                    <span>{instructions.path}</span>
+                  </div>
+                  <textarea
+                    className={styles.envTextarea}
+                    rows={5}
+                    value={instructionsDraft}
+                    placeholder={"Global instructions this agent loads in every workspace…"}
+                    onChange={(e) => setInstructionsDraft(e.target.value)}
+                  />
+                  <div className={styles.saveBar}>
+                    <Button
+                      size="small"
+                      variant="primary"
+                      disabled={savingInstructions}
+                      onClick={() => void handleSaveInstructions()}
+                    >
+                      {savingInstructions && <Spinner size={12} />}
+                      <T>Save instructions</T>
+                    </Button>
+                  </div>
+                </>
+              )}
+
+              {/* Agent 专属配置面板 */}
+              {panel && (
+                <>
+                  <div className={styles.sectionHeadingRow}>
+                    <span className={styles.sectionHeading}>{panel.title}</span>
+                    <span className={styles.sectionRule} />
+                  </div>
+                  <p className={styles.panelDescription}>{panel.description}</p>
+                  {panel.loginCommand && (
+                    <div className={styles.commandRow}>
+                      <code>{panel.loginCommand}</code>
+                      <IconButton icon="copy" title={tx("Copy")} onClick={() => void copyText(panel.loginCommand!)} />
+                    </div>
+                  )}
+                  <div className={styles.panelGrid}>
+                    {panel.fields.map((field) => {
+                      const env = parseEnvText(envDraft);
+                      const value = field.source === "config" ? (configDraft[field.key] ?? "") : (env[field.key] ?? "");
+                      const write = (next: string) => {
+                        if (field.source === "config") {
+                          setConfigDraft((prev) => ({ ...prev, [field.key]: next }));
+                        } else {
+                          setEnvDraft((prev) => {
+                            const current = parseEnvText(prev);
+                            if (next) current[field.key] = next;
+                            else delete current[field.key];
+                            return envToText(current);
+                          });
+                        }
+                      };
+                      if (field.kind === "toggle") {
+                        const on = value === "1" || value.toLowerCase() === "true";
+                        return (
+                          <label key={field.key} className={styles.panelToggle}>
+                            <input type="checkbox" checked={on} onChange={(e) => write(e.target.checked ? "1" : "")} />
+                            <span>{field.label}</span>
+                          </label>
+                        );
+                      }
+                      return (
+                        <label key={field.key} className={styles.fieldGroup}>
+                          <span className={styles.fieldLabel}>{field.label}</span>
+                          {field.kind === "select" ? (
+                            <select className={styles.input} value={value} onChange={(e) => write(e.target.value)}>
+                              <option value="">—</option>
+                              {field.options?.map((option) => (
+                                <option key={option.value} value={option.value}>
+                                  {option.label}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              type={field.kind === "password" ? "password" : "text"}
+                              className={styles.input}
+                              value={value}
+                              placeholder={field.placeholder}
+                              onChange={(e) => write(e.target.value)}
+                            />
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {configFile?.path && <div className={styles.panelFile}>{configFile.path}</div>}
+                  <div className={styles.saveBar}>
+                    <Button
+                      size="small"
+                      variant="primary"
+                      disabled={savingConfig}
+                      onClick={() => void handleSavePanel()}
+                    >
+                      {savingConfig && <Spinner size={12} />}
+                      <T>Save</T>
+                    </Button>
+                  </div>
+                </>
+              )}
 
               {/* 底部保存栏 */}
               <div className={styles.saveBar}>

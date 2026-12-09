@@ -72,10 +72,14 @@ pub(crate) fn service_warming_up(error: &RpcError) -> bool {
 }
 
 /// The capabilities this client offers, in v1 form.
-fn client_capabilities() -> Value {
+///
+/// `host_tools` is the per-agent [`HostToolsPolicy`](crate::host_tools::HostToolsPolicy): when
+/// the agent owns file and shell operations, neither channel is advertised, so an agent with
+/// its own sandbox keeps using its own backends.
+fn client_capabilities(host_tools: bool) -> Value {
     json!({
-        "fs": { "readTextFile": false, "writeTextFile": false },
-        "terminal": false,
+        "fs": { "readTextFile": host_tools, "writeTextFile": host_tools },
+        "terminal": host_tools,
         // Subagents as sessions of their own (ACP subagents RFD; v2 baseline).
         "subagents": {},
         // Forms the agent asks the user to fill in (`elicitation/create`); not URL mode.
@@ -90,12 +94,12 @@ fn client_capabilities() -> Value {
 /// `capabilities`, plus v1's `clientCapabilities` and `clientInfo`. A v1 agent answers
 /// with version 1 and reads the v1 fields; a v2 agent ignores them.
 /// `client_info` is `{ name, version }`.
-pub(crate) fn initialize_params(client_info: &Value) -> Value {
+pub(crate) fn initialize_params(client_info: &Value, host_tools: bool) -> Value {
     json!({
         "protocolVersion": 2,
         "info": client_info,
         "capabilities": {},
-        "clientCapabilities": client_capabilities(),
+        "clientCapabilities": client_capabilities(host_tools),
         "clientInfo": client_info,
     })
 }
@@ -408,8 +412,8 @@ impl Conn {
     }
 
     /// Sends the negotiating `initialize` and settles the dialect.
-    pub async fn initialize(&self, client_info: &Value) -> Result<Negotiated, RpcError> {
-        let response: Value = self.peer.request("initialize", initialize_params(client_info), None).await?;
+    pub async fn initialize(&self, client_info: &Value, host_tools: bool) -> Result<Negotiated, RpcError> {
+        let response: Value = self.peer.request("initialize", initialize_params(client_info, host_tools), None).await?;
         let negotiated = Negotiated::from_initialize(&response);
         self.dialect.generation.store(negotiated.generation, Ordering::Release);
         self.dialect.resume_load.store(negotiated.resume_instead_of_load(), Ordering::Release);

@@ -194,6 +194,77 @@ pub async fn agent_hermes_profiles(host: &Host, window: &str) -> IdeResult<Vec<i
     blocking_value(move || root.map(|r| ide_agent::hermes::labeled_profiles(&r)).unwrap_or_default()).await
 }
 
+/// Structured preflight checks for one agent (adapter/version/Node/npm/Node version, or the
+/// binary/system equivalents). Runs on the blocking pool: it spawns `--version` probes.
+#[command(trust = trusted)]
+pub async fn agent_preflight(
+    host: &Host,
+    window: &str,
+    id: String,
+) -> IdeResult<ide_agent::preflight::PreflightResult> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || Ok(agents.agent_preflight(&id))).await
+}
+
+/// A redacted environment report for the Diagnostics dialog.
+#[command(trust = trusted)]
+pub async fn agent_env_diagnostics(
+    host: &Host,
+    window: &str,
+    id: Option<String>,
+) -> IdeResult<ide_agent::preflight::AgentDiagnosticsReport> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || Ok(agents.agent_diagnostics(id.as_deref()))).await
+}
+
+/// The agent's global instructions file (`CLAUDE.md`, `AGENTS.md`, …) and its content.
+#[command(trust = trusted)]
+pub async fn agent_system_instructions(
+    host: &Host,
+    window: &str,
+    id: String,
+) -> IdeResult<ide_agent::SystemInstructions> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || Ok(agents.agent_system_instructions(&id))).await
+}
+
+/// Writes the agent's global instructions file; empty content removes it.
+#[command(trust = trusted)]
+pub async fn agent_save_system_instructions(host: &Host, window: &str, id: String, content: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.save_agent_system_instructions(&id, &content)).await
+}
+
+/// The vendor configuration keys the agent's panel edits (Codex `config.toml`,
+/// Claude `settings.json`, OpenCode `opencode.json`, Gemini `settings.json`).
+#[command(trust = trusted)]
+pub async fn agent_config_get(
+    host: &Host,
+    window: &str,
+    id: String,
+) -> IdeResult<ide_agent::agent_config::AgentConfigFile> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.agent_config(&id)).await
+}
+
+/// Writes only the panel's keys, leaving the rest of the vendor file untouched.
+#[command(trust = trusted)]
+pub async fn agent_config_set(
+    host: &Host,
+    window: &str,
+    id: String,
+    values: std::collections::BTreeMap<String, String>,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.save_agent_config(&id, &values)).await
+}
+
 /// Refreshes the model catalog; force bypasses freshness, not the cooldown.
 #[command(trust = trusted)]
 pub fn agent_refresh_models(
@@ -3253,6 +3324,8 @@ ide_command::domain!(
     agent_automation_snapshot,
     agent_cli_update_check,
     agent_commands,
+    agent_config_get,
+    agent_config_set,
     agent_copilot_auth_status,
     agent_create,
     agent_create_ask_session,
@@ -3264,6 +3337,7 @@ ide_command::domain!(
     agent_dismiss_interrupted,
     agent_entries,
     agent_entries_page,
+    agent_env_diagnostics,
     agent_external_sessions,
     agent_fork,
     agent_fork_session,
@@ -3298,6 +3372,7 @@ ide_command::domain!(
     agent_plugins_remove_marketplace,
     agent_plugins_set_enabled,
     agent_poke_network,
+    agent_preflight,
     agent_preview_copilot_models,
     agent_probe,
     agent_prompt,
@@ -3335,6 +3410,7 @@ ide_command::domain!(
     agent_set_recovery_window,
     agent_set_skill_overrides,
     agent_set_task_tags,
+    agent_save_system_instructions,
     agent_skills_browse,
     agent_skills_install,
     agent_skills_list,
@@ -3343,6 +3419,7 @@ ide_command::domain!(
     agent_soft_delete_task,
     agent_stop_background,
     agent_subscribe,
+    agent_system_instructions,
     agent_unarchive,
     agent_unqueue,
     agent_unsubscribe,

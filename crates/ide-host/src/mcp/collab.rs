@@ -24,9 +24,9 @@ pub(super) fn tools_for_session(host: &Host, caller: &McpCallerSession, manager:
     let mut out = Vec::new();
     let depth_limit = collab.clamped_depth_limit();
 
-    if collab.delegation_enabled {
-        // Hide `delegate_to_agent` cleanly once recursion depth ceiling is reached so child agents
-        // execute leaf work directly instead of hitting validation errors.
+    if collab.delegation_enabled && !caller.host_tools_agent {
+        // A sandboxed agent runs with TangWorks's host channels withheld; delegation would be
+        // a second route to the same files, so the whole delegation group stays hidden.
         if caller.delegation_depth < depth_limit {
             let providers = manager.known_provider_ids();
             let agent_type_schema = if providers.is_empty() {
@@ -409,6 +409,7 @@ mod tests {
             project_root: Some(root.clone()),
             delegation_depth: depth,
             relation: TaskRelation::Standalone,
+            host_tools_agent: false,
             is_automation_session: false,
             in_scheduled_turn: false,
             active_automation_id: None,
@@ -480,6 +481,17 @@ mod tests {
         // 关闭总开关后，工具列表应清空
         host.global_settings.set(SettingsScope::Global, "agents.collab.enabled", Value::Bool(false)).unwrap();
         assert!(tools_for_session(&host, &shallow, &manager).is_empty());
+
+        // Agent 模式（宿主 fs/terminal 通道关闭）下委托工具组整体隐藏，其余协作工具保留
+        host.global_settings.set(SettingsScope::Global, "agents.collab.enabled", Value::Bool(true)).unwrap();
+        let agent_mode = McpCallerSession { host_tools_agent: true, ..caller_at_depth("task-sandboxed", 0, &root) };
+        let sandboxed_tools = tools_for_session(&host, &agent_mode, &manager);
+        let names: Vec<&str> = sandboxed_tools.iter().map(|t| t.name.as_str()).collect();
+        for hidden in ["delegate_to_agent", "get_delegation_status", "cancel_delegation", "resume_delegation"] {
+            assert!(!names.contains(&hidden), "{hidden} must be hidden in agent mode: {names:?}");
+        }
+        assert!(names.contains(&"ask_user_question"));
+        assert!(names.contains(&"check_user_feedback"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
