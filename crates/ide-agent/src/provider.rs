@@ -808,6 +808,7 @@ fn update_builtin(
     id: &str,
     change: impl FnOnce(&mut CustomAgent, &ProviderSpec) -> IdeResult<()>,
 ) -> IdeResult<()> {
+    let id = crate::catalog::canonical_id(id);
     let Some(builtin) = builtin_spec(id) else {
         return Err(IdeError::invalid(format!("{id} is not a built-in agent")));
     };
@@ -1120,6 +1121,7 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
     files.sort();
     for path in files {
         let Some(id) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else { continue };
+        let id = crate::catalog::canonical_id(&id).to_owned();
         let explicit_driver = std::fs::read_to_string(&path)
             .ok()
             .and_then(|t| toml::from_str::<toml::Table>(&t).ok())

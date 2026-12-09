@@ -324,6 +324,10 @@ const BUILTIN_ALIASES: &[(&str, &str)] = &[
 ];
 
 fn canonical_id(id: &str) -> &str {
+    let catalog = crate::catalog::canonical_id(id);
+    if catalog != id {
+        return catalog;
+    }
     BUILTIN_ALIASES.iter().find_map(|&(alias, canonical)| (alias == id).then_some(canonical)).unwrap_or(id)
 }
 
@@ -503,34 +507,80 @@ pub fn install(
         move |p: &Package, entry: &Entry, dir: &Path, platform, cancel: &CancellationToken, emit: Emit| {
             install_npm(p, entry, dir, platform, public_npm_fallback, cancel, emit)
         };
-    install_entry_with(paths, entry, Platform::current(), &on_path, &npm_installer, cancel, emit, true)
+    install_entry_with(paths, entry, Platform::current(), &on_path, &npm_installer, cancel, emit, false)
 }
 
-/// Installs a catalog built-in (`opencode`, `cursor`, `antigravity`, …) through its ACP
-/// Registry distribution. The saved agent file points at the downloaded binary; built-ins
-/// without a registry entry are left to their vendor installer.
-pub fn install_builtin(
+/// Installs an ACP Registry distribution into an explicit managed directory, without
+/// writing an agent file. Built-in binaries keep their catalog spec and managed path.
+pub fn install_managed(
     paths: &RegistryPaths,
     id: &str,
+    target: &Path,
     public_npm_fallback: bool,
     cancel: &CancellationToken,
     emit: Emit,
-) -> IdeResult<()> {
+) -> IdeResult<PathBuf> {
     let id = canonical_id(id);
     let text = match fs::read_to_string(&paths.cache_file) {
         Ok(text) => text,
         Err(_) => fetch(paths, cancel)?,
     };
-    let entries = parse(&text)?;
+    let mut entries = parse(&text)?;
+    if !entries.iter().any(|entry| entry.id == id) {
+        // The cached index predates this agent: refresh once before giving up.
+        let refreshed = fetch(paths, cancel)?;
+        entries = parse(&refreshed)?;
+    }
     let entry = entries
         .iter()
         .find(|e| e.id == id)
         .ok_or_else(|| IdeError::not_found(format!("{id} has no ACP Registry distribution")))?;
-    let npm_installer =
-        move |p: &Package, entry: &Entry, dir: &Path, platform, cancel: &CancellationToken, emit: Emit| {
-            install_npm(p, entry, dir, platform, public_npm_fallback, cancel, emit)
-        };
-    install_entry_with(paths, entry, Platform::current(), &on_path, &npm_installer, cancel, emit, true)
+    let choice = choose(entry, Platform::current(), &on_path).ok_or_else(|| {
+        IdeError::unavailable(format!("{} has no build for this system (or needs Node.js or uv)", entry.name))
+    })?;
+    if target.exists() {
+        fs::remove_dir_all(target)?;
+    }
+    fs::create_dir_all(target)?;
+    let npm_installer = |p: &Package, entry: &Entry, dir: &Path, platform, cancel: &CancellationToken, emit: Emit| {
+        install_npm(p, entry, dir, platform, public_npm_fallback, cancel, emit)
+    };
+    let installed = match &choice {
+        Choice::Binary(b) => match install_binary(b, target, cancel, emit) {
+            Ok(exe) => Ok(exe),
+            Err(e)
+                if !cancel.is_cancelled()
+                    && e.kind != ErrorKind::Cancelled
+                    && !e.message.starts_with("checksum mismatch:")
+                    && entry.distribution.npx.is_some()
+                    && on_path("npm")
+                    && on_path("node") =>
+            {
+                let p = entry.distribution.npx.as_ref().expect("checked");
+                emit(InstallEvent::Line {
+                    text: format!("Binary download failed ({}); falling back to npm…", e.message),
+                });
+                fs::remove_dir_all(target)?;
+                fs::create_dir_all(target)?;
+                npm_installer(p, entry, target, Platform::current(), cancel, emit).map_err(|npm_err| {
+                    IdeError::new(npm_err.kind, format!("{}; npm fallback failed: {}", e.message, npm_err.message))
+                })
+            }
+            Err(e) => Err(e),
+        },
+        Choice::Npx(p) => npm_installer(p, entry, target, Platform::current(), cancel, emit),
+        Choice::Uvx(p) => install_uv(p, entry, target, Platform::current(), cancel, emit),
+    };
+    match installed {
+        Ok(exe) => {
+            emit(InstallEvent::Line { text: format!("{} {} installed", entry.name, entry.version) });
+            Ok(exe)
+        }
+        Err(e) => {
+            let _ = fs::remove_dir_all(target);
+            Err(e)
+        }
+    }
 }
 
 #[cfg(test)]

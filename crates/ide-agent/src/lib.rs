@@ -11,6 +11,7 @@ mod acp;
 mod antigravity_history;
 mod async_questions;
 pub mod automation;
+mod binary_cache;
 mod catalog;
 mod catalogs;
 mod cli_update;
@@ -249,6 +250,12 @@ impl AgentPaths {
         Some(crate::registry::RegistryPaths::new(config, local_data))
     }
 
+    /// Managed binary installs: `<local_data>/tangworks/acp-binaries`.
+    pub(crate) fn binaries_dir(&self) -> Option<PathBuf> {
+        let local_data = self.cli_dir.parent()?.parent()?;
+        Some(local_data.join("tangworks").join("acp-binaries"))
+    }
+
     fn provider_specs(&self) -> Vec<provider::ProviderSpec> {
         let mut specs = provider::load(self.custom_agents_dir.as_deref(), self.env_secrets.as_deref());
         for spec in &mut specs {
@@ -258,6 +265,15 @@ impl AgentPaths {
                 && spec.command == builtin.command
                 && let Some(link) = cli_update::managed_cli(&self.cli_dir.join(&spec.id), pkg, &spec.command)
                 && !provider::installed_with_env(&spec.command, &spec.env)
+            {
+                spec.managed_cli = link.to_str().map(str::to_owned);
+            }
+            if spec.source == AgentSource::Builtin
+                && spec.managed_cli.is_none()
+                && let Some(builtin) = provider::builtin_spec(&spec.id)
+                && spec.command == builtin.command
+                && !provider::installed_with_env(&spec.command, &spec.env)
+                && let Some(link) = crate::binary_cache::installed(self, &spec.id)
             {
                 spec.managed_cli = link.to_str().map(str::to_owned);
             }
@@ -361,8 +377,6 @@ struct Shared {
     change_reads: Arc<tokio::sync::Semaphore>,
     known: Arc<Mutex<HashMap<String, Known>>>,
     providers: RwLock<Vec<provider::ProviderSpec>>,
-    /// One async mutex per agent id: concurrent sessions reuse a single bootstrap install.
-    install_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Last probe of each provider.
     probes: Mutex<HashMap<String, AgentProbe>>,
     /// `type: "terminal"` login arguments reported during `initialize`, by provider id.
@@ -1365,7 +1379,6 @@ impl AgentManager {
             change_reads: Arc::new(tokio::sync::Semaphore::new(MAX_CHANGE_READS)),
             known,
             providers,
-            install_locks: Mutex::new(HashMap::new()),
             probes: Mutex::new(HashMap::new()),
             terminal_auth_args: RwLock::new(HashMap::new()),
             copilot_acp_fallback: Mutex::new(HashSet::new()),
@@ -1589,6 +1602,7 @@ impl AgentManager {
 
     /// Resolves the interactive sign-in command for agent `id`.
     pub fn login_launch(&self, id: &str) -> IdeResult<LoginLaunch> {
+        let id = crate::catalog::canonical_id(id);
         let specs = self.shared.paths.provider_specs();
         let spec = specs
             .into_iter()
@@ -6889,8 +6903,8 @@ impl Task {
         }
         let agent = crate::catalog::agent(id);
         let distribution = agent.map(|agent| agent.distribution).unwrap_or(crate::catalog::Distribution::Npx);
-        let name = agent.map(|agent| agent.name).unwrap_or(spec.name.as_str());
-        if distribution != crate::catalog::Distribution::Npx {
+        let name = agent.map(|agent| agent.name.to_owned()).unwrap_or_else(|| spec.name.clone());
+        if distribution == crate::catalog::Distribution::System {
             let hint = agent
                 .and_then(|agent| agent.install_url)
                 .map(|url| format!(" Install it from {url}."))
@@ -6900,82 +6914,102 @@ impl Task {
                 allow_acp_fallback: false,
             });
         }
-        if crate::cli_update::package(id).is_none() {
+        // A user-overridden command is the user's own path: report its missing executable
+        // instead of pretending TangWorks can manage that install.
+        if provider::builtin_spec(id).is_none_or(|builtin| spec.command != builtin.command) {
             return Ok(false);
         }
-        let lock = {
-            let mut locks = self.shared.install_locks.lock();
-            locks.entry(id.to_owned()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
-        };
-        let _guard = lock.lock().await;
-        // Another session may have completed the install while this one waited.
-        let current = self.shared.spec(id).unwrap_or_else(|| spec.clone());
-        if provider::installed_with_env(current.executable(), &current.env) {
-            return Ok(true);
+        if distribution == crate::catalog::Distribution::Npx && crate::cli_update::package(id).is_none() {
+            return Ok(false);
         }
-        let installed = if distribution == crate::catalog::Distribution::Npx {
-            let this = self.shared.clone();
-            let installed_id = id.to_owned();
-            let result = tokio::task::spawn_blocking(move || {
-                let cancel = ide_core::CancellationToken::new();
-                crate::cli_update::install_streamed(&this.paths, &installed_id, &cancel, &|line| {
-                    tracing::info!("agent {installed_id}: {line}");
-                })
-            })
-            .await
-            .map_err(|e| SessionOpenError { message: e.to_string(), allow_acp_fallback: false })?
-            .map_err(|e| SessionOpenError { message: e.message, allow_acp_fallback: false })?;
-            match result {
-                crate::cli_update::AgentCliInstallResult::Installed => Ok(()),
-                crate::cli_update::AgentCliInstallResult::NodeRequired => {
-                    let version = agent.and_then(|agent| agent.node_required).unwrap_or("a supported version");
-                    Err(SessionOpenError {
-                        message: format!(
-                            "{name} needs Node.js {version} and npm. Install Node.js, then send the message again."
-                        ),
-                        allow_acp_fallback: false,
-                    })
-                }
-                crate::cli_update::AgentCliInstallResult::Error { code } => Err(SessionOpenError {
-                    message: format!("Couldn't install {name} ({code})."),
-                    allow_acp_fallback: false,
-                }),
+        let lock = crate::cli_update::install_lock(id);
+        let this = self.clone();
+        let spec = spec.clone();
+        let installed_id = id.to_owned();
+        let task = tokio::spawn(async move {
+            let _guard = lock.lock().await;
+            // Another session (or another window) may have installed it while we waited.
+            let current = this.shared.spec(&installed_id).unwrap_or_else(|| spec.clone());
+            if provider::installed_with_env(current.executable(), &current.env) {
+                return Ok(true);
             }
-        } else {
-            // Binary and uvx built-ins install through their ACP Registry distribution.
-            let Some(paths) = self.shared.paths.registry_paths() else {
-                return Err(SessionOpenError {
-                    message: format!("{name} has no writable installation directory."),
-                    allow_acp_fallback: false,
-                });
-            };
-            let installed_id = id.to_owned();
-            let result = tokio::task::spawn_blocking(move || {
-                let cancel = ide_core::CancellationToken::new();
-                crate::registry::install_builtin(&paths, &installed_id, false, &cancel, &|event| {
-                    if let ide_tools::InstallEvent::Line { text } = event {
-                        tracing::info!("agent {installed_id}: {text}");
+            let cancel = ide_core::CancellationToken::new();
+            let watchdog = {
+                let token = cancel.clone();
+                let shared = this.shared.clone();
+                let task = this.clone();
+                let epoch = shared.shutdown_epoch();
+                tokio::spawn(async move {
+                    while !token.is_cancelled() {
+                        if shared.shut_down_since(epoch) || task.explicit_stop.load(Ordering::Acquire) {
+                            token.cancel();
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
                     }
                 })
-            })
-            .await
-            .map_err(|e| SessionOpenError { message: e.to_string(), allow_acp_fallback: false })?;
-            result.map_err(|e| {
-                let hint = agent
-                    .and_then(|agent| agent.install_url)
-                    .map(|url| format!(" Install it from {url}."))
-                    .unwrap_or_default();
-                SessionOpenError {
-                    message: format!("Couldn't install {name}: {}.{hint}", e.message),
-                    allow_acp_fallback: false,
+            };
+            let result: Result<(), SessionOpenError> = if distribution == crate::catalog::Distribution::Npx {
+                let shared = this.shared.clone();
+                let installed_id = installed_id.clone();
+                let cancel = cancel.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::cli_update::install_streamed(&shared.paths, &installed_id, &cancel, &|line| {
+                        tracing::info!("agent {installed_id}: {line}");
+                    })
+                })
+                .await
+                .map_err(|e| SessionOpenError { message: e.to_string(), allow_acp_fallback: false })?
+                .map_err(|e| SessionOpenError { message: e.message, allow_acp_fallback: false })?;
+                match result {
+                    crate::cli_update::AgentCliInstallResult::Installed => Ok(()),
+                    crate::cli_update::AgentCliInstallResult::NodeRequired => {
+                        let version = agent.and_then(|agent| agent.node_required).unwrap_or("a supported version");
+                        Err(SessionOpenError {
+                            message: format!(
+                                "{name} needs Node.js {version} and npm. Install Node.js, then send the message again."
+                            ),
+                            allow_acp_fallback: false,
+                        })
+                    }
+                    crate::cli_update::AgentCliInstallResult::Error { code } => Err(SessionOpenError {
+                        message: format!("Couldn't install {name} ({code})."),
+                        allow_acp_fallback: false,
+                    }),
                 }
-            })
-        };
-        installed?;
-        *self.shared.providers.write() = self.shared.paths.provider_specs();
-        self.shared.probes.lock().clear();
-        self.shared.emit(AgentEvent::Providers);
-        Ok(true)
+            } else {
+                let shared = this.shared.clone();
+                let installed_id = installed_id.clone();
+                let cancel = cancel.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::binary_cache::install(&shared.paths, &installed_id, &cancel, &|event| {
+                        if let ide_tools::InstallEvent::Line { text } = event {
+                            tracing::info!("agent {installed_id}: {text}");
+                        }
+                    })
+                })
+                .await
+                .map_err(|e| SessionOpenError { message: e.to_string(), allow_acp_fallback: false })?;
+                result.map(|_| ()).map_err(|e| {
+                    let hint = agent
+                        .and_then(|agent| agent.install_url)
+                        .map(|url| format!(" Install it from {url}."))
+                        .unwrap_or_default();
+                    SessionOpenError {
+                        message: format!("Couldn't install {name}: {}.{hint}", e.message),
+                        allow_acp_fallback: false,
+                    }
+                })
+            };
+            cancel.cancel();
+            watchdog.abort();
+            result?;
+            *this.shared.providers.write() = this.shared.paths.provider_specs();
+            this.shared.probes.lock().clear();
+            this.shared.emit(AgentEvent::Providers);
+            Ok(true)
+        });
+        task.await.map_err(|e| SessionOpenError { message: e.to_string(), allow_acp_fallback: false })?
     }
 
     async fn ensure_session(self: &Arc<Self>, epoch: u64) -> Result<Live, String> {

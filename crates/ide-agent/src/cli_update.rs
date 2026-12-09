@@ -5,10 +5,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
     process::Command,
+    sync::{Arc, Mutex as StdMutex, OnceLock},
 };
+
+/// One async install per agent across every window/manager in this process.
+static INSTALL_LOCKS: OnceLock<StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+
+pub(crate) fn install_lock(id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let locks = INSTALL_LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
+    let mut locks = locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    locks.entry(id.to_owned()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AgentCliOffer {
@@ -85,6 +96,19 @@ impl AgentManager {
         cancel: &CancellationToken,
         on_log: &(dyn Fn(&str) + Send + Sync),
     ) -> IdeResult<AgentCliInstallResult> {
+        let id = crate::catalog::canonical_id(id);
+        if let Some(agent) = crate::catalog::agent(id)
+            && matches!(agent.distribution, crate::catalog::Distribution::Binary | crate::catalog::Distribution::Uvx)
+        {
+            return match crate::binary_cache::install(&self.shared.paths, id, cancel, &|event| {
+                if let ide_tools::InstallEvent::Line { text } = event {
+                    on_log(&text);
+                }
+            }) {
+                Ok(_) => Ok(AgentCliInstallResult::Installed),
+                Err(error) => Ok(AgentCliInstallResult::Error { code: error.message }),
+            };
+        }
         install_streamed(&self.shared.paths, id, cancel, on_log)
     }
 }
@@ -148,6 +172,7 @@ pub(crate) fn install_streamed(
         on_log("[error] npm finished, but the installed CLI binary could not be verified.");
         return Err(IdeError::invalid("npm installation verification failed"));
     }
+    verify_postinstall(id, &installation.link)?;
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
@@ -209,6 +234,7 @@ impl AgentManager {
         {
             return Err(IdeError::invalid("npm installation verification failed"));
         }
+        verify_postinstall(id, &installation.link)?;
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -237,7 +263,7 @@ impl AgentManager {
         let managed = spec.managed_cli.is_some().then_some(prefix.as_path());
         let _lock = if offer.is_some() { managed.map(lock_prefix).transpose()? } else { None };
         let program = spec.resolve_for_launch(&self.shared.paths.project_root).command;
-        match maintain(&npm, Path::new(&program), &builtin.command, pkg, managed, offer, cancel) {
+        match maintain(&npm, Path::new(&program), &builtin.command, pkg, managed, pinned_version(id), offer, cancel) {
             Err(e) if e.kind == ErrorKind::Unavailable => Ok(AgentCliUpdateResult::Error { code: e.message }),
             result => result,
         }
@@ -254,10 +280,8 @@ fn lock_prefix(prefix: &Path) -> IdeResult<fs::File> {
         .read(true)
         .write(true)
         .open(prefix.join(".openidea-install.lock"))?;
-    lock.try_lock().map_err(|error| match error {
-        fs::TryLockError::WouldBlock => IdeError::new(ErrorKind::AlreadyExists, "CLI installation is in progress"),
-        fs::TryLockError::Error(error) => error.into(),
-    })?;
+    // Wait for a same-agent install in another window instead of failing the second entry.
+    lock.lock()?;
     Ok(lock)
 }
 
@@ -275,6 +299,25 @@ pub(crate) fn install_command(id: &str, prefix: &Path, pkg: &str) -> Option<Stri
 
 fn install_args<'a>(prefix: &'a str, spec: &'a str) -> [&'a str; 7] {
     ["install", "-g", "--prefix", prefix, "--no-audit", "--no-fund", spec]
+}
+
+/// Packages with a postinstall bootstrap need to prove the produced launcher runs.
+fn verify_postinstall(id: &str, link: &Path) -> IdeResult<()> {
+    if id != "hermes" {
+        return Ok(());
+    }
+    let mut cmd = Command::new(link);
+    ide_core::process::prepare(&mut cmd);
+    let out = cmd
+        .arg("--version")
+        .envs(ide_core::process::shell_env())
+        .output()
+        .map_err(|e| IdeError::unavailable(format!("hermes postinstall produced no runnable CLI: {e}")))?;
+    if out.status.success() && (!out.stdout.is_empty() || !out.stderr.is_empty()) {
+        Ok(())
+    } else {
+        Err(IdeError::unavailable("hermes postinstall produced no runnable CLI"))
+    }
 }
 
 struct Installation {
@@ -360,6 +403,7 @@ fn maintain(
     bin: &str,
     pkg: &str,
     managed: Option<&Path>,
+    pinned: Option<&str>,
     approved: Option<&AgentCliOffer>,
     cancel: &CancellationToken,
 ) -> IdeResult<AgentCliUpdateResult> {
@@ -379,6 +423,9 @@ fn maintain(
     let Some(current) = installation.version(program, pkg, bin)? else { return Ok(Unmanaged) };
     let latest: String = serde_json::from_str(&run(&["view", &format!("{pkg}@latest"), "version", "--json"])?)
         .map_err(|_| IdeError::invalid("Invalid npm version response"))?;
+    // Managed adapters follow the catalog's reviewed version; npm's latest can be newer
+    // than the version TangWorks pins and is not the recommended update.
+    let latest = pinned.filter(|version| stable(version).is_some()).unwrap_or(&latest).to_owned();
     let (Some(before), Some(after)) = (stable(&current), stable(&latest)) else {
         return Ok(Channel { current });
     };
@@ -571,7 +618,7 @@ esac"#;
         let npm = f.npm(NPM);
         let cancel = CancellationToken::new();
         let run = |offer: Option<&AgentCliOffer>| {
-            maintain(&npm, &f.install.link, "claude", PKG, None, offer, &cancel).unwrap()
+            maintain(&npm, &f.install.link, "claude", PKG, None, None, offer, &cancel).unwrap()
         };
         let latest = f.root.path().join("latest");
         fs::write(&latest, r#""2.1.12""#).unwrap();
@@ -608,7 +655,7 @@ esac"#;
         let npm = f.npm(NPM);
         fs::write(f.root.path().join("latest"), r#""2.1.12""#).unwrap();
         let run = |offer: Option<&AgentCliOffer>| {
-            maintain(&npm, &f.install.link, "claude", PKG, None, offer, &CancellationToken::new()).unwrap()
+            maintain(&npm, &f.install.link, "claude", PKG, None, None, offer, &CancellationToken::new()).unwrap()
         };
         let AgentCliUpdateResult::Available(offer) = run(None) else { panic!("expected an offer") };
         fs::set_permissions(&f.install.folder, fs::Permissions::from_mode(0o555)).unwrap();
@@ -634,13 +681,13 @@ esac"#,
         );
         let cancel = CancellationToken::new();
         let AgentCliUpdateResult::Available(offer) =
-            maintain(&npm, &f.install.link, "claude", PKG, None, None, &cancel).unwrap()
+            maintain(&npm, &f.install.link, "claude", PKG, None, None, None, &cancel).unwrap()
         else {
             panic!("expected an offer")
         };
         let started = f.root.path().join("started");
         std::thread::scope(|s| {
-            let op = s.spawn(|| maintain(&npm, &f.install.link, "claude", PKG, None, Some(&offer), &cancel));
+            let op = s.spawn(|| maintain(&npm, &f.install.link, "claude", PKG, None, None, Some(&offer), &cancel));
             let deadline = Instant::now() + Duration::from_secs(5);
             while !started.exists() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));

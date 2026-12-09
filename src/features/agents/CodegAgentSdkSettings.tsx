@@ -270,7 +270,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     }));
 
     try {
-      if (p.cliInstallCommand) {
+      if (p.cliInstallCommand || p.distribution === "binary" || p.distribution === "uvx") {
         const onLog = new Channel<string>();
         onLog.onmessage = (line) => appendLog(p.id, line);
         const res = await call(commands.agentCliInstallStreamed(p.id, req, onLog));
@@ -287,7 +287,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
           setInstallStatus((prev) => ({ ...prev, [p.id]: "error" }));
           appendLog(p.id, `✗ Install failed: ${res.code}`);
         }
-      } else if (reg || p.distribution === "binary" || p.distribution === "uvx") {
+      } else if (reg) {
         const onEvent = new Channel<InstallEvent>();
         onEvent.onmessage = (ev) => {
           if (ev.type === "line") appendLog(p.id, ev.text);
