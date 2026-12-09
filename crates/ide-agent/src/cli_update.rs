@@ -38,12 +38,15 @@ pub enum AgentCliInstallResult {
 }
 
 pub(crate) fn package(id: &str) -> Option<&'static str> {
+    if let Some(agent) = crate::catalog::agent(id)
+        && let Some(package) = agent.package
+    {
+        return Some(package);
+    }
     // 对齐 Codeg `src-tauri/src/acp/registry.rs` 官方验证的 npm 包名，支持未安装智能体一键托管安装
     Some(match id {
         "claude" => "@anthropic-ai/claude-code",
         "codex" => "@openai/codex",
-        "gemini" => "@google/gemini-cli",
-        "opencode" => "opencode-ai",
         "copilot" => "@github/copilot",
         "cline" => "cline",
         "openclaw" => "openclaw",
@@ -62,6 +65,18 @@ pub(crate) fn package(id: &str) -> Option<&'static str> {
     })
 }
 
+/// The version Codeg pins for this agent, when it has one.
+pub(crate) fn pinned_version(id: &str) -> Option<&'static str> {
+    crate::catalog::agent(id).and_then(|agent| agent.version)
+}
+
+fn install_spec(id: &str, pkg: &str) -> String {
+    match pinned_version(id) {
+        Some(version) => format!("{pkg}@{version}"),
+        None => format!("{pkg}@latest"),
+    }
+}
+
 impl AgentManager {
     /// Installs the built-in CLI into an npm prefix owned by the IDE on this host, streaming every log line.
     pub fn cli_install_streamed(
@@ -70,64 +85,78 @@ impl AgentManager {
         cancel: &CancellationToken,
         on_log: &(dyn Fn(&str) + Send + Sync),
     ) -> IdeResult<AgentCliInstallResult> {
-        use AgentCliInstallResult::*;
-        let spec = self.shared.paths.provider_specs().into_iter().find(|spec| spec.id == id);
-        let (Some(spec), Some(pkg), Some(builtin)) = (spec, package(id), provider::builtin_spec(id)) else {
-            return Err(IdeError::invalid("This agent has no built-in CLI installer"));
-        };
-        if spec.source != AgentSource::Builtin || spec.command != builtin.command {
-            return Err(IdeError::invalid("This agent has no built-in CLI installer"));
-        }
-        let prefix = self.shared.paths.cli_dir.join(id);
-        if provider::installed_with_env(spec.executable(), &spec.env) {
-            on_log("CLI is already installed and ready.");
-            return Ok(Installed);
-        }
-        let search = ide_core::tool_path::search_path();
-        let Some(npm) = ide_core::process::find_executable("npm", &search)
-            .filter(|_| ide_core::process::find_executable("node", &search).is_some())
-        else {
-            on_log("Node.js / npm was not found on PATH.");
-            return Ok(NodeRequired);
-        };
-        if cancel.is_cancelled() {
-            return Err(IdeError::cancelled());
-        }
-        let _lock = lock_prefix(&prefix)?;
-        if managed_cli(&prefix, pkg, &builtin.command).is_some() {
-            on_log("Managed CLI is already installed.");
-            return Ok(Installed);
-        }
-        let installation = Installation::at(&prefix, pkg, &builtin.command);
-        let marker = prefix.join(INSTALLED_MARKER);
-        if marker.exists() {
-            fs::remove_file(&marker)?;
-        }
-        let pkg_spec = format!("{pkg}@latest");
-        let prefix_str = prefix.to_string_lossy().into_owned();
-        let args = install_args(&prefix_str, &pkg_spec);
-        on_log(&format!("> {} {}", npm.display(), args.join(" ")));
-        match run_npm_streamed(&npm, &args, cancel, on_log) {
-            Err(error) if error.kind == ErrorKind::Unavailable => {
-                on_log(&format!("[error] {}", error.message));
-                return Ok(Error { code: error.message });
-            }
-            result => result?,
-        };
-        if installation.version(&installation.link, pkg, &builtin.command)?.is_none()
-            || !provider::installed_with_env(&installation.link.to_string_lossy(), &[])
-        {
-            on_log("[error] npm finished, but the installed CLI binary could not be verified.");
-            return Err(IdeError::invalid("npm installation verification failed"));
-        }
-        if cancel.is_cancelled() {
-            return Err(IdeError::cancelled());
-        }
-        fs::write(marker, [])?;
-        on_log("Installation completed and verified.");
-        Ok(Installed)
+        install_streamed(&self.shared.paths, id, cancel, on_log)
     }
+}
 
+/// The install half of [`AgentManager::cli_install_streamed`], usable from a task's launch
+/// path (which has the shared paths but no manager handle).
+pub(crate) fn install_streamed(
+    paths: &crate::AgentPaths,
+    id: &str,
+    cancel: &CancellationToken,
+    on_log: &(dyn Fn(&str) + Send + Sync),
+) -> IdeResult<AgentCliInstallResult> {
+    use AgentCliInstallResult::*;
+    let id = crate::catalog::canonical_id(id);
+    let spec = paths.provider_specs().into_iter().find(|spec| spec.id == id);
+    let (Some(spec), Some(pkg), Some(builtin)) = (spec, package(id), provider::builtin_spec(id)) else {
+        return Err(IdeError::invalid("This agent has no built-in CLI installer"));
+    };
+    if spec.source != AgentSource::Builtin || spec.command != builtin.command {
+        return Err(IdeError::invalid("This agent has no built-in CLI installer"));
+    }
+    let prefix = paths.cli_dir.join(id);
+    if provider::installed_with_env(spec.executable(), &spec.env) {
+        on_log("CLI is already installed and ready.");
+        return Ok(Installed);
+    }
+    let search = ide_core::tool_path::search_path();
+    let Some(npm) = ide_core::process::find_executable("npm", &search)
+        .filter(|_| ide_core::process::find_executable("node", &search).is_some())
+    else {
+        on_log("Node.js / npm was not found on PATH.");
+        return Ok(NodeRequired);
+    };
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let _lock = lock_prefix(&prefix)?;
+    if managed_cli(&prefix, pkg, &builtin.command).is_some() {
+        on_log("Managed CLI is already installed.");
+        return Ok(Installed);
+    }
+    let installation = Installation::at(&prefix, pkg, &builtin.command);
+    let marker = prefix.join(INSTALLED_MARKER);
+    if marker.exists() {
+        fs::remove_file(&marker)?;
+    }
+    let pkg_spec = install_spec(id, pkg);
+    let prefix_str = prefix.to_string_lossy().into_owned();
+    let args = install_args(&prefix_str, &pkg_spec);
+    on_log(&format!("> {} {}", npm.display(), args.join(" ")));
+    match run_npm_streamed(&npm, &args, cancel, on_log) {
+        Err(error) if error.kind == ErrorKind::Unavailable => {
+            on_log(&format!("[error] {}", error.message));
+            return Ok(Error { code: error.message });
+        }
+        result => result?,
+    };
+    if installation.version(&installation.link, pkg, &builtin.command)?.is_none()
+        || !provider::installed_with_env(&installation.link.to_string_lossy(), &[])
+    {
+        on_log("[error] npm finished, but the installed CLI binary could not be verified.");
+        return Err(IdeError::invalid("npm installation verification failed"));
+    }
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    fs::write(marker, [])?;
+    on_log("Installation completed and verified.");
+    Ok(Installed)
+}
+
+impl AgentManager {
     /// Installs the built-in CLI into an npm prefix owned by the IDE on this host.
     pub fn cli_install(
         &self,
@@ -136,6 +165,7 @@ impl AgentManager {
         cancel: &CancellationToken,
     ) -> IdeResult<AgentCliInstallResult> {
         use AgentCliInstallResult::*;
+        let id = crate::catalog::canonical_id(id);
         let spec = self.shared.paths.provider_specs().into_iter().find(|spec| spec.id == id);
         let (Some(spec), Some(pkg), Some(builtin)) = (spec, package(id), provider::builtin_spec(id)) else {
             return Err(IdeError::invalid("This agent has no built-in CLI installer"));
@@ -144,7 +174,7 @@ impl AgentManager {
             return Err(IdeError::invalid("This agent has no built-in CLI installer"));
         }
         let prefix = self.shared.paths.cli_dir.join(id);
-        if install_command(&prefix, pkg).as_deref() != Some(approved_command) {
+        if install_command(id, &prefix, pkg).as_deref() != Some(approved_command) {
             return Err(IdeError::invalid("The CLI install command changed. Reopen Agent Setup and try again."));
         }
         if provider::installed_with_env(spec.executable(), &spec.env) {
@@ -169,7 +199,7 @@ impl AgentManager {
         if marker.exists() {
             fs::remove_file(&marker)?;
         }
-        let spec = format!("{pkg}@latest");
+        let spec = install_spec(id, pkg);
         match run_npm(&npm, &install_args(prefix.to_str().unwrap(), &spec), cancel) {
             Err(error) if error.kind == ErrorKind::Unavailable => return Ok(Error { code: error.message }),
             result => result?,
@@ -192,6 +222,7 @@ impl AgentManager {
         offer: Option<&AgentCliOffer>,
         cancel: &CancellationToken,
     ) -> IdeResult<AgentCliUpdateResult> {
+        let id = crate::catalog::canonical_id(id);
         let spec = self.shared.spec(id).ok_or_else(|| IdeError::invalid(format!("unknown agent {id}")))?;
         let (Some(pkg), Some(builtin)) = (package(id), provider::builtin_spec(id)) else {
             return Ok(AgentCliUpdateResult::Unmanaged);
@@ -236,8 +267,8 @@ pub(crate) fn managed_cli(prefix: &Path, pkg: &str, bin: &str) -> Option<PathBuf
         .then_some(link)
 }
 
-pub(crate) fn install_command(prefix: &Path, pkg: &str) -> Option<String> {
-    let spec = format!("{pkg}@latest");
+pub(crate) fn install_command(id: &str, prefix: &Path, pkg: &str) -> Option<String> {
+    let spec = install_spec(id, pkg);
     let args = install_args(prefix.to_str()?, &spec);
     Some(provider::render_shell_command(Path::new("npm"), args, cfg!(windows)))
 }
@@ -489,6 +520,17 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
             path
         }
+    }
+
+    #[test]
+    fn builtin_adapters_use_the_catalog_pinned_package() {
+        assert_eq!(package("claude-acp"), Some("@agentclientprotocol/claude-agent-acp"));
+        assert_eq!(package("codex-acp"), Some("@agentclientprotocol/codex-acp"));
+        assert_eq!(pinned_version("codex-acp"), Some("2.13.0"));
+        assert_eq!(
+            install_spec("codex-acp", "@agentclientprotocol/codex-acp"),
+            "@agentclientprotocol/codex-acp@2.13.0"
+        );
     }
 
     #[test]

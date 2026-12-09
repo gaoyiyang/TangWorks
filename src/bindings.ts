@@ -4729,6 +4729,16 @@ export type AgentProvider_Deserialize = {
 	installed: boolean,
 	/**  Command the project host can run to install this missing built-in CLI. */
 	cliInstallCommand?: string | null,
+	/**  `npx`, `binary`, `uvx`, `system`, `native`, `registry` or `custom`. */
+	distribution?: string | null,
+	/**  The version pinned by the Agent SDK catalog, when there is one. */
+	pinnedVersion?: string | null,
+	/**  Lowest Node.js version this distribution supports. */
+	nodeRequired?: string | null,
+	/**  Whether the agent takes the built-in `tangtools` MCP server. */
+	supportsMcp?: boolean | null,
+	/**  How the adapter relates to the vendor CLI. */
+	adapterRelation?: string | null,
 	/**  Whether OpenIDEA can run this agent's sign-in flow directly in an embedded terminal. */
 	canSignIn?: boolean,
 	/**  The built-in command can be owned by a global npm package. */
@@ -4764,6 +4774,16 @@ export type AgentProvider_Serialize = {
 	installed: boolean,
 	/**  Command the project host can run to install this missing built-in CLI. */
 	cliInstallCommand?: string | null,
+	/**  `npx`, `binary`, `uvx`, `system`, `native`, `registry` or `custom`. */
+	distribution?: string | null,
+	/**  The version pinned by the Agent SDK catalog, when there is one. */
+	pinnedVersion?: string | null,
+	/**  Lowest Node.js version this distribution supports. */
+	nodeRequired?: string | null,
+	/**  Whether the agent takes the built-in `tangtools` MCP server. */
+	supportsMcp?: boolean | null,
+	/**  How the adapter relates to the vendor CLI. */
+	adapterRelation?: string | null,
 	/**  Whether OpenIDEA can run this agent's sign-in flow directly in an embedded terminal. */
 	canSignIn: boolean,
 	/**  The built-in command can be owned by a global npm package. */

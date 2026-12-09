@@ -49,27 +49,15 @@ pub(crate) struct ProviderSpec {
 const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
     ("claude", "Claude Code", Driver::Claude, &["claude"], "Run `claude` in a terminal and sign in."),
     ("codex", "Codex", Driver::Codex, &["codex", "app-server"], "Run `codex login` in a terminal."),
-    (
-        "claude-acp",
-        "Claude Code (ACP)",
-        Driver::Acp,
-        &["npx", "-y", "@agentclientprotocol/claude-agent-acp@0.114.0"],
-        "Run `claude` in a terminal and sign in.",
-    ),
-    (
-        "codex-acp",
-        "Codex (ACP)",
-        Driver::Acp,
-        &["npx", "-y", "@agentclientprotocol/codex-acp@2.13.0"],
-        "Run `codex login` in a terminal.",
-    ),
+    ("claude-acp", "Claude Code (ACP)", Driver::Acp, &["claude-agent-acp"], "Run `claude` in a terminal and sign in."),
+    ("codex-acp", "Codex (ACP)", Driver::Acp, &["codex-acp"], "Run `codex login` in a terminal."),
     ("antigravity", "Google Antigravity", Driver::Acp, &["agy", "acp"], "Run `agy` in a terminal and sign in."),
     (
         "deepseek-harness",
         "DeepSeek Harness",
         Driver::Acp,
-        &["dsh", "--profile", "acp"],
-        "Run `dsh` in a terminal and sign in.",
+        &["deepseek-acp"],
+        "Run `deepseek-acp` in a terminal and sign in.",
     ),
     (
         "gemini",
@@ -122,9 +110,12 @@ const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
 
 /// 按 Codeg 规范为内置智能体提供默认环境变量（例如阻止 `agy` / `cline` 在 ACP 会话期间自更新）
 fn default_env_for_builtin(id: &str) -> Vec<(String, String)> {
+    if let Some(agent) = crate::catalog::agent(id) {
+        return agent.env.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect();
+    }
     match id {
-        "antigravity" => vec![("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into())],
         "cline" => vec![("CLINE_NO_AUTO_UPDATE".into(), "1".into())],
+        "antigravity" => vec![("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into())],
         "pi" => vec![("PI_ACP_ENABLE_EMBEDDED_CONTEXT".into(), "true".into())],
         _ => Vec::new(),
     }
@@ -150,17 +141,22 @@ fn find_in_vendor_dirs(command: &str) -> Option<PathBuf> {
 fn builtins() -> Vec<ProviderSpec> {
     BUILTIN
         .iter()
-        .map(|(id, name, driver, cmd, hint)| ProviderSpec {
-            id: (*id).into(),
-            name: (*name).into(),
-            driver: *driver,
-            command: cmd[0].into(),
-            managed_cli: None,
-            args: cmd[1..].iter().map(|a| (*a).to_owned()).collect(),
-            additional_args_len: 0,
-            env: default_env_for_builtin(id),
-            login_hint: (*hint).into(),
-            source: AgentSource::Builtin,
+        .map(|(id, name, driver, cmd, hint)| {
+            let catalog = crate::catalog::agent(id);
+            ProviderSpec {
+                id: (*id).into(),
+                name: (*name).into(),
+                driver: *driver,
+                command: catalog.map(|agent| agent.command).unwrap_or(cmd[0]).into(),
+                managed_cli: None,
+                args: catalog
+                    .map(|agent| agent.args.iter().map(|arg| (*arg).to_owned()).collect())
+                    .unwrap_or_else(|| cmd[1..].iter().map(|a| (*a).to_owned()).collect()),
+                additional_args_len: 0,
+                env: default_env_for_builtin(id),
+                login_hint: (*hint).into(),
+                source: AgentSource::Builtin,
+            }
         })
         .collect()
 }
@@ -632,22 +628,22 @@ pub(crate) fn render_shell_command<'a>(
 /// other than `copilot`, and `npx -y` adapters). CLI built-ins (`copilot`, `gemini`, …)
 /// can be installed and updated from the ACP Registry into `<config>/agents/<id>.toml`.
 pub(crate) fn is_builtin(id: &str) -> bool {
-    if id == "antigravity" {
-        return true;
+    if id == "copilot" {
+        return false;
     }
-    id != "copilot"
-        && BUILTIN
-            .iter()
-            .any(|&(bid, _, driver, cmd, _)| bid == id && (driver != Driver::Acp || cmd.first() == Some(&"npx")))
+    crate::catalog::agent(id).is_some()
+        || BUILTIN.iter().any(|&(bid, _, driver, _, _)| bid == id && driver != Driver::Acp)
 }
 
 /// Display name of a built-in agent, when `id` is one.
 pub(crate) fn builtin_name(id: &str) -> Option<&'static str> {
+    let id = crate::catalog::canonical_id(id);
     BUILTIN.iter().find(|&&(bid, _, _, _, _)| bid == id).map(|&(_, name, _, _, _)| name)
 }
 
 /// The built-in spec of `id`.
 pub(crate) fn builtin_spec(id: &str) -> Option<ProviderSpec> {
+    let id = crate::catalog::canonical_id(id);
     builtins().into_iter().find(|s| s.id == id)
 }
 
@@ -663,17 +659,40 @@ fn uses_package_runner(command: &str) -> bool {
     matches!(command, "npx" | "bunx" | "uvx")
 }
 
+fn is_managed_adapter(builtin: &ProviderSpec) -> bool {
+    builtin.id.ends_with("-acp") || uses_package_runner(&builtin.command)
+}
+
 fn allows_additional_args(builtin: &ProviderSpec, driver: Driver) -> bool {
-    builtin.driver == Driver::Acp && driver == Driver::Acp && !uses_package_runner(&builtin.command)
+    builtin.driver == Driver::Acp && driver == Driver::Acp && !is_managed_adapter(builtin)
 }
 
 /// Public launch metadata, keeping the built-in defaults separate from agent-file overrides.
+fn catalog_distribution(spec: &ProviderSpec) -> String {
+    if let Some(agent) = crate::catalog::agent(&spec.id) {
+        return match agent.distribution {
+            crate::catalog::Distribution::Npx => "npx",
+            crate::catalog::Distribution::Binary => "binary",
+            crate::catalog::Distribution::Uvx => "uvx",
+            crate::catalog::Distribution::System => "system",
+        }
+        .to_owned();
+    }
+    if matches!(spec.source, AgentSource::Registry { .. }) {
+        return "registry".into();
+    }
+    if matches!(spec.source, AgentSource::Custom) {
+        return "custom".into();
+    }
+    "native".into()
+}
+
 pub(crate) fn describe(spec: &ProviderSpec) -> AgentProvider {
     let builtin = builtin_spec(&spec.id);
     let reason = if matches!(spec.source, AgentSource::Registry { .. }) {
         Some(AgentCommandReadOnlyReason::Registry)
     } else if let Some(default) = &builtin {
-        uses_package_runner(&default.command).then_some(AgentCommandReadOnlyReason::PackageRunner)
+        is_managed_adapter(default).then_some(AgentCommandReadOnlyReason::PackageRunner)
     } else {
         Some(AgentCommandReadOnlyReason::CustomAgent)
     };
@@ -699,6 +718,11 @@ pub(crate) fn describe(spec: &ProviderSpec) -> AgentProvider {
         command_read_only_reason: reason,
         installed: installed_with_env(spec.executable(), &spec.env),
         cli_install_command: None,
+        distribution: Some(catalog_distribution(spec)),
+        pinned_version: crate::catalog::agent(&spec.id).and_then(|a| a.version).map(str::to_owned),
+        node_required: crate::catalog::agent(&spec.id).and_then(|a| a.node_required).map(str::to_owned),
+        supports_mcp: crate::catalog::agent(&spec.id).map(|a| a.supports_mcp),
+        adapter_relation: crate::catalog::agent(&spec.id).and_then(|a| a.adapter_relation).map(str::to_owned),
         can_sign_in: spec.can_sign_in(Path::new("."), None),
         can_check_cli_update: spec.source == AgentSource::Builtin && crate::cli_update::package(&spec.id).is_some(),
         env: spec.env.iter().cloned().collect(),
@@ -1233,6 +1257,16 @@ mod tests {
         assert_eq!(reset.command, "qoderclicn");
         assert_eq!(reset.args, ["--acp"]);
         assert_eq!(reset.env, custom.env);
+    }
+
+    #[test]
+    fn claude_and_codex_acp_adapters_launch_managed_binaries_not_npx() {
+        for id in ["claude-acp", "codex-acp"] {
+            let spec = builtin_spec(id).unwrap();
+            assert!(!spec.command.eq_ignore_ascii_case("npx"), "{id} still starts through npx");
+            assert_eq!(spec.args, [] as [String; 0]);
+        }
+        assert_eq!(builtin_spec("deepseek-harness").unwrap().command, "deepseek-acp");
     }
 
     #[test]

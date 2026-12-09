@@ -55,6 +55,7 @@ function parseEnvText(raw: string): Record<string, string> {
 }
 
 function kindBadgeLabel(p: AgentProvider_Serialize): string {
+  if (p.distribution) return p.distribution;
   if (p.source.kind === "custom") return "custom";
   if (p.source.kind === "registry") return "registry";
   return p.cliInstallCommand ? "npm" : "binary";
@@ -286,7 +287,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
           setInstallStatus((prev) => ({ ...prev, [p.id]: "error" }));
           appendLog(p.id, `✗ Install failed: ${res.code}`);
         }
-      } else if (reg) {
+      } else if (reg || p.distribution === "binary" || p.distribution === "uvx") {
         const onEvent = new Channel<InstallEvent>();
         onEvent.onmessage = (ev) => {
           if (ev.type === "line") appendLog(p.id, ev.text);
@@ -449,7 +450,12 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
   const selectedReg = selected ? registryById.get(selected.id) : undefined;
   const selectedEnabled = selected ? !disabledIds.includes(selected.id) : true;
   const selectedInstallStatus = selected ? installStatus[selected.id] : undefined;
-  const hasAutoInstall = Boolean(selected?.cliInstallCommand || selectedReg);
+  const hasAutoInstall = Boolean(
+    selected?.cliInstallCommand ||
+    selectedReg ||
+    selected?.distribution === "binary" ||
+    selected?.distribution === "uvx",
+  );
   const canUpgrade = selectedUpdate?.status === "available" || selectedUpdate?.status === "permission";
 
   const versionSummaryText = () => {
@@ -458,7 +464,8 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
       return selectedProbe.error;
     }
     if (!selected.installed) {
-      return tx("CLI not found on PATH. Click Install CLI to install.");
+      const node = selected.nodeRequired ? ` (Node.js ${selected.nodeRequired}+)` : "";
+      return tx("CLI not found on PATH. Click Install CLI to install.") + node;
     }
     if (selectedUpdate?.status === "available" || selectedUpdate?.status === "permission") {
       return `${tx("Recommended")}: ${selectedUpdate.latest} · ${tx("Local")}: ${selectedUpdate.current}`;
@@ -651,6 +658,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                     <h3 className={styles.detailName}>{selected.name}</h3>
                     <Badge tone="neutral">{kindBadgeLabel(selected)}</Badge>
                     <Badge tone="neutral">ACP</Badge>
+                    {selected.pinnedVersion && <Badge tone="neutral">v{selected.pinnedVersion}</Badge>}
                   </div>
                   <p className={styles.detailDesc}>
                     {selectedReg?.description || formatLaunchCommand(selected)}
@@ -667,6 +675,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                       </>
                     )}
                   </p>
+                  {selected.adapterRelation && <p className={styles.detailAdapter}>{selected.adapterRelation}</p>}
                 </div>
 
                 {/* Codeg 同款启用开关（IDEA 精致 Switch） */}

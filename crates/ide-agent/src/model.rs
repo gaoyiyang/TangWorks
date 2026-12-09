@@ -936,6 +936,26 @@ pub struct AgentProvider {
     /// Command the project host can run to install this missing built-in CLI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_install_command: Option<String>,
+    /// `npx`, `binary`, `uvx`, `system`, `native`, `registry` or `custom`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub distribution: Option<String>,
+    /// The version pinned by the Agent SDK catalog, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub pinned_version: Option<String>,
+    /// Lowest Node.js version this distribution supports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub node_required: Option<String>,
+    /// Whether the agent takes the built-in `tangtools` MCP server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub supports_mcp: Option<bool>,
+    /// How the adapter relates to the vendor CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub adapter_relation: Option<String>,
     /// Whether OpenIDEA can run this agent's sign-in flow directly in an embedded terminal.
     #[serde(default)]
     pub can_sign_in: bool,

@@ -503,7 +503,34 @@ pub fn install(
         move |p: &Package, entry: &Entry, dir: &Path, platform, cancel: &CancellationToken, emit: Emit| {
             install_npm(p, entry, dir, platform, public_npm_fallback, cancel, emit)
         };
-    install_entry_with(paths, entry, Platform::current(), &on_path, &npm_installer, cancel, emit)
+    install_entry_with(paths, entry, Platform::current(), &on_path, &npm_installer, cancel, emit, true)
+}
+
+/// Installs a catalog built-in (`opencode`, `cursor`, `antigravity`, …) through its ACP
+/// Registry distribution. The saved agent file points at the downloaded binary; built-ins
+/// without a registry entry are left to their vendor installer.
+pub fn install_builtin(
+    paths: &RegistryPaths,
+    id: &str,
+    public_npm_fallback: bool,
+    cancel: &CancellationToken,
+    emit: Emit,
+) -> IdeResult<()> {
+    let id = canonical_id(id);
+    let text = match fs::read_to_string(&paths.cache_file) {
+        Ok(text) => text,
+        Err(_) => fetch(paths, cancel)?,
+    };
+    let entries = parse(&text)?;
+    let entry = entries
+        .iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| IdeError::not_found(format!("{id} has no ACP Registry distribution")))?;
+    let npm_installer =
+        move |p: &Package, entry: &Entry, dir: &Path, platform, cancel: &CancellationToken, emit: Emit| {
+            install_npm(p, entry, dir, platform, public_npm_fallback, cancel, emit)
+        };
+    install_entry_with(paths, entry, Platform::current(), &on_path, &npm_installer, cancel, emit, true)
 }
 
 #[cfg(test)]
@@ -518,7 +545,7 @@ fn install_entry(
     let npm_installer = |p: &Package, entry: &Entry, dir: &Path, platform, cancel: &CancellationToken, emit: Emit| {
         install_npm(p, entry, dir, platform, true, cancel, emit)
     };
-    install_entry_with(paths, entry, platform, on_path, &npm_installer, cancel, emit)
+    install_entry_with(paths, entry, platform, on_path, &npm_installer, cancel, emit, false)
 }
 
 type NpmInstaller = dyn Fn(&Package, &Entry, &Path, Platform, &CancellationToken, Emit) -> IdeResult<PathBuf>;
@@ -531,8 +558,9 @@ fn install_entry_with(
     npm_installer: &NpmInstaller,
     cancel: &CancellationToken,
     emit: Emit,
+    allow_builtin: bool,
 ) -> IdeResult<()> {
-    if is_builtin(&entry.id) {
+    if is_builtin(&entry.id) && !allow_builtin {
         return Err(IdeError::invalid(format!("{} is built in", entry.name)));
     }
     let file = paths.agent_file(&entry.id);
@@ -962,14 +990,9 @@ mod tests {
         assert_eq!(ids(MAC_ARM, &none), [("amp-acp".to_owned(), Some(RegistryDistribution::Binary))]);
         assert!(ids(LINUX, &none).is_empty());
         let node_only = |c: &str| c == "npm" || c == "node";
-        assert_eq!(ids(LINUX, &node_only), [("cline".to_owned(), Some(RegistryDistribution::Npx))]);
-        assert_eq!(
-            ids(LINUX, &all),
-            [
-                ("cline".to_owned(), Some(RegistryDistribution::Npx)),
-                ("fast-agent".to_owned(), Some(RegistryDistribution::Uvx))
-            ]
-        );
+        // `cline` is now a built-in Agent SDK catalog entry, so the registry browser hides it.
+        assert!(ids(LINUX, &node_only).is_empty());
+        assert_eq!(ids(LINUX, &all), [("fast-agent".to_owned(), Some(RegistryDistribution::Uvx))]);
         assert_eq!(platform_key(WINDOWS), "windows-x86_64");
         assert_eq!(platform_key(MAC_ARM), "darwin-aarch64");
     }
@@ -1319,7 +1342,7 @@ esac
         };
 
         // 1. Verified GitHub Release archive installs directly without invoking npm.
-        install_entry_with(&p, &entry, MAC_ARM, &|_| false, &fake_npm, &cancel, &emit).unwrap();
+        install_entry_with(&p, &entry, MAC_ARM, &|_| false, &fake_npm, &cancel, &emit, false).unwrap();
         assert!(lines.lock().unwrap().iter().any(|l| l == "SHA-256 checksum verified"));
         let installed_bin = p.tools_dir.join("copilot/1.0.114/copilot");
         assert!(installed_bin.is_file());
@@ -1329,14 +1352,14 @@ esac
 
         // 2. A tampered binary fails checksum verification and never falls back to npm.
         fs::write(&sums, format!("{}  copilot-darwin-arm64.tar.gz\n", "0".repeat(64))).unwrap();
-        let err = install_entry_with(&p, &entry, MAC_ARM, &node_on_path, &fake_npm, &cancel, &emit).unwrap_err();
+        let err = install_entry_with(&p, &entry, MAC_ARM, &node_on_path, &fake_npm, &cancel, &emit, false).unwrap_err();
         assert!(err.message.contains("checksum mismatch"), "{err:?}");
         assert!(!p.tools_dir.join("copilot/1.0.114").exists());
 
         // 3. When the release download itself is unreachable, npm fallback installs it.
         fs::remove_file(&archive).unwrap();
         lines.lock().unwrap().clear();
-        install_entry_with(&p, &entry, MAC_ARM, &node_on_path, &fake_npm, &cancel, &emit).unwrap();
+        install_entry_with(&p, &entry, MAC_ARM, &node_on_path, &fake_npm, &cancel, &emit, false).unwrap();
         assert!(lines.lock().unwrap().iter().any(|l| l.contains("falling back to npm")));
         let npm_bin = p.tools_dir.join("copilot/1.0.114/node_modules/.bin/copilot");
         assert!(npm_bin.is_file());
