@@ -7001,6 +7001,14 @@ done
 }
 
 #[test]
+fn fork_meta_creates_meta_when_session_params_omitted_it() {
+    let mut params = json!({ "cwd": "/p", "mcpServers": [] });
+    let meta = json!({ "jetbrains": { "air": { "fork": { "messageOccurrence": 0 } } } });
+    assert!(merge_fork_meta(&mut params, &meta));
+    assert!(params["_meta"]["jetbrains"]["air"]["fork"].is_object());
+}
+
+#[test]
 fn session_params_name_the_servers_off() {
     let mcp = McpForSession { servers: vec![json!({ "name": "docs" })], off: vec!["github".into()] };
     let params = session_params("/p", &mcp, None, None, &[]);

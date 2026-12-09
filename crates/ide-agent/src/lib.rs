@@ -2785,6 +2785,7 @@ impl AgentManager {
         if !capabilities.fork || (keep < total && !capabilities.rollback) {
             return Err(IdeError::invalid("this agent can't copy a conversation from there"));
         }
+        let mut sent_fork_meta = false;
         let session = if let Some(live) = &live {
             let (cwd, provider_id, mcp_overrides, project_root) = {
                 let s = source.state.lock();
@@ -2811,14 +2812,8 @@ impl AgentManager {
                             &roots,
                         );
                         params["sessionId"] = json!(live.session);
-                        if let Some(meta) = &fork_meta
-                            && let (Some(target), Some(source)) = (params["_meta"].as_object_mut(), meta.as_object())
-                        {
-                            // Keep the `openidea` MCP/skills/memory metadata written by
-                            // `session_params`; only add the fork fingerprint beside it.
-                            for (key, value) in source {
-                                target.insert(key.clone(), value.clone());
-                            }
+                        if let Some(meta) = &fork_meta {
+                            sent_fork_meta = merge_fork_meta(&mut params, meta);
                         }
                         params
                     },
@@ -2883,7 +2878,7 @@ impl AgentManager {
                 subagents: s.history.conversation.saved_subagents(),
                 // A fork that carried `_meta.jetbrains.air.fork` already starts at the kept
                 // point; only a fork the agent did not truncate needs a second rollback pass.
-                pending_rollback: if fork_meta.is_some() { 0 } else { total - keep },
+                pending_rollback: if sent_fork_meta { 0 } else { total - keep },
                 title_renamed: s.title_renamed,
                 ephemeral: s.ephemeral,
                 pending_native_fork: codex_source.map(|source| ForkStart { source, target: None }),
@@ -3764,37 +3759,40 @@ impl AgentManager {
             .await?;
 
         if !self.shared.delegation.try_claim_running(&created.id, &caller.task_id, &agent_type) {
+            // Another fan-out claimed this idle child first. Never finish its running entry:
+            // the winning delegation owns it now.
+            return Err(IdeError::invalid("delegated task was claimed concurrently; retry the delegation"));
+        }
+        let Ok(child) = self.task(&created.id) else {
             self.shared.delegation.finish_task(
                 &created.id,
                 "failed",
                 None,
-                Some("delegated task was claimed concurrently".into()),
+                Some("delegated task disappeared before its turn started".into()),
                 self.shared.delegation_cache_cap_bytes(),
             );
-            return Err(IdeError::invalid("delegated task was claimed concurrently"));
+            return Err(IdeError::internal("delegated task disappeared before its turn started"));
+        };
+        child.state.lock().task.delegation_call_id = Some(created.id.clone());
+        if let Err(error) = self
+            .prompt(
+                &created.id,
+                AgentPrompt { text: prompt_trimmed.to_owned(), files: Vec::new(), images: Vec::new() },
+                false,
+            )
+            .await
+        {
+            self.shared.delegation.finish_task(
+                &created.id,
+                "failed",
+                None,
+                Some(error.message.clone()),
+                self.shared.delegation_cache_cap_bytes(),
+            );
+            return Err(error);
         }
-        if let Ok(child) = self.task(&created.id) {
-            child.state.lock().task.delegation_call_id = Some(created.id.clone());
-            if let Err(error) = self
-                .prompt(
-                    &created.id,
-                    AgentPrompt { text: prompt_trimmed.to_owned(), files: Vec::new(), images: Vec::new() },
-                    false,
-                )
-                .await
-            {
-                self.shared.delegation.finish_task(
-                    &created.id,
-                    "failed",
-                    None,
-                    Some(error.message.clone()),
-                    self.shared.delegation_cache_cap_bytes(),
-                );
-                return Err(error);
-            }
-            child.emit_task();
-            child.persist();
-        }
+        child.emit_task();
+        child.persist();
         Ok(delegation::running_report(created.id, Some(agent_type), None))
     }
 
@@ -8701,6 +8699,20 @@ fn session_params(
         params["_meta"] = json!({ "openidea": meta });
     }
     params
+}
+
+/// Merges a fork fingerprint into `params["_meta"]`, creating the object when
+/// `session_params` omitted it. Returns whether the fingerprint was written.
+fn merge_fork_meta(params: &mut Value, meta: &Value) -> bool {
+    let Some(source) = meta.as_object() else { return false };
+    if !params["_meta"].is_object() {
+        params["_meta"] = json!({});
+    }
+    let Some(target) = params["_meta"].as_object_mut() else { return false };
+    for (key, value) in source {
+        target.insert(key.clone(), value.clone());
+    }
+    true
 }
 
 /// `_meta.openidea.ephemeral` of `session/new`: the native drivers start the session without

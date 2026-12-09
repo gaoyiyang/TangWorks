@@ -115,8 +115,8 @@ export function DesktopPetOverlay() {
   const dragCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => dragCleanupRef.current?.(), []);
   const prevBusyIdsRef = useRef<Set<string>>(new Set());
-  /** 桌宠会对同一次点击补发事件；按 eventId 去重，避免重复聚焦/重复 adopt。 */
-  const lastFocusEventIdRef = useRef<string | null>(null);
+  /** 桌宠会对同一次点击补发事件；保留最近几条 eventId 去重，A→B 连点也不误杀 A 的重试。 */
+  const lastFocusEventIdsRef = useRef<string[]>([]);
 
   // 加载真实精灵图宠物（仅 Web 模式页内浮层需要，桌面端由独立全局窗口加载）
   useEffect(() => {
@@ -209,8 +209,10 @@ export function DesktopPetOverlay() {
       if (!taskId) return;
       const eventId = ev.payload?.eventId;
       if (eventId) {
-        if (lastFocusEventIdRef.current === eventId) return;
-        lastFocusEventIdRef.current = eventId;
+        const handled = lastFocusEventIdsRef.current;
+        if (handled.includes(eventId)) return;
+        handled.push(eventId);
+        if (handled.length > 8) handled.shift();
       }
       window.dispatchEvent(new CustomEvent("tangworks:focus-task", { detail: { taskId } }));
       const task = useAgents.getState().tasks.get(taskId);

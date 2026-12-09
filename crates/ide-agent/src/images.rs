@@ -92,19 +92,19 @@ pub(crate) fn from_file(path: &Path) -> Option<AgentImage> {
 /// `image` as an ACP image content block. A web upload carries only an opaque URI;
 /// its bytes are read here, after the small upload message, and inlined for the agent.
 pub(crate) fn content(image: &AgentImage) -> Value {
-    content_inner(image, None)
+    content_inner(image, None, true)
         .unwrap_or_else(|| json!({ "type": "image", "mimeType": image.media_type(), "data": image.data }))
 }
 
 /// Like [`content`], but a URI is only hydrated below `upload_dir` (the web upload root).
 /// A prompt image is client-supplied: it must not be able to read arbitrary local files.
 pub(crate) fn content_within(image: &AgentImage, upload_dir: Option<&Path>) -> Option<Value> {
-    content_inner(image, upload_dir)
+    content_inner(image, upload_dir, false)
 }
 
-fn content_inner(image: &AgentImage, upload_dir: Option<&Path>) -> Option<Value> {
+fn content_inner(image: &AgentImage, upload_dir: Option<&Path>, unrestricted: bool) -> Option<Value> {
     let hydrated = if image.data.is_empty() {
-        image.uri.as_deref().and_then(|uri| from_uri_within(uri, upload_dir))
+        image.uri.as_deref().and_then(|uri| if unrestricted { from_uri(uri) } else { from_uri_within(uri, upload_dir) })
     } else {
         None
     };
@@ -116,22 +116,37 @@ fn content_inner(image: &AgentImage, upload_dir: Option<&Path>) -> Option<Value>
 }
 
 /// A `data:` URL, an opaque upload URI, or a `file://` URI restricted to `upload_dir`.
+/// A prompt image is fail-closed: without a trusted upload root no file is read.
 fn from_uri_within(uri: &str, upload_dir: Option<&Path>) -> Option<AgentImage> {
     if let Some(name) = uri.strip_prefix(UPLOAD_URI_PREFIX) {
         return from_upload(upload_dir?, name);
     }
-    if let Some(root) = upload_dir
-        && uri.starts_with("file://")
-    {
+    if uri.starts_with("file://") {
+        let root = upload_dir?;
         let decoded = uri_path(uri);
         let path = Path::new(&decoded);
-        return from_upload(root, path.file_name()?.to_str()?);
+        let canon = dunce::canonicalize(path).ok()?;
+        let root = dunce::canonicalize(root).ok()?;
+        if !canon.starts_with(&root) || mime_of(&canon) == Some("image/svg+xml") {
+            return None;
+        }
+        return from_file(&canon);
     }
-    from_uri(uri)
+    if uri.starts_with("data:") {
+        return from_uri(uri);
+    }
+    None
 }
 
 fn from_upload(root: &Path, name: &str) -> Option<AgentImage> {
-    let name = Path::new(name).file_name()?;
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || Path::new(name).file_name() != Some(std::ffi::OsStr::new(name))
+    {
+        return None;
+    }
     let path = root.join(name);
     let canon = dunce::canonicalize(&path).ok()?;
     let root = dunce::canonicalize(root).ok()?;

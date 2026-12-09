@@ -191,6 +191,7 @@ export function DesktopPetWindow() {
         const nextX = Math.round(anchor.x - (expandedW - baseW) * factor);
         const nextY = Math.round(anchor.y - (expandedH - baseH) * factor);
         await win.setSize(new LogicalSize(expandedW, expandedH));
+        if (cancelled) return;
         await win.setPosition(new PhysicalPosition(nextX, nextY));
       } catch {
         if (!cancelled) {

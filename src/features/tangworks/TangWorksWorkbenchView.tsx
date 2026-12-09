@@ -624,9 +624,13 @@ export function TangWorksWorkbenchView() {
   const refreshWorkbench = useCallback(async (opts?: { silent?: boolean }): Promise<WorkbenchSnapshot | null> => {
     // A refresh already reading the backend may predate the caller's change (an import).
     // Wait for it, then read once more so the returned projects include that change.
-    if (refreshPromiseRef.current) {
-      await refreshPromiseRef.current.catch(() => null);
-    }
+    const waitForRefresh = async (): Promise<void> => {
+      const pending = refreshPromiseRef.current;
+      if (!pending) return;
+      await pending.catch(() => null);
+      await waitForRefresh();
+    };
+    await waitForRefresh();
     // 纯浏览器静态预览模式（无 Tauri 桌面端且未接入 openidea-server --web）跳过后端调用，避免误报旧版二进制提示
     if (!isTauri()) {
       setStaleBackend(false);

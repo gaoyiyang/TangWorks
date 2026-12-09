@@ -129,7 +129,7 @@ interface AgentsState {
   entries: Map<string, AgentEntry[]>;
   entryLoads: Map<string, { error: string | null }>;
   /** Paginated history window: which turn the loaded entries start at and whether earlier turns exist. */
-  entryPages: Map<string, { startTurn: number; totalTurns: number; hasMore: boolean }>;
+  entryPages: Map<string, { startTurn: number; totalTurns: number; hasMore: boolean; prependedCount: number }>;
   changes: Map<string, AgentChange[]>;
   /** The task's uncommitted changes and commits, when the Changes pane groups by commit. */
   groupedChanges: Map<string, AgentChanges>;
@@ -1080,6 +1080,7 @@ export async function loadEntriesTail(task: string, subagent: string | null = nu
           startTurn: page.startTurn,
           totalTurns: page.totalTurns,
           hasMore: page.hasMore,
+          prependedCount: 0,
         }),
       };
     });
@@ -1110,6 +1111,7 @@ export async function loadEarlierEntries(task: string, subagent: string | null, 
         startTurn: page.startTurn,
         totalTurns: page.totalTurns,
         hasMore: page.hasMore,
+        prependedCount: currentPage.prependedCount + added.length,
       }),
     };
   });

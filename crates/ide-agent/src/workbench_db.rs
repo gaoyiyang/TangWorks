@@ -93,7 +93,8 @@ async fn open_rw(config_dir: &Path) -> Result<sqlx::SqliteConnection, String> {
         .await
         .map_err(|e| format!("open workbench sessions sqlite: {e}"))?;
     let ready = SCHEMA_READY.get_or_init(|| Mutex::new(HashSet::new()));
-    let initialized = ready.lock().map(|set| set.contains(&path)).unwrap_or(false);
+    let initialized = ready.lock().map(|set| set.contains(&path)).unwrap_or(false)
+        && std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 0);
     if !initialized {
         ensure_schema(&mut conn).await?;
         if let Ok(mut set) = ready.lock() {
@@ -252,12 +253,13 @@ pub async fn index_session_summary(
     // A live task can move to another project; its old row must not stay behind as a
     // second search hit with the same provider/session. Keep the current root's row (and
     // therefore its in_use/deleted/tags metadata) and upsert it.
-    let _ = sqlx::query("DELETE FROM workbench_sessions WHERE provider = ?1 AND session_id = ?2 AND root_key != ?3")
+    sqlx::query("DELETE FROM workbench_sessions WHERE provider = ?1 AND session_id = ?2 AND root_key != ?3")
         .bind(provider)
         .bind(session_id)
         .bind(&rk)
         .execute(&mut *tx)
-        .await;
+        .await
+        .map_err(|e| format!("remove stale session rows: {e}"))?;
     sqlx::query(
         "INSERT INTO workbench_sessions (root_key, provider, session_id, title, cwd, updated_ms, in_use, summary_text) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7) \
@@ -278,12 +280,13 @@ pub async fn index_session_summary(
     .await
     .map_err(|e| format!("index session summary: {e}"))?;
 
-    let _ = sqlx::query("DELETE FROM workbench_sessions_fts WHERE provider = ?1 AND session_id = ?2")
+    sqlx::query("DELETE FROM workbench_sessions_fts WHERE provider = ?1 AND session_id = ?2")
         .bind(provider)
         .bind(session_id)
         .execute(&mut *tx)
-        .await;
-    let _ = sqlx::query(
+        .await
+        .map_err(|e| format!("remove session fts row: {e}"))?;
+    sqlx::query(
         "INSERT INTO workbench_sessions_fts (provider, session_id, title, cwd, summary_text) VALUES (?1, ?2, ?3, ?4, ?5)",
     )
     .bind(provider)
@@ -292,7 +295,8 @@ pub async fn index_session_summary(
     .bind(cwd.unwrap_or(""))
     .bind(summary_text)
     .execute(&mut *tx)
-    .await;
+    .await
+    .map_err(|e| format!("index session fts row: {e}"))?;
     tx.commit().await.map_err(|e| format!("commit session summary tx: {e}"))?;
     let _ = conn.close().await;
     Ok(())

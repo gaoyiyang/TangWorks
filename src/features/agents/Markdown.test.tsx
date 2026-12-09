@@ -422,13 +422,16 @@ describe("rich content in a reply", () => {
   it("strips global styles and external fetches from diagram SVGs", async () => {
     rich.plantuml.mockResolvedValue(
       '<svg xmlns="http://www.w3.org/2000/svg"><style>body{background:url(https://evil.test/x)}</style>' +
-        '<image href="https://evil.test/x.png"/><text>safe</text></svg>',
+        '<image href="https://evil.test/x.png"/><rect style="filter:url(https://evil.test/x)"/>' +
+        '<g filter="url(https://evil.test/x)"><text>safe</text></g></svg>',
     );
     const { container } = render(<Markdown text={"```plantuml\nA -> B\n```"} cwd="/repo" />);
     const plant = container.querySelector<HTMLElement>("[data-plantuml]")!;
     await waitFor(() => expect(plant).toHaveAttribute("data-rich-state", "ok"));
     expect(plant.querySelector("style")).toBeNull();
     expect(plant.querySelector("image")?.getAttribute("href")).toBeNull();
+    expect(plant.querySelector("rect")?.getAttribute("style")).toBeNull();
+    expect(plant.querySelector("g")?.getAttribute("filter")).toBeNull();
     expect(plant.querySelector("svg text")?.textContent).toBe("safe");
   });
 });

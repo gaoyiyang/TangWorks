@@ -27,10 +27,10 @@ struct LiveSessionIndexer {
     root: PathBuf,
     manager: Weak<AgentManager>,
     runtime: tokio::runtime::Handle,
-    /// Task id -> generation of the latest scheduled rebuild.
-    pending: Mutex<HashMap<String, u64>>,
-    /// One debounce timer per task; a new event aborts the previous timer.
-    debounces: Mutex<HashMap<String, (u64, JoinHandle<()>)>>,
+    /// Task id -> latest generation and its debounce timer. One lock keeps scheduling,
+    /// cancellation and the generation check atomic, so an older event can never abort a
+    /// newer timer.
+    states: Mutex<HashMap<String, (u64, Option<JoinHandle<()>>)>>,
     /// Serializes writes so a removal can never lose a race with an in-flight rebuild.
     jobs: mpsc::UnboundedSender<IndexJob>,
 }
@@ -44,8 +44,7 @@ pub(crate) fn attach(agents: &Arc<AgentManager>, config_dir: PathBuf, root: Path
         root,
         manager: Arc::downgrade(agents),
         runtime: runtime.clone(),
-        pending: Mutex::new(HashMap::new()),
-        debounces: Mutex::new(HashMap::new()),
+        states: Mutex::new(HashMap::new()),
         jobs,
     });
     let worker = Arc::downgrade(&indexer);
@@ -76,22 +75,24 @@ impl LiveSessionIndexer {
     }
 
     fn schedule(self: &Arc<Self>, id: &str) {
-        let generation = {
-            let mut pending = self.pending.lock();
-            let generation = pending.entry(id.to_owned()).or_insert(0);
-            *generation += 1;
-            *generation
-        };
+        let mut states = self.states.lock();
+        let entry = states.entry(id.to_owned()).or_insert((0, None));
+        entry.0 += 1;
+        let generation = entry.0;
+        if let Some(previous) = entry.1.take() {
+            previous.abort();
+        }
         let this = self.clone();
         let task_id = id.to_owned();
         let timer_id = task_id.clone();
         let handle = self.runtime.spawn(async move {
             tokio::time::sleep(DEBOUNCE).await;
             let still_latest = {
-                let mut debounces = this.debounces.lock();
-                match debounces.get(&timer_id) {
-                    Some((current, _)) if *current == generation => {
-                        debounces.remove(&timer_id);
+                let mut states = this.states.lock();
+                match states.get_mut(&timer_id) {
+                    Some((current, handle)) if *current == generation => {
+                        // Keep the generation until the rebuild finishes; only the timer is done.
+                        *handle = None;
                         true
                     }
                     _ => false,
@@ -101,21 +102,20 @@ impl LiveSessionIndexer {
                 let _ = this.jobs.send(IndexJob::Rebuild { id: task_id, generation });
             }
         });
-        if let Some((_, previous)) = self.debounces.lock().insert(id.to_owned(), (generation, handle)) {
-            previous.abort();
-        }
+        entry.1 = Some(handle);
     }
 
     fn remove(self: &Arc<Self>, id: &str) {
-        self.pending.lock().remove(id);
-        if let Some((_, timer)) = self.debounces.lock().remove(id) {
+        if let Some((_, timer)) = self.states.lock().remove(id)
+            && let Some(timer) = timer
+        {
             timer.abort();
         }
         let _ = self.jobs.send(IndexJob::Remove { id: id.to_owned() });
     }
 
     async fn rebuild(&self, id: &str, generation: u64) {
-        if self.pending.lock().get(id).copied() != Some(generation) {
+        if self.states.lock().get(id).map(|(current, _)| *current) != Some(generation) {
             return;
         }
         let Some(manager) = self.manager.upgrade() else {
@@ -160,9 +160,9 @@ impl LiveSessionIndexer {
     }
 
     fn clear_pending(&self, id: &str, generation: u64) {
-        let mut pending = self.pending.lock();
-        if pending.get(id).copied() == Some(generation) {
-            pending.remove(id);
+        let mut states = self.states.lock();
+        if states.get(id).map(|(current, _)| *current) == Some(generation) {
+            states.remove(id);
         }
     }
 }

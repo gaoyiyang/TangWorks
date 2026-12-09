@@ -459,9 +459,12 @@ function keyedValues(values: unknown[]): { key: string; value: unknown }[] {
 
 function safeHref(value: unknown): string | null {
   if (typeof value !== "string") return null;
+  const trimmed = value.trim();
   try {
-    const url = new URL(value, window.location.href);
-    return url.protocol === "http:" || url.protocol === "https:" ? value : null;
+    // No base URL: relative links would otherwise resolve differently in the web build and
+    // in `tauri://localhost`, and could point at the app shell.
+    const url = new URL(trimmed);
+    return url.protocol === "http:" || url.protocol === "https:" ? trimmed : null;
   } catch {
     return null;
   }
@@ -546,7 +549,7 @@ const { registry } = defineRegistry(jsonRenderCatalog, {
             <thead>
               <tr>
                 {keyedValues(columns).map(({ key, value }) => (
-                  <th key={key}>{value as ReactNode}</th>
+                  <th key={key}>{String(value ?? "")}</th>
                 ))}
               </tr>
             </thead>
@@ -638,7 +641,7 @@ export function JsonRenderBlock({ source }: { source: string }) {
   }
   return (
     <div className={styles.jsonRender} data-json-render="">
-      <RenderErrorBoundary source={source}>
+      <RenderErrorBoundary key={source} source={source}>
         <JSONUIProvider registry={registry} initialState={spec.state ?? {}}>
           <Renderer spec={spec} registry={registry} />
         </JSONUIProvider>

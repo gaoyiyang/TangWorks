@@ -413,10 +413,7 @@ export function Stream({
   const pageLoading = useRef(false);
   /** Height before a server page is prepended, to keep the viewport on the same rows. */
   const prependHeight = useRef<number | null>(null);
-  /** Entries prepended by earlier pages; subtracted from row indices to keep React keys stable. */
-  const [prepended, setPrepended] = useState<{ key: string; count: number }>({ key, count: 0 });
-  if (prepended.key !== key) setPrepended({ key, count: 0 });
-  const prependedCount = prepended.key === key ? prepended.count : 0;
+  const prependedCount = page?.prependedCount ?? 0;
   const loadEarlier = useCallback(() => {
     const el = ref.current;
     const { start: currentStart, visible: isVisible } = latest.current;
@@ -435,7 +432,6 @@ export function Stream({
     void loadEarlierEntries(task.id, subagent?.id ?? null, page.startTurn)
       .then((added) => {
         if (added > 0) {
-          setPrepended((p) => (p.key === key ? { key, count: p.count + added } : p));
           setShown((n) => n + added);
         } else {
           // Nothing came back: stop treating the next height change as a prepend.
@@ -448,7 +444,7 @@ export function Stream({
       .finally(() => {
         pageLoading.current = false;
       });
-  }, [page, subagent?.id, task.id, key]);
+  }, [page, subagent?.id, task.id]);
   const loadTimer = useRef<number | null>(null);
   /** Load the next batch once the user stops scrolling near the top. */
   const loadWhenStill = useCallback(() => {

@@ -14,6 +14,30 @@ const roots = new WeakMap<HTMLElement, Root>();
 const inflight = new WeakMap<HTMLElement, AbortController>();
 const RICH_SELECTOR = "[data-json-render-spec], [data-plantuml], [data-graphviz]";
 
+/** SVG presentation attributes that can fetch a paint server or filter through `url(...)`. */
+const SVG_URL_ATTRS = new Set([
+  "style",
+  "filter",
+  "fill",
+  "stroke",
+  "mask",
+  "clip-path",
+  "marker-start",
+  "marker-mid",
+  "marker-end",
+  "cursor",
+]);
+
+function safeSvgUrlValue(value: string): boolean {
+  if (value.includes("@import")) return false;
+  const urls = /url\(\s*(['"]?)([^)'"]*)\1\s*\)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = urls.exec(value))) {
+    if (!match[2]!.trim().startsWith("#")) return false;
+  }
+  return true;
+}
+
 /** SVG sanitizer with no global styles and no automatic external fetches. */
 const svgPurifier = DOMPurify(window);
 svgPurifier.addHook("uponSanitizeAttribute", (_node, data) => {
@@ -21,6 +45,10 @@ svgPurifier.addHook("uponSanitizeAttribute", (_node, data) => {
     // Diagram links may only point inside the SVG itself; `url(https://…)` and
     // `<image href="https://…">` would otherwise fetch as soon as the block paints.
     if (!data.attrValue.trim().startsWith("#")) data.keepAttr = false;
+    return;
+  }
+  if (SVG_URL_ATTRS.has(data.attrName) && !safeSvgUrlValue(data.attrValue)) {
+    data.keepAttr = false;
   }
 });
 
@@ -142,8 +170,10 @@ export function disposeRichContent(root: ParentNode) {
   for (const el of elements) {
     const rich = roots.get(el);
     if (rich) {
-      rich.unmount();
       roots.delete(el);
+      // `disposeRichContent` runs from a layout effect during a render commit; unmounting a
+      // nested root synchronously is what React warns about. Let the commit finish first.
+      queueMicrotask(() => rich.unmount());
     }
     inflight.get(el)?.abort();
     inflight.delete(el);

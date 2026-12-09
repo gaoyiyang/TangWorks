@@ -128,6 +128,9 @@ impl McpService {
             let mut last_disabled = self.last_disabled_tools.lock();
             let changed = last_disabled.as_ref() != Some(&settings.disabled_tools);
             let collab_changed = server.as_ref().is_some_and(|s| s.has_collab_discovery() != collab_needed);
+            // Turning IDE MCP off while collaboration keeps the process alive must still
+            // tell clients that `server.json` disappeared.
+            let ide_changed = !settings.enabled && ide_discovery.exists();
             host.set_mcp_executable(settings.enabled.then(|| self.stdio_executable()));
             host.set_collab_executable(collab_needed.then(|| self.stdio_executable()));
             if !settings.enabled {
@@ -144,7 +147,7 @@ impl McpService {
                     running.remove_collab_discovery();
                 }
             }
-            if changed || collab_changed {
+            if changed || collab_changed || ide_changed {
                 *last_disabled = Some(settings.disabled_tools.clone());
                 drop(last_disabled);
                 drop(server);

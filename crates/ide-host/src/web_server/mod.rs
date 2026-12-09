@@ -14,7 +14,7 @@ use commands::WebShellState;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use futures::{SinkExt, StreamExt};
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
 use hyper::server::conn::http1;
@@ -71,11 +71,13 @@ pub struct RunningWebServer {
     pub addr: SocketAddr,
     shutdown_tx: Option<oneshot::Sender<()>>,
     join: tokio::task::JoinHandle<()>,
+    cleanup: tokio::task::JoinHandle<()>,
 }
 
 impl RunningWebServer {
     /// Signals the server to stop accepting connections and shuts down its [`Host`].
     pub async fn shutdown(mut self) {
+        self.cleanup.abort();
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
@@ -308,7 +310,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
     // Old composer uploads must not accumulate forever; the janitor also enforces the
     // total budget by deleting the oldest files first.
     let cleanup_dir = state.upload_dir.clone();
-    tokio::spawn(async move {
+    let cleanup = tokio::spawn(async move {
         loop {
             cleanup_uploads(&cleanup_dir).await;
             tokio::time::sleep(Duration::from_secs(60 * 60)).await;
@@ -355,7 +357,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         }
     });
 
-    Ok(RunningWebServer { addr, shutdown_tx: Some(shutdown_tx), join })
+    Ok(RunningWebServer { addr, shutdown_tx: Some(shutdown_tx), join, cleanup })
 }
 
 /// Runs the web server until `SIGINT` or `SIGTERM` is received.
@@ -700,13 +702,14 @@ async fn handle_upload(req: Request<Incoming>, state: &ServerState) -> Response<
     // cannot make the server buffer an unbounded body first.
     let body = match Limited::new(req.into_body(), MAX_UPLOAD_BYTES).collect().await {
         Ok(body) => body.to_bytes(),
-        Err(_) => {
+        Err(error) if error.is::<LengthLimitError>() => {
             return text_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "application/json",
                 r#"{"error":"image must be between 1 byte and 10 MB"}"#,
             );
         }
+        Err(_) => return text_response(StatusCode::BAD_REQUEST, "application/json", r#"{"error":"unreadable body"}"#),
     };
     if body.is_empty() {
         return text_response(
