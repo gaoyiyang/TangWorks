@@ -891,6 +891,23 @@ pub async fn agent_cli_install_streamed(
 }
 
 /// Installs a missing built-in CLI on the project host using the command shown in Agent Setup.
+/// 卸载 TangWorks 托管安装的内置智能体 CLI / ACP 适配器文件（不隐藏智能体列表项）。
+#[command(trust = always)]
+pub async fn agent_cli_uninstall(host: &Host, window: &str, provider: String) -> IdeResult<bool> {
+    let project = host.project(window)?;
+    let projects = host.projects();
+    host.blocking(move || {
+        let removed = project.agents.cli_uninstall(&provider)?;
+        if removed {
+            for proj in projects {
+                proj.agents.reload_providers();
+            }
+        }
+        Ok(removed)
+    })
+    .await
+}
+
 #[command(trust = trusted)]
 pub async fn agent_cli_install(
     host: &Host,
@@ -3343,6 +3360,7 @@ ide_command::domain!(
     agent_changes,
     agent_cli_install,
     agent_cli_install_streamed,
+    agent_cli_uninstall,
     agent_cli_update,
     agent_automation_delete,
     agent_automation_export_markdown,

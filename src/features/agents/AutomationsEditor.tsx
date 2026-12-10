@@ -159,7 +159,10 @@ export function AutomationsEditor({
       const run = await backend.runNow(auto.id);
       await refreshAutomations(backend);
       setAutomationsTab("runs");
-      if (run.taskId) openTask(run.taskId);
+      if (run.taskId) {
+        window.dispatchEvent(new CustomEvent("tangworks:focus-task", { detail: { taskId: run.taskId } }));
+        openTask(run.taskId);
+      }
     } catch (e: unknown) {
       notifications().notify({
         level: "error",
@@ -309,6 +312,7 @@ export function AutomationsEditor({
       void refreshAutomations(backend);
     }
     if (run.taskId) {
+      window.dispatchEvent(new CustomEvent("tangworks:focus-task", { detail: { taskId: run.taskId } }));
       openTask(run.taskId);
     }
   };

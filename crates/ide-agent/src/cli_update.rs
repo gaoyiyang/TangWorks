@@ -184,6 +184,28 @@ pub(crate) fn install_streamed(
 }
 
 impl AgentManager {
+    /// 真实卸载 TangWorks 托管安装的内置智能体 CLI / ACP 适配器（删除 npm prefix 与托管二进制目录），
+    /// 不会隐藏智能体卡片本身；返回是否实际清除了托管安装文件。
+    pub fn cli_uninstall(&self, id: &str) -> IdeResult<bool> {
+        let id = crate::catalog::canonical_id(id);
+        let mut removed = false;
+
+        let npm_prefix = self.shared.paths.cli_dir.join(id);
+        if npm_prefix.exists() {
+            fs::remove_dir_all(&npm_prefix)?;
+            removed = true;
+        }
+
+        if let Some(bin_dir) = self.shared.paths.binaries_dir().map(|d| d.join(id))
+            && bin_dir.exists()
+        {
+            fs::remove_dir_all(&bin_dir)?;
+            removed = true;
+        }
+
+        Ok(removed)
+    }
+
     /// Installs the built-in CLI into an npm prefix owned by the IDE on this host.
     pub fn cli_install(
         &self,
@@ -449,25 +471,71 @@ fn maintain(
 }
 
 fn build_npm_command(npm: &Path, args: &[&str], loglevel: &str) -> Command {
-    // Windows 上 npm 为 npm.cmd 批处理脚本，通过 cmd /C 执行可避免 CreateProcess 直接启动 .cmd 失败或丢输出
+    // Windows 上优先直接用同级 `node.exe + node_modules/npm/bin/npm-cli.js` 执行 npm，
+    // 彻底绕开 `cmd.exe /C` 对含空格路径（如 `C:\Program Files\...`）剥离首尾引号的经典缺陷；
+    // 若未找到同级 `npm-cli.js`，则回退至 `cmd /D /S /C ""...""` 安全转义执行。
     let mut cmd = if cfg!(windows)
         && npm
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
     {
-        let mut c = Command::new("cmd");
-        c.arg("/C").arg(npm);
-        c
+        if let Some(dir) = npm.parent()
+            && let Some((node_exe, npm_cli)) = resolve_sibling_npm_cli(dir)
+        {
+            let mut c = Command::new(node_exe);
+            c.arg(npm_cli).args(args);
+            c
+        } else {
+            build_windows_cmd_batch(npm, args)
+        }
     } else {
-        Command::new(npm)
+        let mut c = Command::new(npm);
+        c.args(args);
+        c
     };
-    cmd.args(args)
-        .current_dir(npm.parent().unwrap_or_else(|| Path::new(".")))
+    cmd.current_dir(npm.parent().unwrap_or_else(|| Path::new(".")))
         .env("PATH", ide_core::tool_path::search_path())
         .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
         .env("NPM_CONFIG_LOGLEVEL", loglevel);
     cmd
+}
+
+/// 查找与 `npm.cmd` 同目录的 `node.exe` 与 `node_modules/npm/bin/npm-cli.js`。
+fn resolve_sibling_npm_cli(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let node_exe = dir.join("node.exe");
+    let npm_cli = dir.join("node_modules").join("npm").join("bin").join("npm-cli.js");
+    (node_exe.is_file() && npm_cli.is_file()).then_some((node_exe, npm_cli))
+}
+
+/// Windows 批处理回退：使用 `cmd /D /S /C` + 外层引号包裹整条命令行，避免多个含空格路径被 `cmd.exe` 剥掉首尾引号。
+#[cfg(windows)]
+fn build_windows_cmd_batch(script: &Path, args: &[&str]) -> Command {
+    use std::os::windows::process::CommandExt;
+    let quote = |s: &str| {
+        if s.is_empty() || s.chars().any(|c| c.is_whitespace() || matches!(c, '&' | '|' | '<' | '>' | '^' | '(' | ')'))
+        {
+            format!("\"{}\"", s.replace('"', "\"\""))
+        } else {
+            s.to_owned()
+        }
+    };
+    let mut parts = Vec::with_capacity(args.len() + 1);
+    parts.push(quote(&script.to_string_lossy()));
+    for a in args {
+        parts.push(quote(a));
+    }
+    let mut c = Command::new("cmd");
+    c.args(["/D", "/S", "/C"]);
+    c.raw_arg(format!("\"{}\"", parts.join(" ")));
+    c
+}
+
+#[cfg(not(windows))]
+fn build_windows_cmd_batch(script: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new(script);
+    c.args(args);
+    c
 }
 
 /// 解析可用的 `npm` / `node`；若宿主机未安装或版本低于 `min_node_version`，

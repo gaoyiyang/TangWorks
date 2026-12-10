@@ -92,15 +92,28 @@ impl PendingClaimDelta {
     }
 }
 
+fn is_workbench_chat_root(root: &Path) -> bool {
+    root.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("tangworks-chats"))
+}
+
 #[derive(Clone, Debug)]
 pub struct AutomationTaskScope {
     pub allowed_roots: Vec<PathBuf>,
     pub include_chat_only: bool,
+    /// 锐唐阁多项目工作台窗口（根为 `tangworks-chats`）拥有查看本机所有托管项目自动化会话的权限。
+    pub allow_all_projects: bool,
 }
 
 impl AutomationTaskScope {
     pub fn for_window(host: &Host, window: &str) -> Self {
         if let Some(p) = host.project(window).ok().filter(|p| !p.light) {
+            if is_workbench_chat_root(&p.root) {
+                return Self {
+                    allowed_roots: vec![canonical(&p.root)],
+                    include_chat_only: true,
+                    allow_all_projects: true,
+                };
+            }
             let _ = host.trust.reload();
             let trusted = host.trust.window_trusted(&p.root).unwrap_or(false);
             let mut roots = vec![canonical(&p.root)];
@@ -112,10 +125,18 @@ impl AutomationTaskScope {
                     }
                 }
             }
-            Self { allowed_roots: roots, include_chat_only: trusted }
+            Self { allowed_roots: roots, include_chat_only: trusted, allow_all_projects: false }
         } else {
-            Self { allowed_roots: Vec::new(), include_chat_only: true }
+            Self { allowed_roots: Vec::new(), include_chat_only: true, allow_all_projects: false }
         }
+    }
+
+    pub fn allows_root(&self, root: &Path) -> bool {
+        if self.allow_all_projects {
+            return true;
+        }
+        let cand = canonical(root);
+        self.allowed_roots.iter().any(|w| w == &cand)
     }
 }
 
@@ -2449,6 +2470,14 @@ impl AutomationService {
             self.bridge_manager_events(&project.agents, Some(canon));
             return Ok(project.agents.clone());
         }
+        // 若当前没有为该目录单独打开编辑器窗口，但锐唐阁多项目工作台窗口正处于打开状态，
+        // 直接复用工作台窗口的活跃 AgentManager，使自动化会话立即出现在侧边栏对应项目下并实时流式输出，
+        // 避免另起无界面 headless AgentManager 导致卡顿、点不开详情或事件断连。
+        if let Some(wb_project) = host.projects().into_iter().find(|p| !p.light && is_workbench_chat_root(&p.root)) {
+            wb_project.settings.reload();
+            self.bridge_manager_events(&wb_project.agents, Some(canon));
+            return Ok(wb_project.agents.clone());
+        }
         if let Some(existing) = self.headless_agents.lock().get(&canon).cloned() {
             self.bridge_manager_events(&existing, Some(canon));
             return Ok(existing);
@@ -2578,7 +2607,7 @@ impl AutomationService {
         for proj in host.projects() {
             if !proj.light && proj.agents.has_task(task_id) {
                 let c = canonical(&proj.root);
-                if !scope.allowed_roots.iter().any(|w| w == &c) {
+                if !scope.allows_root(&c) {
                     return Err(IdeError::invalid("task belongs to another project"));
                 }
                 if require_trust {
@@ -2593,7 +2622,7 @@ impl AutomationService {
         for (root, mgr) in self.headless_agents.lock().clone() {
             if mgr.has_task(task_id) {
                 let c = canonical(&root);
-                if !scope.allowed_roots.iter().any(|w| w == &c) {
+                if !scope.allows_root(&c) {
                     return Err(IdeError::invalid("task belongs to another project"));
                 }
                 if require_trust {
@@ -2701,7 +2730,7 @@ impl AutomationService {
             }
             Some(root) => {
                 let cand = canonical(root);
-                if !scope.allowed_roots.iter().any(|w| w == &cand) {
+                if !scope.allows_root(&cand) {
                     return Err(IdeError::invalid("task belongs to another project"));
                 }
                 if require_trust {

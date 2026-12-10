@@ -90,7 +90,6 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
   const hiddenIds = useAgentPreferences((s) => s.hiddenIds);
   const customOrder = useAgentPreferences((s) => s.order);
   const setAgentEnabled = useAgentPreferences((s) => s.setAgentEnabled);
-  const hideAgent = useAgentPreferences((s) => s.hideAgent);
   const restoreHiddenAgents = useAgentPreferences((s) => s.restoreHiddenAgents);
   const reorderAgent = useAgentPreferences((s) => s.reorderAgent);
 
@@ -555,7 +554,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     }
   };
 
-  /** 卸载 / 删除：自定义 Agent 永久删除，Registry Agent 卸载，内置 Agent 移出列表（可恢复） */
+  /** 卸载 / 删除：自定义 Agent 删除配置，Registry Agent 卸载，内置 Agent 真实卸载 TangWorks 托管的 CLI/适配器文件（不隐藏卡片） */
   const handleUninstallOrRemove = async (p: AgentProvider_Serialize) => {
     setErrorBanner(null);
     try {
@@ -568,9 +567,25 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
         await refreshAll();
         onChanged?.();
       } else {
-        hideAgent(p.id);
+        setInstallStatus((prev) => ({ ...prev, [p.id]: "running" }));
+        setInstallLogs((prev) => ({ ...prev, [p.id]: [`Uninstalling managed files for ${p.name}…`] }));
+        const removed = await call(commands.agentCliUninstall(p.id));
+        setInstallLogs((prev) => ({
+          ...prev,
+          [p.id]: [
+            ...(prev[p.id] ?? []),
+            removed
+              ? `✓ Uninstalled TangWorks-managed CLI / adapter for ${p.name}.`
+              : `No TangWorks-managed installation found for ${p.name} (it may be installed globally on system PATH).`,
+          ],
+        }));
+        setInstallStatus((prev) => ({ ...prev, [p.id]: "ok" }));
+        await refreshAll();
+        void runDiagnose(p.id);
+        onChanged?.();
       }
     } catch (e) {
+      setInstallStatus((prev) => ({ ...prev, [p.id]: "error" }));
       setErrorBanner(e instanceof Error ? e.message : String(e));
     }
   };

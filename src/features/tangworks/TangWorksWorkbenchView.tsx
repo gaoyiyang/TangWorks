@@ -1681,13 +1681,22 @@ export function TangWorksWorkbenchView() {
     const onFocusTask = (ev: Event) => {
       const taskId = (ev as CustomEvent<{ taskId?: string }>).detail?.taskId;
       if (!taskId) return;
-      const target =
+      const findTask = () =>
         allTasksRef.current.find((t) => t.id === taskId) ??
         useAgents.getState().tasks.get(taskId) ??
         localTasksRef.current.get(taskId);
+      const target = findTask();
       if (target) {
         void openLiveTaskRef.current(target);
+        return;
       }
+      // 自动化刚触发的新会话可能还没到达前端订阅事件，先主动拉一次工作台快照再打开详情
+      void call(commands.workbenchSnapshot())
+        .then((snap) => {
+          const found = snap.tasks.find((t) => t.id === taskId);
+          if (found) void openLiveTaskRef.current(found);
+        })
+        .catch(() => {});
     };
     window.addEventListener("tangworks:focus-task", onFocusTask);
     return () => window.removeEventListener("tangworks:focus-task", onFocusTask);
