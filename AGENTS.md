@@ -203,6 +203,10 @@ baseline in `docs/UPSTREAM_SYNC_BASELINE.md`:
 
 - **Read baseline first**: Before pulling or inspecting updates from `codeg` or `openidea`, read
   `docs/UPSTREAM_SYNC_BASELINE.md` to obtain the last synced commit SHA and version/tag.
+- **Resolve local checkouts via env vars**: Locate local upstream checkouts through
+  `TANGWORKS_UPSTREAM_CODEG_DIR` and `TANGWORKS_UPSTREAM_OPENIDEA_DIR` (falling back to the
+  public GitHub URLs recorded in `docs/UPSTREAM_SYNC_BASELINE.md` when unset). Never commit
+  machine-local absolute paths into `docs/UPSTREAM_SYNC_BASELINE.md`.
 - **Incremental diff only**: Inspect only commits after the recorded baseline
   (`git log <baseline_sha>..HEAD` / `git diff <baseline_sha>..HEAD`), rather than re-scanning
   earlier upstream history that has already been synced or reviewed.
