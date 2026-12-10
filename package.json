@@ -9,6 +9,7 @@
     "dev": "vite",
     "build": "node --max-old-space-size=4096 node_modules/typescript/bin/tsc --noEmit && vite build && node scripts/check-webkit.ts",
     "build:nsis:fast": "node scripts/build-nsis-fast.ts",
+    "build:nsis:release": "node scripts/build-nsis-fast.ts --release",
     "preview": "vite preview",
     "tauri": "node scripts/tauri.ts",
     "test": "vitest run",

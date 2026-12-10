@@ -1,21 +1,51 @@
 /**
- * 本地快速打包 Windows NSIS 内测安装包：
- * 通过环境变量临时关闭 ThinLTO、开启 Release 增量编译并将优化级别调为 2（不改动 Cargo.toml 正式发版配置），
- * 显著缩短增量重打包耗时（首次关闭 LTO 会重编一次依赖，后续改动仅需数分钟）。
+ * Windows NSIS 安装包构建与规范命名脚本：
+ * - 版本号优先取自当前 Git 分支名（如 `v0.0.6` / `0.0.6` -> `0.0.6`），否则回退至 `src-tauri/tauri.conf.json`。
+ * - 默认内测模式（`pnpm build:nsis:fast`）：关闭 ThinLTO、开启 Release 增量编译、`opt-level=2`，
+ *   产物命名为 `target/release/bundle/nsis/<version>_<yyyyMMddHHmm>-test.exe`。
+ * - 正式发版模式（`pnpm build:nsis:release`，传入 `--release`）：保留 `Cargo.toml` 完整 ThinLTO + `opt-level=3`，
+ *   产物命名为 `target/release/bundle/nsis/<version>-release.exe`。
  */
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 
-const env: NodeJS.ProcessEnv = {
-  ...process.env,
-  CARGO_PROFILE_RELEASE_LTO: "false",
-  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16",
-  CARGO_PROFILE_RELEASE_OPT_LEVEL: "2",
-  CARGO_PROFILE_RELEASE_INCREMENTAL: "true",
-};
+const rawArgs = process.argv.slice(2);
+const isRelease = rawArgs.includes("--release");
+const passThroughArgs = rawArgs.filter((a) => a !== "--release");
+
+function resolveVersionFromBranch(): string {
+  try {
+    const branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" }).trim();
+    const match = branch.match(/^v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)$/);
+    if (match?.[1]) return match[1];
+  } catch {
+    // 忽略 git 读取失败，回退至 tauri.conf.json
+  }
+  const confPath = path.resolve("src-tauri/tauri.conf.json");
+  const conf = JSON.parse(fs.readFileSync(confPath, "utf8")) as { version?: string };
+  return conf.version || "0.0.0";
+}
+
+function formatTimestamp(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return String(d.getFullYear()) + pad(d.getMonth() + 1) + pad(d.getDate()) + pad(d.getHours()) + pad(d.getMinutes());
+}
+
+const version = resolveVersionFromBranch();
+const env: NodeJS.ProcessEnv = isRelease
+  ? { ...process.env }
+  : {
+      ...process.env,
+      CARGO_PROFILE_RELEASE_LTO: "false",
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16",
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2",
+      CARGO_PROFILE_RELEASE_INCREMENTAL: "true",
+    };
 
 const result = spawnSync(
   process.platform === "win32" ? "pnpm.cmd" : "pnpm",
-  ["exec", "tauri", "build", "--bundles", "nsis", ...process.argv.slice(2)],
+  ["exec", "tauri", "build", "--bundles", "nsis", ...passThroughArgs],
   {
     stdio: "inherit",
     env,
@@ -23,4 +53,28 @@ const result = spawnSync(
   },
 );
 
-process.exit(result.status ?? 1);
+if ((result.status ?? 1) !== 0) {
+  process.exit(result.status ?? 1);
+}
+
+const nsisDir = path.resolve("target/release/bundle/nsis");
+const setups = fs
+  .readdirSync(nsisDir)
+  .filter((name) => name.endsWith("-setup.exe"))
+  .map((name) => {
+    const full = path.join(nsisDir, name);
+    return { full, mtimeMs: fs.statSync(full).mtimeMs };
+  })
+  .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+if (setups.length === 0) {
+  console.error(`[build-nsis] No *-setup.exe found in ${nsisDir}`);
+  process.exit(1);
+}
+
+const sourceExe = setups[0]!.full;
+const targetName = isRelease ? `${version}-release.exe` : `${version}_${formatTimestamp(new Date())}-test.exe`;
+const targetExe = path.join(nsisDir, targetName);
+fs.copyFileSync(sourceExe, targetExe);
+const sizeMb = (fs.statSync(targetExe).size / (1024 * 1024)).toFixed(2);
+console.log(`\n[build-nsis] Output: ${targetExe} (${sizeMb} MiB)`);

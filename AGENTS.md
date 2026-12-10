@@ -216,3 +216,9 @@ baseline in `docs/UPSTREAM_SYNC_BASELINE.md`:
 - **Separate code vs. design baselines when needed**: If an upstream commit has only been
   researched into a design doc (not yet implemented in TangWorks code), record it under the design
   baseline and do not advance the implemented code baseline until the code is actually landed.
+
+## Windows Installer Packaging & Naming
+
+- **Version follows branch**: Derive `<version>` from the current Git branch name (e.g., branch `v0.0.6` -> `0.0.6`; fall back to `src-tauri/tauri.conf.json` on `main`).
+- **Beta / test installer (`pnpm build:nsis:fast`)**: Fast local build (`LTO=false`, `codegen-units=16`, `opt-level=2`, `incremental=true`); output filename MUST be `<version>_{yyyyMMddHHmm}-test.exe` (e.g., `0.0.6_202612101657-test.exe`) under `target/release/bundle/nsis/`.
+- **Release installer (`pnpm build:nsis:release`)**: Full release build (with Cargo.toml ThinLTO); output filename MUST be `<version>-release.exe` (e.g., `0.0.6-release.exe`) under `target/release/bundle/nsis/`.
