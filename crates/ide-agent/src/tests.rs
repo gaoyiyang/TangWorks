@@ -7657,3 +7657,20 @@ async fn an_accepted_scheduled_prompt_no_longer_reads_as_ready() {
     assert_eq!(mgr.task_snapshot(&task.id).unwrap().status, AgentStatus::Starting);
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
 }
+
+#[test]
+fn a_binary_install_failure_keeps_one_vendor_hint_and_one_period() {
+    let vendor = "Cursor needs its vendor installer. Install it from https://cursor.com/cli.";
+    assert_eq!(
+        crate::binary_install_failure("Cursor", vendor, Some("https://cursor.com/cli")),
+        "Couldn't install Cursor: Cursor needs its vendor installer. Install it from https://cursor.com/cli."
+    );
+    assert_eq!(
+        crate::binary_install_failure("OpenCode", "download timed out.", Some("https://opencode.ai")),
+        "Couldn't install OpenCode: download timed out. Install it from https://opencode.ai."
+    );
+    assert_eq!(
+        crate::binary_install_failure("OpenCode", "download timed out", None),
+        "Couldn't install OpenCode: download timed out."
+    );
+}

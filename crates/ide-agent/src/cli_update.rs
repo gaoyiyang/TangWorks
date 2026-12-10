@@ -421,11 +421,13 @@ fn maintain(
     }
     let installation = Installation::at(prefix, pkg, bin);
     let Some(current) = installation.version(program, pkg, bin)? else { return Ok(Unmanaged) };
-    let latest: String = serde_json::from_str(&run(&["view", &format!("{pkg}@latest"), "version", "--json"])?)
-        .map_err(|_| IdeError::invalid("Invalid npm version response"))?;
-    // Managed adapters follow the catalog's reviewed version; npm's latest can be newer
-    // than the version TangWorks pins and is not the recommended update.
-    let latest = pinned.filter(|version| stable(version).is_some()).unwrap_or(&latest).to_owned();
+    // Managed adapters follow the catalog's reviewed version. A valid pin needs no registry
+    // lookup at all, so a slow or offline registry cannot stall the settings page.
+    let latest = match pinned.filter(|version| stable(version).is_some()) {
+        Some(version) => version.to_owned(),
+        None => serde_json::from_str(&run(&["view", &format!("{pkg}@latest"), "version", "--json"])?)
+            .map_err(|_| IdeError::invalid("Invalid npm version response"))?,
+    };
     let (Some(before), Some(after)) = (stable(&current), stable(&latest)) else {
         return Ok(Channel { current });
     };
@@ -596,6 +598,24 @@ mod tests {
         #[cfg(windows)]
         fs::write(&f.install.link, r#"@"%dp0%\other""#).unwrap();
         assert_eq!(f.version(), None);
+    }
+
+    #[test]
+    fn a_valid_pin_skips_the_latest_request() {
+        // The npm path does not exist: only a skipped `view` can make this succeed.
+        let f = Fixture::new();
+        let result = maintain(
+            Path::new("definitely-missing-npm"),
+            &f.install.link,
+            "claude",
+            PKG,
+            Some(f.root.path()),
+            Some("2.1.9"),
+            None,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(result, AgentCliUpdateResult::Current { current: "2.1.9".into() });
     }
 
     #[cfg(unix)]

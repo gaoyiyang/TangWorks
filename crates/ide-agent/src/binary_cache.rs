@@ -57,6 +57,11 @@ pub(crate) fn install(
         .write(true)
         .open(root.join(agent.id).join(".install.lock"))?;
     lock.lock()?;
+    // Another window may have finished this exact version while we waited for the file lock.
+    // Re-check before `install_managed` removes the directory and downloads it again.
+    if let Some(exe) = installed(paths, id) {
+        return Ok(exe);
+    }
     let dir = root.join(agent.id).join(version);
     let registry = paths.registry_paths().ok_or_else(|| IdeError::internal("no ACP Registry directories"))?;
     let exe = crate::registry::install_managed(&registry, agent.id, &dir, false, cancel, emit)?;
@@ -66,4 +71,38 @@ pub(crate) fn install(
     fs::write(dir.join(MARKER), relative.to_string_lossy().as_bytes())?;
     emit(ide_tools::InstallEvent::Line { text: format!("{} {} installed", agent.name, version) });
     Ok(exe)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(home: &Path) -> AgentPaths {
+        AgentPaths {
+            project_root: home.to_path_buf(),
+            store_dir: home.join("data"),
+            worktrees_dir: home.join("worktrees"),
+            models_file: home.join("models.json"),
+            cli_dir: home.join("local").join("tangworks").join("agent-cli"),
+            catalogs: Default::default(),
+            custom_agents_dir: None,
+            home_dir: Some(home.to_path_buf()),
+            env_secrets: None,
+        }
+    }
+
+    #[test]
+    fn a_finished_install_is_reused_after_the_lock() {
+        // Window B waits on the file lock while window A finishes; the re-check must return
+        // A's executable instead of removing the directory and downloading it again.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let target = paths.binaries_dir().unwrap().join("opencode").join("2.4.5");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join(MARKER), "opencode.exe").unwrap();
+        std::fs::write(target.join("opencode.exe"), "binary").unwrap();
+
+        let exe = install(&paths, "opencode", &CancellationToken::new(), &|_| {}).unwrap();
+        assert_eq!(exe, target.join("opencode.exe"));
+    }
 }

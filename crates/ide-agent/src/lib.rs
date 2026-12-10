@@ -6975,20 +6975,23 @@ impl Task {
                 return Ok(true);
             }
             let cancel = ide_core::CancellationToken::new();
-            let watchdog = {
+            let _watchdog = {
                 let token = cancel.clone();
                 let shared = this.shared.clone();
                 let task = this.clone();
                 let epoch = shared.shutdown_epoch();
-                tokio::spawn(async move {
-                    while !token.is_cancelled() {
-                        if shared.shut_down_since(epoch) || task.explicit_stop.load(Ordering::Acquire) {
-                            token.cancel();
-                            break;
+                InstallWatchdog {
+                    cancel: cancel.clone(),
+                    task: tokio::spawn(async move {
+                        while !token.is_cancelled() {
+                            if shared.shut_down_since(epoch) || task.explicit_stop.load(Ordering::Acquire) {
+                                token.cancel();
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(100)).await;
                         }
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
-                })
+                    }),
+                }
             };
             let result: Result<(), SessionOpenError> = if distribution == crate::catalog::Distribution::Npx {
                 let shared = this.shared.clone();
@@ -7031,19 +7034,15 @@ impl Task {
                 })
                 .await
                 .map_err(|e| SessionOpenError { message: e.to_string(), allow_acp_fallback: false })?;
-                result.map(|_| ()).map_err(|e| {
-                    let hint = agent
-                        .and_then(|agent| agent.install_url)
-                        .map(|url| format!(" Install it from {url}."))
-                        .unwrap_or_default();
-                    SessionOpenError {
-                        message: format!("Couldn't install {name}: {}.{hint}", e.message),
-                        allow_acp_fallback: false,
-                    }
+                result.map(|_| ()).map_err(|e| SessionOpenError {
+                    message: crate::binary_install_failure(
+                        &name,
+                        &e.message,
+                        agent.and_then(|agent| agent.install_url),
+                    ),
+                    allow_acp_fallback: false,
                 })
             };
-            cancel.cancel();
-            watchdog.abort();
             result?;
             *this.shared.providers.write() = this.shared.paths.provider_specs();
             this.shared.probes.lock().clear();
@@ -8270,6 +8269,32 @@ struct Client {
 struct OpeningConfig {
     session: String,
     options: Option<Value>,
+}
+
+/// Stops a bootstrap install's shutdown/stop watchdog as soon as the install path returns,
+/// including every early `?` error, so it cannot keep polling the manager forever.
+struct InstallWatchdog {
+    cancel: ide_core::CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for InstallWatchdog {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        self.task.abort();
+    }
+}
+
+/// The user-facing message for a failed managed-binary install. `binary_cache` already names
+/// the vendor installer for Cursor/Antigravity, so the hint is appended only when missing.
+pub(crate) fn binary_install_failure(name: &str, detail: &str, install_url: Option<&str>) -> String {
+    let detail = detail.trim_end().trim_end_matches('.');
+    let hint = install_url.map(|url| format!(" Install it from {url}.")).unwrap_or_default();
+    if detail.contains("Install it from") {
+        format!("Couldn't install {name}: {detail}.")
+    } else {
+        format!("Couldn't install {name}: {detail}.{hint}")
+    }
 }
 
 impl Client {
