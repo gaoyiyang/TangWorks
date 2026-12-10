@@ -38,6 +38,7 @@ import { getCodegInstallGuide } from "./codegCatalog";
 import { envToText, parseEnvText } from "./envText";
 import { hostToolsAgentMode, setHostToolsAgentMode } from "./hostTools";
 import { providerIcon } from "./model";
+import { OpenCodeConfigPanel } from "./OpenCodeConfigPanel";
 import { readCachedProviders, writeCachedProviders } from "./providersCache";
 import { useAgents } from "./store";
 import styles from "./CodegAgentSdkSettings.module.css";
@@ -135,6 +136,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
   const [rawConfigOpen, setRawConfigOpen] = useState(false);
   const [savingRawConfig, setSavingRawConfig] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
   const [authStatus, setAuthStatus] = useState<AgentAuthStatus | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -1098,6 +1100,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                   <div className={styles.instructionsPath} title={instructions.path}>
                     <Icon name="file" size={12} />
                     <span>{instructions.path}</span>
+                    <IconButton icon="copy" title={tx("Copy")} onClick={() => void copyText(instructions.path ?? "")} />
                   </div>
                   <textarea
                     className={styles.envTextarea}
@@ -1107,6 +1110,11 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                     onChange={(e) => setInstructionsDraft(e.target.value)}
                   />
                   <div className={styles.saveBar}>
+                    {instructionsDraft !== (instructions.content ?? "") && (
+                      <Button size="small" onClick={() => setInstructionsDraft(instructions.content ?? "")}>
+                        <T>Discard</T>
+                      </Button>
+                    )}
                     <Button
                       size="small"
                       variant="primary"
@@ -1199,6 +1207,23 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                     </div>
                   )}
 
+                  {/* OpenCode 专属可视化配置（Provider 管理 / 权限 / 行为 / 插件） */}
+                  {selected.id === "opencode" && (
+                    <OpenCodeConfigPanel
+                      rawConfigDraft={rawConfigDraft}
+                      onChangeRawConfig={setRawConfigDraft}
+                      onSaveRawConfig={handleSaveRawConfig}
+                      onReloadConfig={() => {
+                        void call(commands.agentConfigGet("opencode")).then((next) => {
+                          setConfigFile(next.path ? next : null);
+                          setRawConfigDraft(next.rawContent ?? "");
+                          setConfigDraft({ ...next.values });
+                        });
+                      }}
+                      saving={savingRawConfig}
+                    />
+                  )}
+
                   {/* 分组配置卡片 */}
                   {panel.sections.map((section) => {
                     const inputFields = section.fields.filter((field) => field.kind !== "toggle");
@@ -1243,9 +1268,30 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                                         </option>
                                       ))}
                                     </select>
+                                  ) : field.kind === "password" ? (
+                                    <div className={styles.passwordWrap}>
+                                      <input
+                                        type={revealedSecrets[`${selected.id}:${field.key}`] ? "text" : "password"}
+                                        className={styles.input}
+                                        value={value}
+                                        placeholder={field.placeholder}
+                                        onChange={(e) => write(e.target.value)}
+                                      />
+                                      <Button
+                                        size="small"
+                                        onClick={() =>
+                                          setRevealedSecrets((prev) => ({
+                                            ...prev,
+                                            [`${selected.id}:${field.key}`]: !prev[`${selected.id}:${field.key}`],
+                                          }))
+                                        }
+                                      >
+                                        {revealedSecrets[`${selected.id}:${field.key}`] ? tx("Hide") : tx("Show")}
+                                      </Button>
+                                    </div>
                                   ) : (
                                     <input
-                                      type={field.kind === "password" ? "password" : "text"}
+                                      type="text"
                                       className={styles.input}
                                       value={value}
                                       placeholder={field.placeholder}

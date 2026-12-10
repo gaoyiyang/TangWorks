@@ -2789,6 +2789,11 @@ fn host_label_for(remote: bool) -> String {
 
 fn window_automation_scope(host: &Host, window: &str) -> (Option<Vec<std::path::PathBuf>>, bool) {
     if let Some(p) = host.project(window).ok().filter(|p| !p.light) {
+        // 锐唐阁多项目工作台窗口（根为 `tangworks-chats`）承载本机所有纳管项目的自动化计划，
+        // 返回 `None` 放开单目录过滤，使顶部启用计数与下方计划列表保持一致。
+        if is_workbench_chat_root(&p.root) {
+            return (None, true);
+        }
         let trusted = host.trust.window_trusted(&p.root).unwrap_or(false);
         let mut roots = vec![dunce::canonicalize(&p.root).unwrap_or_else(|_| p.root.clone())];
         if let Ok(Some(ws)) = ide_workspace::workspace::Workspace::load(&p.root) {

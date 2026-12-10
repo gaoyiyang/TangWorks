@@ -1130,16 +1130,28 @@ export function TangWorksWorkbenchView() {
     visibleProjects,
   ]);
 
-  /** Codeg「聊天」分区：实时多 Agent 会话（受「展示已归档会话」配置控制） */
+  /** 「聊天」分区：仅展示未关联任何工作台项目/工作树的自由聊天会话（已归属项目树的会话不再重复出现在这里） */
   const liveChats = useMemo(() => {
     const q = treeQuery.trim().toLowerCase();
+    const projectKeys = new Set<string>();
+    for (const proj of visibleProjects) {
+      projectKeys.add(normPath(proj.path));
+      for (const wt of proj.worktrees) {
+        projectKeys.add(normPath(wt.path));
+      }
+    }
     const list = allTasks
       .filter((t) => showArchivedSessions || t.status !== "archived")
       .filter((t) => showDeletedSessions || t.deletedMs == null)
+      .filter((t) => {
+        const cwdKey = normPath(t.cwd);
+        const rootKey = normPath(t.projectRoot);
+        return !projectKeys.has(cwdKey) && (!rootKey || !projectKeys.has(rootKey));
+      })
       .filter((t) => !q || t.title.toLowerCase().includes(q) || t.provider.toLowerCase().includes(q))
       .sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
     return !q && recentSessionLimit > 0 ? list.slice(0, recentSessionLimit) : list;
-  }, [allTasks, recentSessionLimit, showArchivedSessions, showDeletedSessions, treeQuery]);
+  }, [allTasks, recentSessionLimit, showArchivedSessions, showDeletedSessions, treeQuery, visibleProjects]);
 
   /** Codeg「最近」分区：跨全部项目与 Worktree 最近 N 条会话（按配置决定是否包含已归档会话） */
   const recentTimeline = useMemo(() => {
@@ -3632,7 +3644,13 @@ export function TangWorksWorkbenchView() {
                                               {tx("Deleted")}
                                             </span>
                                           )}
-                                          {busy && <span className={clsx(styles.dot, styles.dotLive)} />}
+                                          {/* 与分组 / 项目 / 工作树行保持统一的进行中脉冲圆点 + 旋转环 */}
+                                          {busy && (
+                                            <span className={styles.runningBubble} title={tx("Running")}>
+                                              <span className={styles.runningPulseDot} aria-hidden="true" />
+                                              <Spinner size={10} />
+                                            </span>
+                                          )}
                                           <span className={styles.sessionAge}>{shortAge(task.updatedMs)}</span>
                                         </button>
                                         {hasChildren && (
@@ -3987,7 +4005,13 @@ export function TangWorksWorkbenchView() {
                         <Icon name={agentBrandIcon(task.provider)} size={13} />
                         <span className={styles.sessionTitle}>{task.title}</span>
                         {isArchived && <span className={styles.pill}>{tx("Archived")}</span>}
-                        {busy && <span className={clsx(styles.dot, styles.dotLive)} />}
+                        {/* 与分组 / 项目 / 工作树行保持统一的进行中脉冲圆点 + 旋转环 */}
+                        {busy && (
+                          <span className={styles.runningBubble} title={tx("Running")}>
+                            <span className={styles.runningPulseDot} aria-hidden="true" />
+                            <Spinner size={10} />
+                          </span>
+                        )}
                         <span className={styles.sessionAge}>{shortAge(task.updatedMs)}</span>
                       </button>
                       <div className={styles.rowHoverActions}>

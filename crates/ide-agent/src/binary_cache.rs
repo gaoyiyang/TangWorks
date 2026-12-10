@@ -69,6 +69,10 @@ pub(crate) fn install(
         .strip_prefix(&dir)
         .map_err(|_| IdeError::internal("the managed binary was installed outside its directory"))?;
     fs::write(dir.join(MARKER), relative.to_string_lossy().as_bytes())?;
+    // 托管二进制安装完成后立即注入运行期 PATH 兜底列表
+    if let Some(bin_dir) = exe.parent() {
+        ide_core::tool_path::register_extra_bin_dir(bin_dir.to_path_buf());
+    }
     emit(ide_tools::InstallEvent::Line { text: format!("{} {} installed", agent.name, version) });
     Ok(exe)
 }

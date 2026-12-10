@@ -555,14 +555,24 @@ fn normalize_plan_status(raw: &str) -> String {
     }
 }
 
-/// 从 Antigravity `update_steps` / `Run update_steps`、Claude `TodoWrite`、Codex `update_plan`、
-/// Kimi `TodoList` 等工具的 `rawInput` 中解析出计划步骤列表。
+/// 从 Antigravity `update_steps` / `update_step` / `Run update_steps`、Claude `TodoWrite`、
+/// Codex `update_plan`、Kimi `TodoList` 等工具的 `rawInput` 中解析出计划步骤列表。
 fn extract_plan_items_from_tool(title: &str, update: &Value) -> Option<Vec<AgentPlanItem>> {
-    let name = normalize_plan_tool_name(title);
-    if !matches!(name.as_str(), "updatesteps" | "todowrite" | "todolist" | "updateplan") {
+    let is_plan_tool = |candidate: &str| {
+        let name = normalize_plan_tool_name(candidate);
+        matches!(name.as_str(), "updatesteps" | "updatestep" | "todowrite" | "todolist" | "updateplan")
+            || name.starts_with("updatesteps")
+            || name.starts_with("updatestep")
+    };
+    let meta_name = update
+        .pointer("/_meta/toolName")
+        .or_else(|| update.pointer("/_meta/name"))
+        .or_else(|| update.get("name"))
+        .and_then(Value::as_str);
+    if !is_plan_tool(title) && !meta_name.is_some_and(is_plan_tool) {
         return None;
     }
-    let raw = update.get("rawInput")?;
+    let raw = update.get("rawInput").or_else(|| update.get("input")).or_else(|| update.get("arguments"))?;
     let parsed_owned: Value;
     let obj = match raw {
         Value::Object(_) => raw,
@@ -572,11 +582,12 @@ fn extract_plan_items_from_tool(title: &str, update: &Value) -> Option<Vec<Agent
         }
         _ => return None,
     };
-    let arr = obj
+    let container = obj.get("input").or_else(|| obj.get("arguments")).filter(|v| v.is_object()).unwrap_or(obj);
+    let arr = container
         .get("steps")
-        .or_else(|| obj.get("todos"))
-        .or_else(|| obj.get("plan"))
-        .or_else(|| obj.get("items"))
+        .or_else(|| container.get("todos"))
+        .or_else(|| container.get("plan"))
+        .or_else(|| container.get("items"))
         .and_then(Value::as_array)?;
     let items: Vec<AgentPlanItem> = arr
         .iter()
@@ -908,5 +919,32 @@ mod tests {
     fn long_output_keeps_its_tail() {
         let s = tail("é".repeat(MAX_OUTPUT));
         assert!(s.starts_with('…') && s.len() <= MAX_OUTPUT + 3);
+    }
+
+    #[test]
+    fn antigravity_update_step_meta_tool_name_and_input_populate_plan() {
+        let mut t = Timeline::default();
+        t.apply(&serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-step-1",
+            "title": "更新步骤",
+            "_meta": { "toolName": "update_step" },
+            "input": {
+                "steps": [
+                    { "title": "排查问题", "status": "done" },
+                    { "title": "修复跳转", "status": "in_progress" }
+                ]
+            }
+        }));
+        let plan = t.entries.iter().find_map(|e| match e {
+            AgentEntry::Plan { items } => Some(items),
+            _ => None,
+        });
+        let items = plan.expect("update_step via _meta.toolName should populate Plan");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].content, "排查问题");
+        assert_eq!(items[0].status, "completed");
+        assert_eq!(items[1].content, "修复跳转");
+        assert_eq!(items[1].status, "in_progress");
     }
 }

@@ -11,15 +11,18 @@ export const imageSrc = (image: AgentImage) => {
 
 /** The clipboard accepts PNG; keep PNG bytes intact and render other formats at full resolution. */
 export async function imagePng(image: AgentImage): Promise<Blob> {
-  if (image.data.startsWith("iVBORw0KGgo")) {
+  if (image.data && image.data.startsWith("iVBORw0KGgo")) {
     return new Blob([Uint8Array.from(atob(image.data), (char) => char.charCodeAt(0))], { type: "image/png" });
   }
+  const src = imageSrc(image);
+  if (!src) throw new Error("Image source is empty");
   const loaded = new Image();
+  loaded.crossOrigin = "anonymous";
   const ready = new Promise<void>((resolve, reject) => {
     loaded.onload = () => resolve();
     loaded.onerror = () => reject(new Error("Cannot decode image"));
   });
-  loaded.src = imageSrc(image);
+  loaded.src = src;
   await ready;
   const canvas = document.createElement("canvas");
   canvas.width = loaded.naturalWidth;
@@ -48,7 +51,7 @@ export const copyImageAction: Action = {
   icon: "copy",
   run: async ({ arg }) => {
     const value = arg as CopyImage | undefined;
-    if (!value?.image?.data || typeof value.image.mimeType !== "string") return;
+    if (!value?.image || (!value.image.data && !value.image.uri)) return;
     try {
       await writeClipboardPng(imagePng(value.image));
       value.onCopied?.();

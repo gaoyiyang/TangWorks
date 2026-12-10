@@ -310,25 +310,16 @@ export function SessionDetailsPanel({
 
   const jumpToTurn = useCallback(
     (index: number, turnKey?: string) => {
-      if (task) {
-        setActiveTurn({ taskId: task.id, index });
-        if (turnKey) setChosenFilesTurn({ taskId: task.id, key: turnKey });
-      }
-      // Message nav indexes are relative to the loaded page; rows carry absolute turn numbers.
-      // Scope the lookup to this conversation: hidden tabs and drawers keep their own rows.
-      const absoluteTurn = String(index + entryStartTurn);
-      const scopes = document.querySelectorAll<HTMLElement>(`[data-agent-stream="${task?.id ?? ""}"]`);
-      let target: HTMLElement | null = null;
-      for (const scope of scopes) {
-        // Prefer a visible stream when the same conversation is mounted twice.
-        if (scope.getClientRects().length === 0) continue;
-        target =
-          Array.from(scope.querySelectorAll<HTMLElement>("[data-row-turn]")).find(
-            (el) => el.dataset.rowTurn === absoluteTurn,
-          ) ?? null;
-        if (target) break;
-      }
-      target?.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (!task) return;
+      setActiveTurn({ taskId: task.id, index });
+      if (turnKey) setChosenFilesTurn({ taskId: task.id, key: turnKey });
+      // 交由可见的 Stream 组件处理：若目标轮次尚未渲染进 DOM（处于 ENTRY_BATCH 或分页窗口之外），
+      // Stream 会自动展开批次/拉取全量历史并在布局完成后精准滚动定位。
+      window.dispatchEvent(
+        new CustomEvent("tangworks:jump-to-turn", {
+          detail: { taskId: task.id, turn: index + entryStartTurn },
+        }),
+      );
     },
     [task, entryStartTurn],
   );

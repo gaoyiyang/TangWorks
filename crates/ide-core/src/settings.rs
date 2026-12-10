@@ -781,12 +781,6 @@ pub const DEFAULT_MCP_DISABLED_TOOLS: &[&str] = &[
     "devcontainer_up",
     "devcontainer_exec",
     "devcontainer_stop",
-    // 自动化管理
-    "list_automations",
-    "preview_automation_schedule",
-    "save_automation",
-    "control_automation",
-    "schedule_next_run",
 ];
 
 pub fn default_mcp_disabled_tools() -> Vec<String> {

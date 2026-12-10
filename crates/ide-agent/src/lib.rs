@@ -261,6 +261,12 @@ impl AgentPaths {
         Some(local_data.join("tangworks").join("acp-binaries"))
     }
 
+    /// 托管工具目录（与启动时 `ide_tools::extend_process_path` 保持一致）：`<local_data>/tools`。
+    pub(crate) fn tools_dir(&self) -> Option<PathBuf> {
+        let local_data = self.cli_dir.parent()?.parent()?;
+        Some(ide_tools::tools_dir(local_data))
+    }
+
     pub(crate) fn provider_specs(&self) -> Vec<provider::ProviderSpec> {
         let mut specs = provider::load(self.custom_agents_dir.as_deref(), self.env_secrets.as_deref());
         for spec in &mut specs {
@@ -1936,12 +1942,17 @@ impl AgentManager {
         let start_turn = end_turn.saturating_sub(page_turns);
         let from_idx = if start_turn == 0 { 0 } else { starts[start_turn] };
         let to_idx = if end_turn >= starts.len() { entries.len() } else { starts[end_turn] };
-        Ok(AgentEntriesPage {
-            entries: entries[from_idx..to_idx].to_vec(),
-            total_turns,
-            start_turn: start_turn as u32,
-            has_more: start_turn > 0,
-        })
+        let mut slice = entries[from_idx..to_idx].to_vec();
+        // 长会话仅加载尾部页时，若最新的 `AgentEntry::Plan` 位于更早的轮次（因 `upsert_plan`
+        // 原地更新首次插入位置），则把该 Plan 附带在尾部页头部，确保右侧进度栏始终可见。
+        if before_turn.is_none()
+            && from_idx > 0
+            && !slice.iter().any(|e| matches!(e, AgentEntry::Plan { .. }))
+            && let Some(plan) = entries[..from_idx].iter().rev().find(|e| matches!(e, AgentEntry::Plan { .. }))
+        {
+            slice.insert(0, plan.clone());
+        }
+        Ok(AgentEntriesPage { entries: slice, total_turns, start_turn: start_turn as u32, has_more: start_turn > 0 })
     }
 
     /// Session ids the tasks already hold (native drivers reuse the CLI's own id).

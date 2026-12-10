@@ -771,3 +771,109 @@
 .rawConfigToggle:hover {
   color: var(--fg-strong);
 }
+
+/* OpenCode 专属可视化面板 & 密码显隐控件 */
+.opencodeHeaderRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.opencodeActionRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.opencodeSubheading {
+  font-size: var(--fs-tiny);
+  font-weight: 600;
+  color: var(--fg-muted);
+  margin-top: var(--space-1);
+}
+
+.opencodeList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.opencodeProviderRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+}
+
+.opencodeProviderMeta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.opencodeProviderControls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.opencodeCustomCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.opencodeCustomDetail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: 6px 12px 8px;
+  border-left: 2px solid var(--border);
+  margin-left: var(--space-2);
+}
+
+.opencodeDocsLink {
+  font-size: var(--fs-tiny);
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.opencodeDocsLink:hover {
+  text-decoration: underline;
+}
+
+.opencodeMiniSelect {
+  min-width: 120px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-input, var(--bg-elev));
+  color: var(--fg);
+  font-size: var(--fs-small);
+}
+
+.opencodeToolGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.passwordWrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.passwordWrap .input {
+  flex: 1;
+  min-width: 0;
+}

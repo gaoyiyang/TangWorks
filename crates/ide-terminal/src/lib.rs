@@ -362,6 +362,19 @@ impl TerminalManager {
             }
         }
         apply_powershell_env(&shell, &mut cmd);
+        // 运行期新安装的托管 CLI / Node.js 目录自动追加到内置终端的 PATH（不覆盖用户已有 PATH 中的同名 CLI）
+        let extra_cli_dirs = ide_core::tool_path::extra_bin_dirs();
+        if !extra_cli_dirs.is_empty() {
+            let current_path = cmd
+                .get_env("PATH")
+                .map(std::ffi::OsStr::to_os_string)
+                .or_else(|| std::env::var_os("PATH"))
+                .unwrap_or_default();
+            let merged = ide_core::tool_path::append_missing_dirs_to_path(&current_path, &extra_cli_dirs);
+            if merged != current_path {
+                cmd.env("PATH", merged);
+            }
+        }
 
         #[cfg(unix)]
         let wait_writable = ide_core::input::nonblocking(

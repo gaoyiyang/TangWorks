@@ -42,7 +42,7 @@ import {
 } from "../model";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
-import { loadEarlierEntries, useAgents } from "../store";
+import { loadEarlierEntries, loadEntries, useAgents } from "../store";
 import { thoughtDurations } from "../timeline";
 import { conversationRows, isProcessEntry, rowEntries, type ConversationRow, type EntryRow } from "./conversationRows";
 import { FindBar } from "./FindBar";
@@ -413,7 +413,65 @@ export function Stream({
   const pageLoading = useRef(false);
   /** Height before a server page is prepended, to keep the viewport on the same rows. */
   const prependHeight = useRef<number | null>(null);
+  /** 待定位的绝对轮次号（当用户点击「消息导航」中尚未渲染/未加载的早期消息时触发）。 */
+  const pendingJumpTurn = useRef<number | null>(null);
   const prependedCount = page?.prependedCount ?? 0;
+
+  useEffect(() => {
+    pendingJumpTurn.current = null;
+  }, [key]);
+
+  useEffect(() => {
+    if (subagent) return;
+    const onJump = (event: Event) => {
+      const detail = (event as CustomEvent<{ taskId?: string; turn?: number }>).detail;
+      if (!detail || detail.taskId !== task.id || typeof detail.turn !== "number") return;
+      const el = ref.current;
+      if (!el || !latest.current.visible || el.getClientRects().length === 0) return;
+      const targetTurn = detail.turn;
+      const turnStr = String(targetTurn);
+      const existing = Array.from(el.querySelectorAll<HTMLElement>("[data-row-turn]")).find(
+        (node) => node.dataset.rowTurn === turnStr,
+      );
+      position.current = { top: el.scrollTop, stick: false };
+      positions.set(key, position.current);
+      markUserScroll();
+      if (existing) {
+        pendingJumpTurn.current = null;
+        existing.scrollIntoView({ behavior: "smooth", block: "start" });
+        updateJumpVisibility(el);
+        return;
+      }
+      // 目标轮次尚未渲染进 DOM：记录待跳轮次，若在分页窗口之外则先拉全量历史，并展开本地全部批次
+      pendingJumpTurn.current = targetTurn;
+      if (page && targetTurn < page.startTurn) {
+        void loadEntries(task.id, null);
+      }
+      setShown(Number.MAX_SAFE_INTEGER);
+    };
+    window.addEventListener("tangworks:jump-to-turn", onJump);
+    return () => window.removeEventListener("tangworks:jump-to-turn", onJump);
+  }, [key, markUserScroll, page, positions, subagent, task.id, updateJumpVisibility]);
+
+  useLayoutEffect(() => {
+    const targetTurn = pendingJumpTurn.current;
+    const el = ref.current;
+    if (targetTurn === null || !el || !entries) return;
+    if (page && targetTurn < page.startTurn) return;
+    if (start > 0) return;
+    const turnStr = String(targetTurn);
+    const target = Array.from(el.querySelectorAll<HTMLElement>("[data-row-turn]")).find(
+      (node) => node.dataset.rowTurn === turnStr,
+    );
+    pendingJumpTurn.current = null;
+    if (target) {
+      position.current = { top: el.scrollTop, stick: false };
+      positions.set(key, position.current);
+      markUserScroll();
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+      updateJumpVisibility(el);
+    }
+  }, [entries, key, markUserScroll, page, positions, start, updateJumpVisibility]);
   const loadEarlier = useCallback(() => {
     const el = ref.current;
     const { start: currentStart, visible: isVisible } = latest.current;

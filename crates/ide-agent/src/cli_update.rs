@@ -135,11 +135,9 @@ pub(crate) fn install_streamed(
         on_log("CLI is already installed and ready.");
         return Ok(Installed);
     }
-    let search = ide_core::tool_path::search_path();
-    let Some(npm) = ide_core::process::find_executable("npm", &search)
-        .filter(|_| ide_core::process::find_executable("node", &search).is_some())
-    else {
-        on_log("Node.js / npm was not found on PATH.");
+    let min_node = crate::catalog::agent(id).and_then(|a| a.node_required);
+    let Some((npm, extra_path)) = resolve_or_install_npm(paths, min_node, cancel, on_log)? else {
+        on_log("Node.js / npm could not be resolved.");
         return Ok(NodeRequired);
     };
     if cancel.is_cancelled() {
@@ -159,7 +157,7 @@ pub(crate) fn install_streamed(
     let prefix_str = prefix.to_string_lossy().into_owned();
     let args = install_args(&prefix_str, &pkg_spec);
     on_log(&format!("> {} {}", npm.display(), args.join(" ")));
-    match run_npm_streamed(&npm, &args, cancel, on_log) {
+    match run_npm_streamed(&npm, &args, extra_path.as_deref(), cancel, on_log) {
         Err(error) if error.kind == ErrorKind::Unavailable => {
             on_log(&format!("[error] {}", error.message));
             return Ok(Error { code: error.message });
@@ -177,6 +175,10 @@ pub(crate) fn install_streamed(
         return Err(IdeError::cancelled());
     }
     fs::write(marker, [])?;
+    // 安装完成后立即把该 CLI 的 `.bin` 目录注入运行期 PATH 兜底列表（无需重启应用）
+    if let Some(bin_dir) = installation.link.parent() {
+        ide_core::tool_path::register_extra_bin_dir(bin_dir.to_path_buf());
+    }
     on_log("Installation completed and verified.");
     Ok(Installed)
 }
@@ -205,10 +207,8 @@ impl AgentManager {
         if provider::installed_with_env(spec.executable(), &spec.env) {
             return Ok(Installed);
         }
-        let search = ide_core::tool_path::search_path();
-        let Some(npm) = ide_core::process::find_executable("npm", &search)
-            .filter(|_| ide_core::process::find_executable("node", &search).is_some())
-        else {
+        let min_node = crate::catalog::agent(id).and_then(|a| a.node_required);
+        let Some((npm, _extra_path)) = resolve_or_install_npm(&self.shared.paths, min_node, cancel, &|_| {})? else {
             return Ok(NodeRequired);
         };
         if cancel.is_cancelled() {
@@ -470,16 +470,77 @@ fn build_npm_command(npm: &Path, args: &[&str], loglevel: &str) -> Command {
     cmd
 }
 
+/// 解析可用的 `npm` / `node`；若宿主机未安装或版本低于 `min_node_version`，
+/// 自动下载托管便携版 Node.js LTS 并返回其路径与追加 `PATH` 目录。
+fn resolve_or_install_npm(
+    paths: &crate::AgentPaths,
+    min_node_version: Option<&str>,
+    cancel: &CancellationToken,
+    on_log: &(dyn Fn(&str) + Send + Sync),
+) -> IdeResult<Option<(PathBuf, Option<PathBuf>)>> {
+    let search = ide_core::tool_path::search_path();
+    if let (Some(node), Some(npm)) =
+        (ide_core::process::find_executable("node", &search), ide_core::process::find_executable("npm", &search))
+    {
+        let version_ok = match min_node_version {
+            None => true,
+            Some(required) => node_version_meets(&node, required),
+        };
+        if version_ok {
+            return Ok(Some((npm, None)));
+        }
+        on_log(&format!(
+            "Detected Node.js at {} does not meet >= {required_str}; installing managed Node.js LTS...",
+            node.display(),
+            required_str = min_node_version.unwrap_or("")
+        ));
+    }
+    let Some(tools_root) = paths.tools_dir() else {
+        on_log("Node.js / npm was not found on PATH and no managed tools directory is available.");
+        return Ok(None);
+    };
+    let bin_dir = ide_tools::node::ensure_managed_node(&tools_root, cancel, &|ev| match ev {
+        ide_tools::InstallEvent::Line { text } => on_log(&text),
+        ide_tools::InstallEvent::Progress { message, .. } => on_log(&message),
+    })?;
+    let Some((_node, npm)) = ide_tools::node::managed_node_executables(&tools_root) else {
+        return Ok(None);
+    };
+    Ok(Some((npm, Some(bin_dir))))
+}
+
+fn node_version_meets(node: &Path, required: &str) -> bool {
+    let mut cmd = std::process::Command::new(node);
+    cmd.arg("--version");
+    ide_core::process::prepare(&mut cmd);
+    let Ok(out) = cmd.output() else { return false };
+    if !out.status.success() {
+        return false;
+    }
+    let current = String::from_utf8_lossy(&out.stdout);
+    ide_core::tool_path::version_key(current.trim()) >= ide_core::tool_path::version_key(required)
+}
+
 fn run_npm_streamed(
     npm: &Path,
     args: &[&str],
+    extra_path: Option<&Path>,
     cancel: &CancellationToken,
     on_log: &(dyn Fn(&str) + Send + Sync),
 ) -> IdeResult<String> {
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    let cmd = build_npm_command(npm, args, "notice");
+    let mut cmd = build_npm_command(npm, args, "notice");
+    if let Some(dir) = extra_path {
+        // 确保刚安装好的托管 Node.js 目录排在子进程 PATH 最前面
+        let current = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs = vec![dir.to_path_buf()];
+        dirs.extend(std::env::split_paths(&current));
+        if let Ok(joined) = std::env::join_paths(dirs) {
+            cmd.env("PATH", joined);
+        }
+    }
     ide_tools::run_streamed(cmd, cancel, &|ev| match ev {
         ide_tools::InstallEvent::Line { text } => on_log(&text),
         ide_tools::InstallEvent::Progress { message, .. } => on_log(&message),

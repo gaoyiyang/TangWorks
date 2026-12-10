@@ -16,7 +16,9 @@ import {
   Button,
   Icon,
   IconButton,
+  Popup,
   Select,
+  Spinner,
   T,
   showContextMenu,
   type IconName,
@@ -78,6 +80,7 @@ import { SessionStatus } from "./SessionStatus";
 import { Elapsed } from "./WorkingRow";
 import { useNow } from "./shared";
 import { useSessionDrawer } from "./drawerContext";
+import { collectSessionWork, type SessionWorkItem } from "./sessionWorkModel";
 import { WorkingSubagents } from "./toolEntries";
 import { downloadConversationExport } from "../exportConversation";
 import { QuickMessagesDialog } from "../QuickMessagesDialog";
@@ -757,6 +760,10 @@ function RunningWorkPill({
 }) {
   const tx = useTx();
   const { openDrawer } = useSessionDrawer();
+  const [open, setOpen] = useState(false);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const anchorRef = useRef<HTMLButtonElement | null>(null);
+
   // 只跟踪本会话的委派子会话状态；其他运行中会话的 usage 更新不再重绘当前输入区
   const delegatedSignature = useAgents((s) => {
     let signature = "";
@@ -769,46 +776,114 @@ function RunningWorkPill({
   });
   const tasks = useMemo(() => useAgents.getState().tasks, [delegatedSignature, task.id]);
 
-  const bgCount = (task.background ?? []).filter((b) => b.kind !== "local_agent").length;
-  const subagents = useMemo(
-    () =>
-      (entries ?? []).filter(
-        (e): e is Extract<AgentEntry, { type: "subagent" }> =>
-          e.type === "subagent" && (e.status === "running" || e.status === "needsInput"),
-      ),
-    [entries],
-  );
-  const delegated = useMemo(
-    () =>
-      [...tasks.values()].filter((t) => t.parentTaskId === task.id && t.relation === "delegation" && isBusy(t.status)),
-    [tasks, task.id],
-  );
+  const summary = useMemo(() => collectSessionWork(task, entries, tasks.values()), [entries, task, tasks]);
 
-  const total = bgCount + subagents.length + delegated.length;
-  if (total === 0) return null;
+  if (summary.total === 0) return null;
 
-  const hasWaiting =
-    delegated.some((t) => t.status === "needsInput") || subagents.some((s) => s.status === "needsInput");
+  const openItem = (item: SessionWorkItem) => {
+    if (item.kind === "delegation") {
+      setOpen(false);
+      openDrawer({ kind: "delegation", taskId: item.id, title: item.title });
+      return;
+    }
+    if (item.kind === "subagent") {
+      setOpen(false);
+      onOpenSubagent(item.id);
+      return;
+    }
+    if (item.logPath) {
+      setOpen(false);
+      openDrawer({ kind: "file", path: item.logPath });
+      return;
+    }
+    if (item.output) {
+      setExpandedKey((prev) => (prev === item.key ? null : item.key));
+    }
+  };
+
+  const renderStatusIcon = (item: SessionWorkItem) => {
+    if (item.status === "needsInput") {
+      return <span className={styles.runningDotAmber} aria-hidden="true" />;
+    }
+    if (item.status === "running") {
+      return <Spinner size={12} />;
+    }
+    if (item.status === "failed") {
+      return <Icon name="error" size={12} />;
+    }
+    return <Icon name="green-checkmark" size={12} />;
+  };
+
+  const pillLabel =
+    summary.runningCount > 0
+      ? tx("{count} running").replace("{count}", String(summary.runningCount)) +
+        (summary.total > summary.runningCount ? ` / ${summary.total}` : "")
+      : `${summary.total} ${tx("Subagents & Background Tasks")}`;
+
+  const sections: Array<{ id: string; title: string; items: SessionWorkItem[] }> = [];
+  if (summary.subagents.length > 0) {
+    sections.push({ id: "subagents", title: tx("Subagents"), items: summary.subagents });
+  }
+  if (summary.backgroundTasks.length > 0) {
+    sections.push({ id: "bg", title: tx("Background Tasks"), items: summary.backgroundTasks });
+  }
 
   return (
-    <button
-      type="button"
-      className={styles.runningAggregate}
-      onClick={() => {
-        const waitingDel = delegated.find((t) => t.status === "needsInput") ?? delegated[0];
-        if (waitingDel) {
-          openDrawer({ kind: "delegation", taskId: waitingDel.id, title: waitingDel.title });
-          return;
-        }
-        const waitingSub = subagents.find((s) => s.status === "needsInput") ?? subagents[0];
-        if (waitingSub) onOpenSubagent(waitingSub.id);
-      }}
-      title={tx`${total} background work item(s) running`}
-    >
-      {hasWaiting && <span className={styles.runningDotAmber} aria-hidden="true" />}
-      <Icon name="run" size={12} />
-      <span>{tx("{count} running").replace("{count}", String(total))}</span>
-    </button>
+    <>
+      <button
+        ref={anchorRef}
+        type="button"
+        className={styles.runningAggregate}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        title={tx("View subagents and background tasks")}
+      >
+        {summary.waitingCount > 0 && <span className={styles.runningDotAmber} aria-hidden="true" />}
+        {summary.runningCount > 0 ? <Spinner size={11} /> : <Icon name="layers" size={12} />}
+        <span>{pillLabel}</span>
+        <Icon name="chevron-down" size={11} />
+      </button>
+      <Popup
+        open={open}
+        anchor={anchorRef}
+        placement="top-start"
+        offset={6}
+        aria-label={tx("Subagents & Background Tasks")}
+        className={styles.workPopup}
+        onClose={() => setOpen(false)}
+      >
+        {sections.map((section) => (
+          <div key={section.id} className={styles.workSection}>
+            <div className={styles.workSectionHeader}>
+              <span>{section.title}</span>
+              <span>{section.items.length}</span>
+            </div>
+            {section.items.map((item) => {
+              const expanded = expandedKey === item.key;
+              return (
+                <div key={item.key} className={styles.workItemWrap}>
+                  <button
+                    type="button"
+                    className={styles.workItemRow}
+                    title={item.logPath || item.title}
+                    onClick={() => openItem(item)}
+                  >
+                    <span className={styles.workItemStatus}>{renderStatusIcon(item)}</span>
+                    <span className={styles.workItemBody}>
+                      <span className={styles.workItemTitle}>{item.title}</span>
+                      {item.subtitle && <span className={styles.workItemSub}>{item.subtitle}</span>}
+                    </span>
+                    <Icon name="chevron-right" size={11} />
+                  </button>
+                  {expanded && item.output && <pre className={styles.workItemPreview}>{item.output}</pre>}
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      </Popup>
+    </>
   );
 }
 

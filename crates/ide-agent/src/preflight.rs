@@ -423,15 +423,18 @@ pub fn run(paths: &AgentPaths, id: &str) -> PreflightResult {
                 None => fail(
                     "node",
                     "Node.js",
-                    "Node.js is not on PATH",
-                    vec![open_fix("Download Node.js", "https://nodejs.org/")],
+                    "Node.js is not on PATH (click Install to auto-download managed Node.js LTS)",
+                    vec![install_fix("Install"), open_fix("Download Node.js", "https://nodejs.org/")],
                 ),
             });
             checks.push(match which("npm") {
                 Some(path) => pass("npm", "npm", path.display().to_string()),
-                None => {
-                    fail("npm", "npm", "npm is not on PATH", vec![open_fix("Download Node.js", "https://nodejs.org/")])
-                }
+                None => fail(
+                    "npm",
+                    "npm",
+                    "npm is not on PATH (click Install to auto-download managed Node.js LTS)",
+                    vec![install_fix("Install"), open_fix("Download Node.js", "https://nodejs.org/")],
+                ),
             });
             if let Some(required) = agent.node_required {
                 let current = node_version.as_deref();
@@ -443,7 +446,7 @@ pub fn run(paths: &AgentPaths, id: &str) -> PreflightResult {
                         "node_version",
                         "Node.js version",
                         format!("{} is older than the required {required}", current.unwrap_or("unknown")),
-                        vec![open_fix("Download Node.js", "https://nodejs.org/")],
+                        vec![install_fix("Install"), open_fix("Download Node.js", "https://nodejs.org/")],
                     )
                 } else {
                     pass(

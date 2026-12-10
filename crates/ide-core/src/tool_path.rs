@@ -7,6 +7,47 @@ use crate::version_managers;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, RwLock};
+
+/// 运行期动态安装完成（尚未重启应用）的托管 CLI / 二进制可执行目录列表；
+/// 统一追加在用户原有 `PATH` 之后，仅在 `PATH` 中缺少对应 CLI 时兜底生效。
+static EXTRA_BIN_DIRS: LazyLock<RwLock<Vec<PathBuf>>> = LazyLock::new(|| RwLock::new(Vec::new()));
+
+/// 注册一个运行期新安装的可执行目录（幂等去重，仅接受绝对路径）。
+pub fn register_extra_bin_dir(dir: PathBuf) {
+    if !dir.is_absolute() {
+        return;
+    }
+    if let Ok(mut list) = EXTRA_BIN_DIRS.write()
+        && !list.contains(&dir)
+    {
+        list.push(dir);
+    }
+}
+
+/// 返回运行期已注册的全部托管 CLI 目录快照。
+pub fn extra_bin_dirs() -> Vec<PathBuf> {
+    EXTRA_BIN_DIRS.read().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// 将 `extra` 中尚未出现在 `path` 里的绝对目录**追加**到 `path` 末尾（不覆盖用户已有 `PATH` 中的 CLI）。
+pub fn append_missing_dirs_to_path(path: &OsStr, extra: &[PathBuf]) -> OsString {
+    if extra.is_empty() {
+        return path.to_owned();
+    }
+    let mut dirs: Vec<PathBuf> = if path.is_empty() { Vec::new() } else { std::env::split_paths(path).collect() };
+    let mut changed = false;
+    for dir in extra {
+        if dir.is_absolute() && !dirs.contains(dir) {
+            dirs.push(dir.clone());
+            changed = true;
+        }
+    }
+    if !changed {
+        return path.to_owned();
+    }
+    std::env::join_paths(dirs).unwrap_or_else(|_| path.to_owned())
+}
 
 /// Why netcoredbg can't be installed here, for the two platforms Samsung publishes no build
 /// for; the tool installer and the debugger's "not found" error both say it.
@@ -147,7 +188,29 @@ fn search_dirs(
     if let Some(home) = home {
         dirs.extend(USER_DIRS.iter().map(|d| home.join(d)));
         dirs.extend(nvm_bins(&home.join(".nvm/versions/node")));
+        // 厂商常见独立 CLI 安装目录（仅在 PATH 未包含对应 CLI 时作为兜底）
+        dirs.push(home.join(".opencode").join("bin"));
+        dirs.push(home.join(".minimax-code").join("bin"));
+        dirs.push(home.join(".minimax-code"));
+        // Windows 常见 Node 版本管理器（nvm-windows / Scoop）与 Antigravity 默认目录自动探测
+        #[cfg(windows)]
+        {
+            if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
+                dirs.push(PathBuf::from(local_app).join("agy").join("bin"));
+            }
+            if let Some(symlink) = std::env::var_os("NVM_SYMLINK") {
+                dirs.push(PathBuf::from(symlink));
+            }
+            if let Some(nvm_home) = std::env::var_os("NVM_HOME") {
+                dirs.extend(nvm_windows_dirs(&PathBuf::from(nvm_home)));
+            }
+            let scoop = std::env::var_os("SCOOP").map(PathBuf::from).unwrap_or_else(|| home.join("scoop"));
+            dirs.push(scoop.join("apps").join("nodejs-lts").join("current"));
+            dirs.push(scoop.join("apps").join("nodejs").join("current"));
+        }
     }
+    // 运行期由 TangWorks 自动安装的托管 CLI 目录（追加在用户原有 PATH 之后）
+    dirs.extend(extra_bin_dirs());
     dirs.extend(RUSTUP_PROXY_DIRS.iter().map(PathBuf::from));
     // Version managers' shims after real tool directories: a shim exists for a command any
     // installed version has, and fails when the selected one lacks it. Before the system's,
@@ -204,6 +267,20 @@ fn nvm_bins(dir: &Path) -> Vec<PathBuf> {
         .collect();
     versions.sort();
     versions.into_iter().rev().map(|(_, bin)| bin).collect()
+}
+
+/// Windows `nvm-windows` 下的各版本目录（`node.exe` 直接位于版本根目录），按版本号从新到旧排序。
+#[cfg(windows)]
+fn nvm_windows_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut versions: Vec<(Vec<u64>, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| (version_key(&e.file_name().to_string_lossy()), e.path()))
+        .collect();
+    versions.sort();
+    versions.into_iter().rev().map(|(_, p)| p).collect()
 }
 
 /// `v22.10.1` as `[22, 10, 1]`: v22 is newer than v9, v20.10 newer than v20.9.

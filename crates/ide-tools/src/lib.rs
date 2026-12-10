@@ -22,6 +22,7 @@ pub mod formatter;
 pub mod jdk;
 pub mod mirror;
 mod moved_venv;
+pub mod node;
 pub mod platform;
 #[cfg(any(windows, test))]
 pub mod portable_update;
@@ -161,7 +162,11 @@ pub fn tools_bin_dirs(app_data: &Path) -> Vec<PathBuf> {
 }
 
 fn bin_dirs_in(root: &Path, platform: Platform) -> Vec<PathBuf> {
-    let mut dirs = vec![root.join("node_modules").join(".bin")];
+    let mut dirs = vec![
+        root.join("node_modules").join(".bin"),
+        // 托管便携版 Node.js LTS（未安装时目录不存在会被 OS 忽略，安装后立即优先生效）
+        node::managed_node_bin_dir(root, platform),
+    ];
     for spec in TOOLS {
         if let Some(d) = managed_bin_dir(root, spec, platform)
             && !dirs.contains(&d)
@@ -213,16 +218,74 @@ pub fn extend_process_path(app_data: &Path) {
 
 /// `path` (a `PATH` value) with [`tools_bin_dirs`] in front, those it lacks, and the
 /// mise / asdf shims when their shell hook didn't put them there.
+/// 同时将 TangWorks 已安装的托管 Agent CLI（`<app_data>/agents/cli/*/node_modules/.bin`、
+/// `<app_data>/tangworks/acp-binaries/*/*`）及常见厂商独立 CLI 目录追加到 `PATH` 末尾，
+/// 仅在用户原有 `PATH` 缺少对应 CLI 时自动兜底生效。
 pub fn path_with_tools(app_data: &Path, path: &std::ffi::OsStr) -> OsString {
     let path = &ide_core::version_managers::path_with_shims(&ide_core::version_managers::managers(), path);
     let mut dirs = tools_bin_dirs(app_data);
     let current: Vec<PathBuf> = if path.is_empty() { Vec::new() } else { std::env::split_paths(path).collect() };
     dirs.retain(|d| !current.contains(d));
-    if dirs.is_empty() {
-        return path.to_owned();
+    let mut combined: Vec<PathBuf> = if dirs.is_empty() { current } else { dirs.into_iter().chain(current).collect() };
+    for extra in managed_agent_cli_bin_dirs(app_data) {
+        if extra.is_absolute() && !combined.contains(&extra) {
+            combined.push(extra);
+        }
     }
-    dirs.extend(current);
-    std::env::join_paths(dirs).unwrap_or_else(|_| path.to_owned())
+    std::env::join_paths(combined).unwrap_or_else(|_| path.to_owned())
+}
+
+/// 扫描 TangWorks 已安装的托管 Agent CLI 可执行目录（npm 前缀 `.bin` + 托管二进制目录 + 厂商默认目录）。
+pub fn managed_agent_cli_bin_dirs(app_data: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    // 1. npm 托管安装的 Agent CLI：`<app_data>/agents/cli/<id>/node_modules/.bin`
+    let cli_root = app_data.join("agents").join("cli");
+    if let Ok(entries) = std::fs::read_dir(&cli_root) {
+        for entry in entries.flatten() {
+            let bin = entry.path().join("node_modules").join(".bin");
+            if bin.is_dir() {
+                dirs.push(bin);
+            }
+        }
+    }
+    // 2. 托管二进制安装的 Agent：`<app_data>/tangworks/acp-binaries/<id>/<version>/`
+    let bin_root = app_data.join("tangworks").join("acp-binaries");
+    if let Ok(agents) = std::fs::read_dir(&bin_root) {
+        for agent_entry in agents.flatten() {
+            if let Ok(versions) = std::fs::read_dir(agent_entry.path()) {
+                for ver_entry in versions.flatten() {
+                    let ver_dir = ver_entry.path();
+                    let marker = ver_dir.join(".tangworks-installed");
+                    if let Ok(rel) = std::fs::read_to_string(&marker) {
+                        let exe = ver_dir.join(rel.trim());
+                        if let Some(parent) = exe.parent()
+                            && parent.is_dir()
+                            && !dirs.contains(&parent.to_path_buf())
+                        {
+                            dirs.push(parent.to_path_buf());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 3. 常见厂商独立 CLI 安装目录（存在时自动补齐）
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) {
+        for rel in [".opencode/bin", ".minimax-code/bin", ".minimax-code"] {
+            let p = home.join(rel);
+            if p.is_dir() && !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        }
+    }
+    #[cfg(windows)]
+    if let Some(local_app) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        let agy_bin = local_app.join("agy").join("bin");
+        if agy_bin.is_dir() && !dirs.contains(&agy_bin) {
+            dirs.push(agy_bin);
+        }
+    }
+    dirs
 }
 
 /// An in-flight install another request can join: extra callers subscribe to

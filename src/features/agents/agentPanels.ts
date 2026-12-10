@@ -135,6 +135,21 @@ const PANELS: Record<string, AgentPanelSpec> = {
             "1 小时缓存在较长停顿后依然有效，但写入缓存的计费高于 5 分钟缓存。",
           ),
           envToggle("CLAUDE_CODE_PROMPT_CACHE_SUBAGENT", "子智能体使用 1 小时缓存"),
+          envToggle(
+            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+            "启用网关模型发现",
+            "允许通过自定义 API 网关拉取可用模型列表（CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY）。",
+          ),
+          envToggle(
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+            "禁用非必要网络请求",
+            "关闭遥测与后台检查等非核心外联（CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC）。",
+          ),
+          envToggle(
+            "CLAUDE_CODE_ATTRIBUTION_HEADER",
+            "发送归因请求头",
+            "控制是否附带 CLAUDE_CODE_ATTRIBUTION_HEADER。",
+          ),
         ],
       },
     ],
@@ -283,6 +298,13 @@ const PANELS: Record<string, AgentPanelSpec> = {
           text("GOOGLE_GEMINI_BASE_URL", "API Base URL"),
           text("GOOGLE_CLOUD_PROJECT", "Vertex GCP 项目"),
           text("GOOGLE_CLOUD_LOCATION", "Vertex GCP 区域", "us-central1"),
+          text(
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "Vertex 服务账号密钥路径（JSON）",
+            "/path/to/service-account.json",
+            "Vertex AI Service Account 认证模式使用。",
+          ),
+          secret("GOOGLE_API_KEY", "Vertex API Key", "AIza…", "Vertex AI Express / API Key 认证模式使用。"),
         ],
       },
     ],
@@ -363,7 +385,7 @@ const PANELS: Record<string, AgentPanelSpec> = {
     docsUrl: "https://github.com/NousResearch/hermes-agent",
     sections: [
       {
-        title: "运行时目录",
+        title: "运行时目录与凭据",
         fields: [
           text(
             "HERMES_HOME",
@@ -371,6 +393,8 @@ const PANELS: Record<string, AgentPanelSpec> = {
             "~/.hermes",
             "留空使用默认 ~/.hermes 目录；可在下方直接编辑 config.yaml。",
           ),
+          text("OPENAI_BASE_URL", "API Base URL（可选）", "https://api.openai.com/v1"),
+          secret("OPENAI_API_KEY", "API Key（可选）", "sk-…"),
         ],
       },
     ],
@@ -392,6 +416,7 @@ const PANELS: Record<string, AgentPanelSpec> = {
               { value: "", label: "海外版（默认）" },
               { value: "internal", label: "中国版（internal）" },
               { value: "iOA", label: "iOA" },
+              { value: "self_hosted", label: "私有化部署（self_hosted）" },
             ],
             "设置 CODEBUDDY_INTERNET_ENVIRONMENT。中国大陆必须选「中国版（internal）」。",
           ),
@@ -495,6 +520,7 @@ const PANELS: Record<string, AgentPanelSpec> = {
             [
               { value: "subscription", label: "订阅登录（grok login）" },
               { value: "api_key", label: "XAI API 密钥" },
+              { value: "custom", label: "自定义端点（BYO）" },
             ],
             "选择订阅登录时会自动屏蔽继承自 Shell 的 XAI_API_KEY，确保使用 ~/.grok/auth.json。",
           ),
@@ -506,9 +532,9 @@ const PANELS: Record<string, AgentPanelSpec> = {
         fields: [
           config("permission_mode", "权限模式", "select", [
             { value: "default", label: "每次询问（default）" },
-            { value: "accept_edits", label: "自动批准编辑（accept_edits）" },
+            { value: "acceptEdits", label: "自动批准编辑（acceptEdits）" },
             { value: "auto", label: "智能自动批准（auto）" },
-            { value: "always_approve", label: "始终允许（always_approve）" },
+            { value: "bypassPermissions", label: "跳过全部权限确认（bypassPermissions）" },
           ]),
           config("reasoning_effort", "推理级别", "select", [
             { value: "low", label: "低（更快）" },
@@ -516,6 +542,13 @@ const PANELS: Record<string, AgentPanelSpec> = {
             { value: "high", label: "高" },
             { value: "xhigh", label: "最高" },
           ]),
+          config(
+            "auto_compact_threshold",
+            "自动压缩阈值（0-100）",
+            "text",
+            undefined,
+            "达到上下文占用百分比时自动触发压缩。",
+          ),
         ],
       },
     ],
@@ -541,7 +574,6 @@ const PANELS: Record<string, AgentPanelSpec> = {
             "订阅模式下启动时自动清理继承的 CURSOR_API_KEY 与 GROK_BUILD_API_KEY。",
           ),
           secret("CURSOR_API_KEY", "Cursor API 密钥", "key_…", "在 cursor.com/dashboard 获取，用于无头/服务器环境。"),
-          text("CURSOR_API_BASE_URL", "自定义 API 地址（可选）"),
           text("CURSOR_MODEL", "默认模型"),
         ],
       },
@@ -716,7 +748,7 @@ const PANELS: Record<string, AgentPanelSpec> = {
     description: "配置后重新连接。可用模型与权限模式由 mcode 在会话中提供。",
     loginCommands: [
       { label: "MiniMax 订阅（中国区）", command: "mcode login" },
-      { label: "国际区账号", command: "mcode login --global" },
+      { label: "国际区账号", command: "mcode login --region global" },
     ],
     docsUrl: "https://github.com/MiniMax-AI/minimax-code#quick-start",
     sections: [],

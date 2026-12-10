@@ -112,6 +112,23 @@ const MAX_ITEMS = 12;
 const MAX_OPEN_EDITORS = 5;
 const NO_IMAGES: AgentImage[] = [];
 
+/** 跨会话复制/粘贴输入框内 `[Image #N]` 占位符时暂存原始图片数据，确保粘贴到其他会话时自动携带附件并重编号。 */
+let copiedComposerImages: { text: string; byNumber: Map<number, AgentImage> } | null = null;
+
+/** 从剪贴板 HTML 中提取 `data:image/...;base64,...` 源（兼容直接从另一会话聊天流复制图片元素）。 */
+function extractHtmlDataImages(html: string): AgentImage[] {
+  if (!html) return [];
+  const results: AgentImage[] = [];
+  const regex = /src=["'](data:image\/[^"']+)["']/gi;
+  for (const match of html.matchAll(regex)) {
+    const url = match[1];
+    if (!url) continue;
+    const img = imageFromDataUrl(url, "image");
+    if (img) results.push(img);
+  }
+  return results;
+}
+
 type Section = "command" | "skill" | "open" | "project" | "context" | "files" | "agents" | "sessions";
 type AtTab = "all" | "files" | "agents" | "sessions" | "context";
 
@@ -325,6 +342,7 @@ export function Composer(props: ComposerProps) {
 
   // Late-bound handlers: the editor is created once per draft, the props change every render.
   const onKeyDownRef = useRef<(e: KeyboardEvent, view: EditorView) => boolean>(() => false);
+  const onCopyRef = useRef<(e: ClipboardEvent, view: EditorView) => boolean>(() => false);
   const onPasteRef = useRef<(e: ClipboardEvent, view: EditorView) => boolean>(() => false);
   const onContextMenuRef = useRef<(e: MouseEvent, view: EditorView) => boolean>(() => false);
   const onUpdateRef = useRef<(u: ViewUpdate) => void>(() => {});
@@ -350,6 +368,8 @@ export function Composer(props: ComposerProps) {
           Prec.highest(
             EditorView.domEventHandlers({
               keydown: (e, v) => onKeyDownRef.current(e, v),
+              copy: (e, v) => onCopyRef.current(e, v),
+              cut: (e, v) => onCopyRef.current(e, v),
               paste: (e, v) => onPasteRef.current(e, v),
               contextmenu: (e, v) => onContextMenuRef.current(e, v),
             }),
@@ -1196,28 +1216,103 @@ export function Composer(props: ComposerProps) {
     return true;
   };
 
+  const onCopy = (_e: ClipboardEvent, view: EditorView): boolean => {
+    const { from, to } = view.state.selection.main;
+    if (from === to) return false;
+    const selected = view.state.sliceDoc(from, to);
+    const currentImages = composerDraft(id).images;
+    const byNumber = new Map<number, AgentImage>();
+    for (const img of currentImages) {
+      if (img.inlineNumber != null && selected.includes(imageLabel(img.inlineNumber))) {
+        byNumber.set(img.inlineNumber, img);
+      }
+    }
+    copiedComposerImages = byNumber.size > 0 ? { text: selected, byNumber } : null;
+    return false;
+  };
+
+  const pasteCopiedComposerImages = (plain: string, view: EditorView): boolean => {
+    const stash = copiedComposerImages;
+    if (!stash || stash.text !== plain || stash.byNumber.size === 0) return false;
+    const current = composerDraft(id);
+    const docText = view.state.doc.toString();
+    let nextNumber = current.images.reduce((max, img) => Math.max(max, img.inlineNumber ?? 0), 0);
+    const appended: AgentImage[] = [];
+    const rename = new Map<number, number>();
+    for (const [oldNum, img] of stash.byNumber) {
+      do {
+        nextNumber += 1;
+      } while (docText.includes(imageLabel(nextNumber)));
+      rename.set(oldNum, nextNumber);
+      appended.push({ ...img, inlineNumber: nextNumber });
+    }
+    let rewritten = plain;
+    // 先替换为唯一临时令牌再回填新编号，避免 `#1 -> #2` 与 `#2 -> #3` 链式互相覆盖
+    for (const [oldNum] of rename) {
+      rewritten = rewritten.split(imageLabel(oldNum)).join(`\u0000IMG_${oldNum}\u0000`);
+    }
+    for (const [oldNum, newNum] of rename) {
+      rewritten = rewritten.split(`\u0000IMG_${oldNum}\u0000`).join(imageLabel(newNum));
+    }
+    const { from, to } = view.state.selection.main;
+    view.dispatch({
+      changes: { from, to, insert: rewritten },
+      selection: { anchor: from + rewritten.length },
+      effects: setComposerImages.of([...current.images, ...appended]),
+      userEvent: "input.paste",
+      scrollIntoView: true,
+    });
+    updateComposer(id, { images: [...current.images, ...appended] });
+    return true;
+  };
+
   const onPaste = (e: ClipboardEvent, view: EditorView): boolean => {
     const data = e.clipboardData;
     if (!data) return false;
-    const pasted = [...data.files].filter((f) => f.type.startsWith("image/"));
-    if (pasted.length) {
-      e.preventDefault();
-      readImageFiles(pasted);
-      return true;
+    const fileList: File[] = [...data.files].filter((f) => f.type.startsWith("image/"));
+    if (!fileList.length && data.items) {
+      for (const item of Array.from(data.items)) {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) fileList.push(file);
+        }
+      }
     }
-    if (isTauri() && !data.types.length) {
-      // CodeMirror would otherwise paste empty text over the selection.
+    if (fileList.length) {
       e.preventDefault();
-      pasteClipboardImage().catch((error: unknown) =>
-        notifications().notify({
-          level: "error",
-          title: tx("Cannot insert image"),
-          body: String(error),
-        }),
-      );
+      readImageFiles(fileList);
       return true;
     }
     const plain = data.getData("text/plain");
+    const uriList = data.getData("text/uri-list");
+    if (!plain && !uriList) {
+      const htmlImages = extractHtmlDataImages(data.getData("text/html"));
+      if (htmlImages.length > 0) {
+        e.preventDefault();
+        const insert = rememberImageCaret();
+        insert(htmlImages.filter((img) => fitsLimit(img.name ?? "image", (img.data.length * 3) / 4)));
+        return true;
+      }
+      const types = Array.from(data.types);
+      const mayHoldImage =
+        !types.length || types.some((t) => t === "Files" || t.startsWith("image/") || t === "text/html");
+      if (isTauri() && mayHoldImage) {
+        // CodeMirror would otherwise paste empty text over the selection.
+        e.preventDefault();
+        pasteClipboardImage().catch((error: unknown) =>
+          notifications().notify({
+            level: "error",
+            title: tx("Cannot insert image"),
+            body: String(error),
+          }),
+        );
+        return true;
+      }
+    }
+    if (plain && pasteCopiedComposerImages(plain, view)) {
+      e.preventDefault();
+      return true;
+    }
     if (plain && pasteCopied(plain, view)) {
       e.preventDefault();
       return true;
@@ -1263,6 +1358,7 @@ export function Composer(props: ComposerProps) {
               if (!view.dom.isConnected) return;
               if (plain) {
                 if (
+                  !pasteCopiedComposerImages(plain, view) &&
                   !pasteCopied(plain, view) &&
                   !pasteLink(plain, view) &&
                   !pastePath(plain, view) &&
@@ -1463,6 +1559,7 @@ export function Composer(props: ComposerProps) {
 
   useLayoutEffect(() => {
     onUpdateRef.current = onUpdate;
+    onCopyRef.current = onCopy;
     onPasteRef.current = onPaste;
     onContextMenuRef.current = onContextMenu;
     onKeyDownRef.current = onKeyDown;

@@ -349,6 +349,14 @@ async fn build_fast_snapshot(
     let cfg_clone = config_dir.clone();
     let (projects, _) =
         host.blocking(move || Ok(build_projects_and_roots(&cfg_clone, current_root.as_deref()))).await?;
+    // 用户主动加入工作台的项目目录（及其工作树）在内存中自动标记为已信任，
+    // 避免 Agent 在工作台内通过 MCP 创建/执行自动化任务时被误拦截为 Restricted Mode。
+    for proj in &projects {
+        let _ = host.trust.decide(&proj.path.0, true, false);
+        for wt in &proj.worktrees {
+            let _ = host.trust.decide(&wt.path.0, true, false);
+        }
+    }
     // 双向同步：将在独立编辑器窗口中新建的纳管项目会话也载入工作台 AgentManager
     if let Some(mgr) = agents.as_ref() {
         let managed_roots: Vec<PathBuf> = projects.iter().map(|p| p.path.0.clone()).collect();
@@ -409,19 +417,23 @@ pub async fn workbench_add_folder(host: &Host, window: &str, path: PathBuf) -> I
 
     let cfg_clone = config_dir.clone();
     let curr_clone = current_root.clone();
-    host.blocking(move || {
-        if !path.is_dir() {
-            return Err(IdeError::not_found(format!("folder does not exist: {}", path.display())));
-        }
-        let target = canon(&path);
-        let mut saved = collect_project_roots(&cfg_clone, curr_clone.as_deref());
-        let mut seen: HashSet<String> = saved.iter().map(|p| path_key(p)).collect();
-        if seen.insert(path_key(&target)) {
-            saved.push(target);
-        }
-        save_paths(&cfg_clone, &saved)
-    })
-    .await?;
+    let target = host
+        .blocking(move || {
+            if !path.is_dir() {
+                return Err(IdeError::not_found(format!("folder does not exist: {}", path.display())));
+            }
+            let target = canon(&path);
+            let mut saved = collect_project_roots(&cfg_clone, curr_clone.as_deref());
+            let mut seen: HashSet<String> = saved.iter().map(|p| path_key(p)).collect();
+            if seen.insert(path_key(&target)) {
+                saved.push(target.clone());
+            }
+            save_paths(&cfg_clone, &saved)?;
+            Ok(target)
+        })
+        .await?;
+    // 用户通过文件夹选择器主动加入工作台的项目，直接持久化信任状态，确保后续自动化与 MCP 工具可用
+    let _ = host.trust.decide(&target, true, true);
 
     build_fast_snapshot(host, config_dir, current_root, agents).await
 }
