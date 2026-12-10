@@ -15,6 +15,8 @@ export const commands = {
 	/**  Answers a non-blocking question, without cancelling the current turn. */
 	agentAnswerQuestion: (task: string, question: string, answer: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_answer_question", { task, question, answer })),
 	agentArchive: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_archive", { task })),
+	/**  Probes authentication status for an agent settings panel. */
+	agentAuthStatus: (id: string) => typedError<AgentAuthStatus, IdeError>(__TAURI_INVOKE("agent_auth_status", { id })),
 	/**  Deletes an automation and its run history entries. */
 	agentAutomationDelete: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_automation_delete", { id })),
 	/**  Exports automation `id` into portable `.automation.md` text. */
@@ -75,9 +77,11 @@ export const commands = {
 	 *  The vendor configuration keys the agent's panel edits (Codex `config.toml`,
 	 *  Claude `settings.json`, OpenCode `opencode.json`, Gemini `settings.json`).
 	 */
-	agentConfigGet: (id: string) => typedError<AgentConfigFile, IdeError>(__TAURI_INVOKE("agent_config_get", { id })),
+	agentConfigGet: (id: string) => typedError<AgentConfigFile_Serialize, IdeError>(__TAURI_INVOKE("agent_config_get", { id })),
 	/**  Writes only the panel's keys, leaving the rest of the vendor file untouched. */
 	agentConfigSet: (id: string, values: { [key in string]: string }) => typedError<null, IdeError>(__TAURI_INVOKE("agent_config_set", { id, values })),
+	/**  Writes raw vendor config text (TOML / JSON / YAML) for the advanced editor. */
+	agentConfigSetRaw: (id: string, raw: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_config_set_raw", { id, raw })),
 	/**  Reads the running session's context categories without sending a prompt. */
 	agentContextUsage: (task: string) => typedError<AgentContextUsage, IdeError>(__TAURI_INVOKE("agent_context_usage", { task })),
 	/**  Default Copilot CLI sign-in status alongside authenticated `github.com` accounts in `gh`. */
@@ -318,6 +322,8 @@ export const commands = {
 	 *  starting a turn; its output goes to the agent with the next message.
 	 */
 	agentShell: (task: string, command: string, request: RequestId) => typedError<null, IdeError>(__TAURI_INVOKE("agent_shell", { task, command, request })),
+	/**  Signs out of an agent's cached account credentials (e.g. Antigravity) after stopping its sessions. */
+	agentSignOut: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_sign_out", { id })),
 	/**  Resolves a GitHub `owner/repo[/path][@ref]` source and lists the `SKILL.md` skills in it. */
 	agentSkillsBrowse: (source: string, request: RequestId) => typedError<RemoteSkillBrowseResult, IdeError>(__TAURI_INVOKE("agent_skills_browse", { source, request })),
 	/**  Installs the selected skill subtree into `~/.agents/skills` (User) or `<workspace>/.agents/skills` (Workspace). */
@@ -3266,6 +3272,12 @@ export type AgentAcceptSkipped = {
 /**  Why a task needs the user's attention (native / in-app notify). */
 export type AgentAttentionReason = "finished" | "input" | "failed";
 
+export type AgentAuthStatus = {
+	/**  `loggedIn` | `notLoggedIn` | `notInstalled` | `unknown` */
+	status: string,
+	detail: string,
+};
+
 /**  Live auto-memory status and capability summary for one agent family. */
 export type AgentAutoMemoryStatus = AgentAutoMemoryStatus_Serialize | AgentAutoMemoryStatus_Deserialize;
 
@@ -3593,14 +3605,34 @@ export type AgentConfigChoice = {
 	value: string,
 };
 
-export type AgentConfigFile = {
+export type AgentConfigFile = AgentConfigFile_Serialize | AgentConfigFile_Deserialize;
+
+export type AgentConfigFile_Deserialize = {
 	/**  The vendor file the panel reads and writes. */
 	path: string,
-	/**  `toml` or `json`. */
+	/**  `toml`, `json` or `yaml`. */
 	format: string,
 	/**  One entry per panel key; a missing key is an empty string. */
 	values: { [key in string]: string },
 	exists: boolean,
+	/**  原始配置文件内容（供高级原始编辑器展示，只读或可编辑）。 */
+	rawContent?: string | null,
+	/**  配置文件是否仅供只读展示（例如 Antigravity 的 `settings.json`）。 */
+	readOnly?: boolean,
+};
+
+export type AgentConfigFile_Serialize = {
+	/**  The vendor file the panel reads and writes. */
+	path: string,
+	/**  `toml`, `json` or `yaml`. */
+	format: string,
+	/**  One entry per panel key; a missing key is an empty string. */
+	values: { [key in string]: string },
+	exists: boolean,
+	/**  原始配置文件内容（供高级原始编辑器展示，只读或可编辑）。 */
+	rawContent?: string | null,
+	/**  配置文件是否仅供只读展示（例如 Antigravity 的 `settings.json`）。 */
+	readOnly: boolean,
 };
 
 /**  A session setting: an ACP select config option, or the older `modes` / `models`. */

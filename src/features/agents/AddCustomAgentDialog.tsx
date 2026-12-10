@@ -61,6 +61,7 @@ export function AddCustomAgentDialog({
     });
     return () => {
       alive = false;
+      void commands.cancelRequest(req);
     };
   }, [open, agents.length]);
 
@@ -74,6 +75,7 @@ export function AddCustomAgentDialog({
   }, [agents, query]);
 
   const reset = () => {
+    setQuery("");
     setError(null);
     setLogs([]);
     setJson("");
@@ -81,6 +83,12 @@ export function AddCustomAgentDialog({
     setCommand("");
     setArgs("");
     setEnv("");
+  };
+
+  const closeAndReset = () => {
+    if (installReq.current != null) void commands.cancelRequest(installReq.current);
+    reset();
+    onClose();
   };
 
   const install = async (agent: RegistryAgent) => {
@@ -102,8 +110,10 @@ export function AddCustomAgentDialog({
       if (isCancelled(e)) setLogs((prev) => [...prev, "⚠ Installation cancelled."]);
       else setError(e instanceof Error ? e.message : String(e));
     } finally {
-      installReq.current = null;
-      setInstalling(null);
+      if (installReq.current === req) {
+        installReq.current = null;
+        setInstalling(null);
+      }
     }
   };
 
@@ -113,10 +123,17 @@ export function AddCustomAgentDialog({
     setError(null);
     try {
       const outcomes = await call(commands.agentCustomImport(json));
-      const failed = outcomes.find((o) => !o.saved);
-      if (failed?.reason) setError(failed.reason);
-      onAdded();
-      if (!failed) onClose();
+      if (outcomes.length === 0) {
+        setError(tx("No agent_servers entries found in JSON."));
+        return;
+      }
+      const failed = outcomes.filter((o) => !o.saved);
+      if (outcomes.some((o) => o.saved)) onAdded();
+      if (failed.length > 0) {
+        setError(failed.map((o) => o.reason || o.id).join("\n"));
+      } else {
+        closeAndReset();
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -146,7 +163,7 @@ export function AddCustomAgentDialog({
         }),
       );
       onAdded();
-      onClose();
+      closeAndReset();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -245,7 +262,7 @@ export function AddCustomAgentDialog({
                 className={styles.textarea}
                 rows={5}
                 value={json}
-                placeholder={'{ "mcpServers": { "my-agent": { "command": "my-agent", "args": ["--acp"] } } }'}
+                placeholder={'{ "agent_servers": { "my-agent": { "command": "my-agent", "args": ["--acp"] } } }'}
                 onChange={(e) => setJson(e.target.value)}
               />
             </label>

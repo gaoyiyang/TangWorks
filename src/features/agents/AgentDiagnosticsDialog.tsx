@@ -33,6 +33,7 @@ export function AgentDiagnosticsDialog({
     queueMicrotask(() => {
       if (!alive) return;
       setLoading(true);
+      setReport(null);
       setError(null);
       setCopied(false);
       void call(commands.agentEnvDiagnostics(agentId ?? null))

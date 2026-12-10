@@ -1,51 +1,51 @@
 .body {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
 }
 
 .loading {
   display: flex;
   align-items: center;
-  gap: 8px;
-  color: var(--text-secondary);
-  font-size: 12px;
+  gap: var(--space-2);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
 }
 
 .error {
-  color: var(--text-error);
-  font-size: 12px;
+  color: var(--danger);
+  font-size: var(--fs-small);
   white-space: pre-wrap;
 }
 
 .verdict {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 9px 11px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  font-size: 12px;
+  border-radius: var(--radius-small);
+  border: 1px solid var(--border);
+  font-size: var(--fs-small);
   line-height: 1.45;
 }
 
 .ok {
-  color: var(--text-success);
-  border-color: var(--border-success, var(--border-subtle));
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 45%, var(--border));
 }
 
 .warn {
-  color: var(--text-warning, var(--text-secondary));
-  border-color: var(--border-warning, var(--border-subtle));
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
 }
 
 .fail {
-  color: var(--text-error);
-  border-color: var(--border-error, var(--border-subtle));
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
 }
 
 .info {
-  color: var(--text-secondary);
+  color: var(--fg-muted);
 }
 
 .section {
@@ -56,18 +56,18 @@
 
 .sectionTitle {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--fs-tiny);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--text-secondary);
+  color: var(--fg-muted);
 }
 
 .checks {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
   overflow: hidden;
 }
 
@@ -75,51 +75,51 @@
   display: grid;
   grid-template-columns: 8px minmax(90px, max-content) minmax(0, 1fr);
   align-items: baseline;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 6px 10px;
-  font-size: 12px;
+  font-size: var(--fs-small);
 }
 
 .check + .check {
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border);
 }
 
 .dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--text-secondary);
+  background: var(--fg-muted);
 }
 
 .dot.ok {
-  background: var(--text-success);
+  background: var(--success);
 }
 
 .dot.warn {
-  background: var(--text-warning, var(--text-secondary));
+  background: var(--warning);
 }
 
 .dot.fail {
-  background: var(--text-error);
+  background: var(--danger);
 }
 
 .label {
-  color: var(--text-primary);
+  color: var(--fg-strong);
   font-weight: 500;
 }
 
 .value {
-  color: var(--text-secondary);
+  color: var(--fg-muted);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-tiny);
   white-space: pre-wrap;
   word-break: break-all;
 }
 
 .hint {
   grid-column: 3;
-  color: var(--text-secondary);
-  font-size: 11px;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
 }
 
 .actions {

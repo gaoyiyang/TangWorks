@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { Channel } from "@tauri-apps/api/core";
 import type {
+  AgentAuthStatus,
   AgentCliUpdateResult,
   AgentConfigFile,
   AgentProbe,
@@ -130,7 +131,13 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
   const [savingInstructions, setSavingInstructions] = useState(false);
   const [configFile, setConfigFile] = useState<AgentConfigFile | null>(null);
   const [configDraft, setConfigDraft] = useState<Record<string, string>>({});
+  const [rawConfigDraft, setRawConfigDraft] = useState("");
+  const [rawConfigOpen, setRawConfigOpen] = useState(false);
+  const [savingRawConfig, setSavingRawConfig] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [authStatus, setAuthStatus] = useState<AgentAuthStatus | null>(null);
+  const [checkingAuth, setCheckingAuth] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
   const refreshAll = useCallback(async () => {
     setLoading(true);
@@ -170,7 +177,8 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
   const allOrdered = useMemo(
     () =>
       sortProvidersByPreferences(
-        providers.filter((p) => !hiddenIds.includes(p.id)),
+        // 隐藏旧版原生 `claude`/`codex` 兼容项，设置页统一展示 Codeg 对齐的 `claude-acp`/`codex-acp`
+        providers.filter((p) => !hiddenIds.includes(p.id) && p.id !== "claude" && p.id !== "codex"),
         customOrder,
       ),
     [providers, hiddenIds, customOrder],
@@ -189,9 +197,19 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     () => visibleProviders.find((p) => p.id === selectedId) ?? visibleProviders[0] ?? null,
     [visibleProviders, selectedId],
   );
+  const activeSelectedId = selected?.id ?? null;
+  const selectedRef = useRef(selected);
+  const selectedIdRef = useRef<string | null>(activeSelectedId);
+  useEffect(() => {
+    selectedRef.current = selected;
+    selectedIdRef.current = activeSelectedId;
+  }, [selected, activeSelectedId]);
+  const diagnoseSeqRef = useRef<Record<string, number>>({});
 
-  // 真实诊断：并行运行结构化预检、`agentProbe` 与 `agentCliUpdateCheck`
+  // 真实诊断：并行运行结构化预检、`agentProbe` 与 `agentCliUpdateCheck`（带请求序号防乱序覆盖）
   const runDiagnose = useCallback(async (id: string) => {
+    const seq = (diagnoseSeqRef.current[id] ?? 0) + 1;
+    diagnoseSeqRef.current[id] = seq;
     setProbingIds((prev) => new Set(prev).add(id));
     const req = nextRequestId();
     try {
@@ -200,6 +218,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
         call(commands.agentProbe(id, true)).catch(() => null),
         call(commands.agentCliUpdateCheck(id, req)).catch(() => null),
       ]);
+      if (diagnoseSeqRef.current[id] !== seq) return;
       if (preflightRes) {
         setPreflights((prev) => ({ ...prev, [id]: preflightRes }));
       }
@@ -210,22 +229,27 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
         setUpdateChecks((prev) => ({ ...prev, [id]: updateRes }));
       }
     } finally {
-      setProbingIds((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
+      if (diagnoseSeqRef.current[id] === seq) {
+        setProbingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }
     }
   }, []);
 
-  // 选中新智能体时自动同步表单，并在首次选中时后台静默触发一次真实版本预检
+  // 仅在切换选中智能体 ID 时重置表单草稿与拉取指令/配置，避免 `refreshAll()` 刷新列表时冲掉未保存草稿与 "Saved" 提示
   useEffect(() => {
-    if (!selected) return;
-    const id = selected.id;
+    const current = selectedRef.current;
+    if (!current || !activeSelectedId) return;
+    const id = activeSelectedId;
+    let alive = true;
     queueMicrotask(() => {
-      setEnvDraft(envToText(selected.env));
-      setCmdDraft(selected.commandOverridden ? selected.command : "");
-      setArgsDraft(selected.args.join(" "));
+      if (!alive) return;
+      setEnvDraft(envToText(current.env));
+      setCmdDraft(current.commandOverridden ? current.command : "");
+      setArgsDraft(current.args.join(" "));
       setShowCustomInstall(false);
       setSaveNotice(null);
       setCopiedNotice(false);
@@ -234,12 +258,14 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
       setInstructionsDraft("");
       setConfigFile(null);
       setConfigDraft({});
+      setRawConfigDraft("");
+      setRawConfigOpen(false);
+      setAuthStatus(null);
       if (!probedOnceRef.current.has(id)) {
         probedOnceRef.current.add(id);
         void runDiagnose(id);
       }
     });
-    let alive = true;
     void call(commands.agentSystemInstructions(id))
       .then((next) => {
         if (!alive) return;
@@ -252,12 +278,27 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
         if (!alive) return;
         setConfigFile(next.path ? next : null);
         setConfigDraft({ ...next.values });
+        setRawConfigDraft(next.rawContent ?? "");
       })
       .catch(() => {});
+    if (agentPanel(id)?.supportsAuthStatus) {
+      queueMicrotask(() => {
+        if (!alive) return;
+        setCheckingAuth(true);
+        void call(commands.agentAuthStatus(id))
+          .then((next) => {
+            if (alive) setAuthStatus(next);
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (alive) setCheckingAuth(false);
+          });
+      });
+    }
     return () => {
       alive = false;
     };
-  }, [selected, runDiagnose]);
+  }, [activeSelectedId, runDiagnose]);
 
   const activeLogs = selected ? (installLogs[selected.id] ?? []) : [];
   useEffect(() => {
@@ -316,6 +357,9 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
         await refreshAll();
         onChanged?.();
         void runDiagnose(p.id);
+      } else {
+        setInstallStatus((prev) => ({ ...prev, [p.id]: "error" }));
+        appendLog(p.id, `✗ No automatic installer available for ${p.name}.`);
       }
     } catch (e) {
       if (isCancelled(e)) {
@@ -374,6 +418,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
 
   const handleSaveConfig = async () => {
     if (!selected) return;
+    const targetId = selected.id;
     setSavingEnv(true);
     setSaveNotice(null);
     setErrorBanner(null);
@@ -383,7 +428,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
       if (selected.source.kind === "custom") {
         await call(
           commands.agentCustomSave({
-            id: selected.id,
+            id: targetId,
             name: selected.name,
             command: trimmedCmd || selected.command,
             args: argsDraft.trim() ? argsDraft.trim().split(/\s+/) : [],
@@ -391,16 +436,16 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
           }),
         );
       } else {
-        await call(commands.agentSetEnv(selected.id, parsedEnv));
+        await call(commands.agentSetEnv(targetId, parsedEnv));
         if (!selected.commandReadOnlyReason) {
-          await call(commands.agentSetCommand(selected.id, trimmedCmd || null));
+          await call(commands.agentSetCommand(targetId, trimmedCmd || null));
         }
       }
-      setSaveNotice(tx("Saved"));
+      if (selectedIdRef.current === targetId) setSaveNotice(tx("Saved"));
       await refreshAll();
       onChanged?.();
     } catch (e) {
-      setErrorBanner(e instanceof Error ? e.message : String(e));
+      if (selectedIdRef.current === targetId) setErrorBanner(e instanceof Error ? e.message : String(e));
     } finally {
       setSavingEnv(false);
     }
@@ -408,14 +453,18 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
 
   const handleSaveInstructions = async () => {
     if (!selected) return;
+    const targetId = selected.id;
+    const draft = instructionsDraft;
     setSavingInstructions(true);
     setErrorBanner(null);
     try {
-      await call(commands.agentSaveSystemInstructions(selected.id, instructionsDraft));
-      setInstructions((prev) => ({ ...(prev ?? { path: instructions?.path }), content: instructionsDraft }));
-      setSaveNotice(tx("Saved"));
+      await call(commands.agentSaveSystemInstructions(targetId, draft));
+      if (selectedIdRef.current === targetId) {
+        setInstructions((prev) => ({ ...(prev ?? { path: instructions?.path }), content: draft }));
+        setSaveNotice(tx("Saved"));
+      }
     } catch (e) {
-      setErrorBanner(e instanceof Error ? e.message : String(e));
+      if (selectedIdRef.current === targetId) setErrorBanner(e instanceof Error ? e.message : String(e));
     } finally {
       setSavingInstructions(false);
     }
@@ -423,31 +472,84 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
 
   const handleSavePanel = async () => {
     if (!selected) return;
+    const targetId = selected.id;
     setSavingConfig(true);
     setErrorBanner(null);
     try {
-      const spec = agentPanel(selected.id);
+      const spec = agentPanel(targetId);
       const configValues: Record<string, string> = {};
+      // `source: "env"` 字段由面板控件直接写入 `envDraft`，不可用 `configDraft` 覆写清空
       const envValues = parseEnvText(envDraft);
       for (const field of spec?.fields ?? []) {
-        const value = (configDraft[field.key] ?? "").trim();
-        if (field.source === "config") configValues[field.key] = value;
-        else if (value) envValues[field.key] = value;
-        else delete envValues[field.key];
+        if (field.source === "config") {
+          configValues[field.key] = (configDraft[field.key] ?? "").trim();
+        }
       }
       if (Object.keys(configValues).length > 0) {
-        await call(commands.agentConfigSet(selected.id, configValues));
+        await call(commands.agentConfigSet(targetId, configValues));
       }
       if (spec?.fields.some((field) => field.source === "env")) {
-        await call(commands.agentSetEnv(selected.id, envValues));
+        await call(commands.agentSetEnv(targetId, envValues));
       }
-      setSaveNotice(tx("Saved"));
+      if (selectedIdRef.current === targetId) setSaveNotice(tx("Saved"));
       await refreshAll();
       onChanged?.();
     } catch (e) {
-      setErrorBanner(e instanceof Error ? e.message : String(e));
+      if (selectedIdRef.current === targetId) setErrorBanner(e instanceof Error ? e.message : String(e));
     } finally {
       setSavingConfig(false);
+    }
+  };
+
+  const handleSaveRawConfig = async () => {
+    if (!selected) return;
+    const targetId = selected.id;
+    setSavingRawConfig(true);
+    setErrorBanner(null);
+    try {
+      await call(commands.agentConfigSetRaw(targetId, rawConfigDraft));
+      const refreshed = await call(commands.agentConfigGet(targetId));
+      if (selectedIdRef.current === targetId) {
+        setConfigFile(refreshed.path ? refreshed : null);
+        setConfigDraft({ ...refreshed.values });
+        setRawConfigDraft(refreshed.rawContent ?? rawConfigDraft);
+        setSaveNotice(tx("Saved"));
+      }
+    } catch (e) {
+      if (selectedIdRef.current === targetId) setErrorBanner(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingRawConfig(false);
+    }
+  };
+
+  const handleRefreshAuth = async () => {
+    if (!selected) return;
+    const targetId = selected.id;
+    setCheckingAuth(true);
+    try {
+      const next = await call(commands.agentAuthStatus(targetId));
+      if (selectedIdRef.current === targetId) setAuthStatus(next);
+    } finally {
+      if (selectedIdRef.current === targetId) setCheckingAuth(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (!selected) return;
+    const targetId = selected.id;
+    setSigningOut(true);
+    setErrorBanner(null);
+    try {
+      await call(commands.agentSignOut(targetId));
+      const next = await call(commands.agentAuthStatus(targetId));
+      if (selectedIdRef.current === targetId) {
+        setAuthStatus(next);
+        setSaveNotice(tx("Signed out"));
+      }
+    } catch (e) {
+      if (selectedIdRef.current === targetId) setErrorBanner(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (selectedIdRef.current === targetId) setSigningOut(false);
     }
   };
 
@@ -773,6 +875,11 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                               key={`${fix.kind}-${fix.label}-${fix.payload}`}
                               size="small"
                               variant={fix.kind === "install" || fix.kind === "upgrade" ? "primary" : "secondary"}
+                              disabled={
+                                (fix.kind === "install" && (installingId !== null || upgradingId !== null)) ||
+                                (fix.kind === "upgrade" &&
+                                  (installingId !== null || upgradingId !== null || !selectedUpdate))
+                              }
                               onClick={() => {
                                 if (fix.kind === "openUrl") void openExternalUrl(fix.payload);
                                 else if (fix.kind === "install") void handleStreamedInstall(selected);
@@ -965,6 +1072,20 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                 </button>
               </div>
 
+              {/* 保存环境变量（与 Codeg 布局一致，紧跟在环境变量与 HostTools 卡片下方） */}
+              <div className={styles.saveBar}>
+                {saveNotice && (
+                  <span className={styles.saveNotice}>
+                    <Icon name="green-checkmark" size={13} />
+                    {saveNotice}
+                  </span>
+                )}
+                <Button size="small" variant="primary" disabled={savingEnv} onClick={() => void handleSaveConfig()}>
+                  {savingEnv && <Spinner size={12} />}
+                  <T>Save Environment Variables</T>
+                </Button>
+              </div>
+
               {/* 系统级提示词（写回各厂商自己的全局指令文件） */}
               {instructions?.path && (
                 <>
@@ -999,7 +1120,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                 </>
               )}
 
-              {/* Agent 专属配置面板 */}
+              {/* Agent 专属配置面板（1:1 对齐 Codeg 卡片分区、认证状态、退出登录与原始配置编辑器） */}
               {panel && (
                 <>
                   <div className={styles.sectionHeadingRow}>
@@ -1007,90 +1128,227 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                     <span className={styles.sectionRule} />
                   </div>
                   <p className={styles.panelDescription}>{panel.description}</p>
-                  {panel.loginCommand && (
-                    <div className={styles.commandRow}>
-                      <code>{panel.loginCommand}</code>
-                      <IconButton icon="copy" title={tx("Copy")} onClick={() => void copyText(panel.loginCommand!)} />
+
+                  {/* 认证状态条 */}
+                  {panel.supportsAuthStatus && (
+                    <div className={styles.authStatusBar}>
+                      <div className={styles.authStatusMain}>
+                        <Badge
+                          tone={
+                            authStatus?.status === "loggedIn"
+                              ? "success"
+                              : authStatus?.status === "notLoggedIn"
+                                ? "warning"
+                                : "neutral"
+                          }
+                        >
+                          {checkingAuth
+                            ? tx("Checking…")
+                            : authStatus?.status === "loggedIn"
+                              ? tx("Signed in")
+                              : authStatus?.status === "notLoggedIn"
+                                ? tx("Not signed in")
+                                : authStatus?.status === "notInstalled"
+                                  ? tx("Not installed")
+                                  : tx("Unknown")}
+                        </Badge>
+                        {authStatus?.detail && <span className={styles.authStatusDetail}>{authStatus.detail}</span>}
+                      </div>
+                      <Button size="small" disabled={checkingAuth} onClick={() => void handleRefreshAuth()}>
+                        {checkingAuth ? <Spinner size={11} /> : <Icon name="refresh" size={11} />}
+                        <T>Refresh</T>
+                      </Button>
                     </div>
                   )}
-                  <div className={styles.panelGrid}>
-                    {panel.fields.map((field) => {
-                      const env = parseEnvText(envDraft);
-                      const value = field.source === "config" ? (configDraft[field.key] ?? "") : (env[field.key] ?? "");
-                      const write = (next: string) => {
-                        if (field.source === "config") {
-                          setConfigDraft((prev) => ({ ...prev, [field.key]: next }));
-                        } else {
-                          setEnvDraft((prev) => {
-                            const current = parseEnvText(prev);
-                            if (next) current[field.key] = next;
-                            else delete current[field.key];
-                            return envToText(current);
-                          });
-                        }
-                      };
-                      if (field.kind === "toggle") {
-                        const on = value === "1" || value.toLowerCase() === "true";
-                        return (
-                          <label key={field.key} className={styles.panelToggle}>
-                            <input type="checkbox" checked={on} onChange={(e) => write(e.target.checked ? "1" : "")} />
-                            <span>{field.label}</span>
-                          </label>
-                        );
-                      }
-                      return (
-                        <label key={field.key} className={styles.fieldGroup}>
-                          <span className={styles.fieldLabel}>{field.label}</span>
-                          {field.kind === "select" ? (
-                            <select className={styles.input} value={value} onChange={(e) => write(e.target.value)}>
-                              <option value="">—</option>
-                              {field.options?.map((option) => (
-                                <option key={option.value} value={option.value}>
-                                  {option.label}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <input
-                              type={field.kind === "password" ? "password" : "text"}
-                              className={styles.input}
-                              value={value}
-                              placeholder={field.placeholder}
-                              onChange={(e) => write(e.target.value)}
-                            />
-                          )}
-                        </label>
-                      );
-                    })}
-                  </div>
-                  {configFile?.path && <div className={styles.panelFile}>{configFile.path}</div>}
-                  <div className={styles.saveBar}>
-                    <Button
-                      size="small"
-                      variant="primary"
-                      disabled={savingConfig}
-                      onClick={() => void handleSavePanel()}
-                    >
-                      {savingConfig && <Spinner size={12} />}
-                      <T>Save</T>
-                    </Button>
-                  </div>
+
+                  {/* 官方终端登录命令 */}
+                  {panel.loginCommands?.map((item) => (
+                    <div key={item.command}>
+                      {item.label && <div className={styles.loginCmdLabel}>{item.label}</div>}
+                      <div className={styles.commandRow}>
+                        <code>{item.command}</code>
+                        <IconButton icon="copy" title={tx("Copy")} onClick={() => void copyText(item.command)} />
+                      </div>
+                    </div>
+                  ))}
+
+                  {/* 退出登录卡片（如 Google Antigravity） */}
+                  {panel.supportsSignOut && (
+                    <div className={styles.panelCard}>
+                      <div className={styles.panelCardText}>
+                        <div className={styles.panelCardTitle}>
+                          <T>Signed into the wrong account?</T>
+                        </div>
+                        {panel.signOutHint && <div className={styles.panelCardHint}>{panel.signOutHint}</div>}
+                      </div>
+                      <Button size="small" disabled={signingOut} onClick={() => void handleSignOut()}>
+                        {signingOut && <Spinner size={11} />}
+                        <T>Sign out</T>
+                      </Button>
+                    </div>
+                  )}
+
+                  {/* 只读配置文件路径说明（如 Antigravity 的 settings.json） */}
+                  {panel.configPathHint && configFile?.path && (
+                    <div className={styles.panelSectionCard}>
+                      <div className={styles.panelCardHint}>{panel.configPathHint}</div>
+                      <div className={styles.instructionsPath} title={configFile.path}>
+                        <Icon name="file" size={12} />
+                        <span>{configFile.path}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 分组配置卡片 */}
+                  {panel.sections.map((section) => {
+                    const inputFields = section.fields.filter((field) => field.kind !== "toggle");
+                    const toggleFields = section.fields.filter((field) => field.kind === "toggle");
+                    return (
+                      <div key={section.title} className={styles.panelSectionCard}>
+                        <div className={styles.panelSectionHeader}>
+                          <div className={styles.panelSectionTitle}>{section.title}</div>
+                          {section.description && <div className={styles.panelCardHint}>{section.description}</div>}
+                        </div>
+                        {inputFields.length > 0 && (
+                          <div className={styles.panelGrid}>
+                            {inputFields.map((field) => {
+                              const env = parseEnvText(envDraft);
+                              const value =
+                                field.source === "config" ? (configDraft[field.key] ?? "") : (env[field.key] ?? "");
+                              const write = (next: string) => {
+                                if (field.source === "config") {
+                                  setConfigDraft((prev) => ({ ...prev, [field.key]: next }));
+                                } else {
+                                  setEnvDraft((prev) => {
+                                    const current = parseEnvText(prev);
+                                    if (next) current[field.key] = next;
+                                    else delete current[field.key];
+                                    return envToText(current);
+                                  });
+                                }
+                              };
+                              return (
+                                <label key={field.key} className={styles.fieldGroup}>
+                                  <span className={styles.fieldLabel}>{field.label}</span>
+                                  {field.kind === "select" ? (
+                                    <select
+                                      className={styles.input}
+                                      value={value}
+                                      onChange={(e) => write(e.target.value)}
+                                    >
+                                      <option value="">—</option>
+                                      {field.options?.map((option) => (
+                                        <option key={option.value} value={option.value}>
+                                          {option.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <input
+                                      type={field.kind === "password" ? "password" : "text"}
+                                      className={styles.input}
+                                      value={value}
+                                      placeholder={field.placeholder}
+                                      onChange={(e) => write(e.target.value)}
+                                    />
+                                  )}
+                                  {field.help && <span className={styles.panelCardHint}>{field.help}</span>}
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {toggleFields.map((field) => {
+                          const env = parseEnvText(envDraft);
+                          const value =
+                            field.source === "config" ? (configDraft[field.key] ?? "") : (env[field.key] ?? "");
+                          const on = value === "1" || value.toLowerCase() === "true";
+                          const toggle = () => {
+                            const next = on ? "0" : "1";
+                            if (field.source === "config") {
+                              setConfigDraft((prev) => ({ ...prev, [field.key]: next }));
+                            } else {
+                              setEnvDraft((prev) => {
+                                const current = parseEnvText(prev);
+                                current[field.key] = next;
+                                return envToText(current);
+                              });
+                            }
+                          };
+                          return (
+                            <div key={field.key} className={styles.panelCard}>
+                              <div className={styles.panelCardText}>
+                                <div className={styles.panelCardTitle}>{field.label}</div>
+                                {field.help && <div className={styles.panelCardHint}>{field.help}</div>}
+                              </div>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={on}
+                                aria-label={field.label}
+                                className={clsx(styles.switchTrack, on && styles.switchOn)}
+                                onClick={toggle}
+                              >
+                                <span className={styles.switchThumb} />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+
+                  {panel.fields.length > 0 && (
+                    <div className={styles.saveBar}>
+                      <Button
+                        size="small"
+                        variant="primary"
+                        disabled={savingConfig}
+                        onClick={() => void handleSavePanel()}
+                      >
+                        {savingConfig && <Spinner size={12} />}
+                        <T>Save</T>
+                      </Button>
+                    </div>
+                  )}
+
+                  {/* 高级：原始配置文件折叠编辑器 */}
+                  {panel.supportsRawConfig && configFile?.path && !configFile.readOnly && (
+                    <div className={styles.panelSectionCard}>
+                      <button
+                        type="button"
+                        className={styles.rawConfigToggle}
+                        onClick={() => setRawConfigOpen((v) => !v)}
+                      >
+                        <Icon name={rawConfigOpen ? "chevron-down" : "chevron-right"} size={12} />
+                        <T>Advanced: Edit raw config file</T>
+                        <span className={styles.panelFile}>{configFile.path}</span>
+                      </button>
+                      {rawConfigOpen && (
+                        <>
+                          <textarea
+                            className={styles.envTextarea}
+                            rows={10}
+                            value={rawConfigDraft}
+                            onChange={(e) => setRawConfigDraft(e.target.value)}
+                          />
+                          <div className={styles.saveBar}>
+                            <Button
+                              size="small"
+                              variant="primary"
+                              disabled={savingRawConfig}
+                              onClick={() => void handleSaveRawConfig()}
+                            >
+                              {savingRawConfig && <Spinner size={12} />}
+                              <T>Save file</T>
+                            </Button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </>
               )}
-
-              {/* 底部保存栏 */}
-              <div className={styles.saveBar}>
-                {saveNotice && (
-                  <span className={styles.saveNotice}>
-                    <Icon name="green-checkmark" size={13} />
-                    {saveNotice}
-                  </span>
-                )}
-                <Button size="small" variant="primary" disabled={savingEnv} onClick={() => void handleSaveConfig()}>
-                  {savingEnv && <Spinner size={12} />}
-                  <T>Save Environment Variables</T>
-                </Button>
-              </div>
             </>
           )}
         </main>

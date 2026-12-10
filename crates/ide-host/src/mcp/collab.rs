@@ -243,7 +243,7 @@ pub(super) fn call_tool(
     };
 
     match name {
-        "delegate_to_agent" if collab.delegation_enabled => Some(run_async(host, async {
+        "delegate_to_agent" if collab.delegation_enabled && !caller.host_tools_agent => Some(run_async(host, async {
             let agent_type = req_str(&args, "agent_type")?;
             let task = req_str(&args, "task")?;
             let working_dir = args
@@ -255,26 +255,28 @@ pub(super) fn call_tool(
             let report = manager.start_delegation(caller, agent_type, task, working_dir).await?;
             to_json_string(&report)
         })),
-        "get_delegation_status" if collab.delegation_enabled => Some(run_async(host, async {
-            let ids = args
-                .get("task_ids")
-                .and_then(Value::as_array)
-                .ok_or_else(|| IdeError::invalid("`task_ids` array is required"))?
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>();
-            let wait_ms = args.get("wait_ms").and_then(Value::as_u64);
-            let tasks = manager.get_delegation_status(&caller.task_id, ids, wait_ms, cancel).await?;
-            to_json_string(&json!({ "tasks": tasks }))
-        })),
-        "cancel_delegation" if collab.delegation_enabled => Some(run_async(host, async {
+        "get_delegation_status" if collab.delegation_enabled && !caller.host_tools_agent => {
+            Some(run_async(host, async {
+                let ids = args
+                    .get("task_ids")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| IdeError::invalid("`task_ids` array is required"))?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>();
+                let wait_ms = args.get("wait_ms").and_then(Value::as_u64);
+                let tasks = manager.get_delegation_status(&caller.task_id, ids, wait_ms, cancel).await?;
+                to_json_string(&json!({ "tasks": tasks }))
+            }))
+        }
+        "cancel_delegation" if collab.delegation_enabled && !caller.host_tools_agent => Some(run_async(host, async {
             let task_id = req_str(&args, "task_id")?;
             let report = manager.cancel_delegation(&caller.task_id, &task_id).await?;
             to_json_string(&report)
         })),
-        "resume_delegation" if collab.delegation_enabled => Some(run_async(host, async {
+        "resume_delegation" if collab.delegation_enabled && !caller.host_tools_agent => Some(run_async(host, async {
             let task_id = req_str(&args, "task_id")?;
             let reason = args.get("reason").and_then(Value::as_str).map(str::to_owned);
             let report = manager.resume_delegation(&caller.task_id, &task_id, reason).await?;

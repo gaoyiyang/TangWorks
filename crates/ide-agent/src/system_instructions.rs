@@ -108,6 +108,11 @@ pub fn save(paths: &AgentPaths, id: &str, content: &str) -> crate::IdeResult<()>
             catalog::agent(id).map(|a| a.name).unwrap_or(id)
         ))
     })?;
+    // A file we cannot read as text may be encoded or binary; replacing or deleting it would
+    // destroy data the editor never showed, so refuse before checking empty content.
+    if path.is_file() && std::fs::read(&path).ok().and_then(|bytes| String::from_utf8(bytes).ok()).is_none() {
+        return Err(crate::IdeError::invalid(format!("{} is not UTF-8 text", path.display())));
+    }
     if content.trim().is_empty() {
         match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -116,11 +121,6 @@ pub fn save(paths: &AgentPaths, id: &str, content: &str) -> crate::IdeResult<()>
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
-    }
-    // A file we cannot read as text may be encoded or binary; replacing it would destroy data
-    // the editor never showed, so refuse instead.
-    if path.is_file() && std::fs::read(&path).ok().and_then(|bytes| String::from_utf8(bytes).ok()).is_none() {
-        return Err(crate::IdeError::invalid(format!("{} is not UTF-8 text", path.display())));
     }
     let tmp = path.with_extension("md.tmp");
     std::fs::write(&tmp, content)?;

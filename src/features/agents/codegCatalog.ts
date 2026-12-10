@@ -8,8 +8,8 @@
 
 /** Codeg 内置编码智能体排序优先级（确保设置页与工作台智能体页顺序完全一致） */
 export const CODEG_AGENT_PRIORITY: readonly string[] = [
-  "claude",
-  "codex",
+  "claude-acp",
+  "codex-acp",
   "antigravity",
   "gemini",
   "deepseek-harness",
@@ -22,21 +22,21 @@ export const CODEG_AGENT_PRIORITY: readonly string[] = [
   "kiro",
   "pi",
   "grok",
-  "qwen",
   "qoder",
-  "qodercn",
   "zcode",
   "trae",
   "command-code",
   "minimax-code",
+  "hermes",
+  "qwen",
+  "qodercn",
   "goose",
   "auggie",
   "vibe",
   "omp",
-  "hermes",
   "copilot",
-  "claude-acp",
-  "codex-acp",
+  "claude",
+  "codex",
 ];
 
 /** 返回智能体在 Codeg 矩阵中的排序权重，未收录的内置/自定义智能体排在后面 */

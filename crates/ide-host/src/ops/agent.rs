@@ -265,6 +265,34 @@ pub async fn agent_config_set(
     host.blocking(move || agents.save_agent_config(&id, &values)).await
 }
 
+/// Writes raw vendor config text (TOML / JSON / YAML) for the advanced editor.
+#[command(trust = trusted)]
+pub async fn agent_config_set_raw(host: &Host, window: &str, id: String, raw: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.save_agent_config_raw(&id, &raw)).await
+}
+
+/// Probes authentication status for an agent settings panel.
+#[command(trust = trusted)]
+pub async fn agent_auth_status(
+    host: &Host,
+    window: &str,
+    id: String,
+) -> IdeResult<ide_agent::agent_config::AgentAuthStatus> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || Ok(agents.agent_auth_status(&id))).await
+}
+
+/// Signs out of an agent's cached account credentials (e.g. Antigravity) after stopping its sessions.
+#[command(trust = trusted)]
+pub async fn agent_sign_out(host: &Host, window: &str, id: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.agent_sign_out(&id)).await
+}
+
 /// Refreshes the model catalog; force bypasses freshness, not the cooldown.
 #[command(trust = trusted)]
 pub fn agent_refresh_models(
@@ -3322,10 +3350,12 @@ ide_command::domain!(
     agent_automation_save,
     agent_automation_set_enabled,
     agent_automation_snapshot,
+    agent_auth_status,
     agent_cli_update_check,
     agent_commands,
     agent_config_get,
     agent_config_set,
+    agent_config_set_raw,
     agent_copilot_auth_status,
     agent_create,
     agent_create_ask_session,
@@ -3411,6 +3441,7 @@ ide_command::domain!(
     agent_set_skill_overrides,
     agent_set_task_tags,
     agent_save_system_instructions,
+    agent_sign_out,
     agent_skills_browse,
     agent_skills_install,
     agent_skills_list,

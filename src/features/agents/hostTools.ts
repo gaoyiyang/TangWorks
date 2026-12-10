@@ -16,21 +16,34 @@ function lines(envText: string): string[] {
 function isHostToolsKey(line: string): boolean {
   const eq = line.indexOf("=");
   if (eq <= 0) return false;
-  const key = line.slice(0, eq).trim();
+  const key = line.slice(0, eq).trim().toUpperCase();
   return key === HOST_TOOLS_ENV || key === LEGACY_HOST_TOOLS_ENV;
 }
 
-/** 开关是否开启（Agent 自己处理文件与命令）。缺省值按开启处理。 */
+/**
+ * 开关是否开启（由 Agent 自行处理文件与命令）。
+ * 与 Codeg 及后端 `HostToolsPolicy::from_env` 完全对齐：
+ * - 默认关闭（由 IDE 托管 fs/terminal，且启用多 Agent 委托）；
+ * - 大小写不敏感，同名键后行覆盖前行，`TANGWORKS_ACP_HOST_TOOLS` 优先于 `CODEG_ACP_HOST_TOOLS`。
+ */
 export function hostToolsAgentMode(envText: string): boolean {
+  let primary: string | undefined;
+  let legacy: string | undefined;
   for (const line of lines(envText)) {
-    const eq = line.indexOf("=");
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
     if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim();
-    if (key !== HOST_TOOLS_ENV && key !== LEGACY_HOST_TOOLS_ENV) continue;
-    const value = line.slice(eq + 1).trim();
-    return value !== "default" && value !== "ide";
+    const key = trimmed.slice(0, eq).trim().toUpperCase();
+    const value = trimmed
+      .slice(eq + 1)
+      .trim()
+      .toLowerCase();
+    if (key === HOST_TOOLS_ENV) primary = value;
+    else if (key === LEGACY_HOST_TOOLS_ENV) legacy = value;
   }
-  return true;
+  const effective = primary ?? legacy;
+  return effective === "agent";
 }
 
 /** 写入开关值，保留其余环境变量行。 */

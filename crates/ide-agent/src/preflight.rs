@@ -192,22 +192,46 @@ fn which(command: &str) -> Option<PathBuf> {
     ide_core::process::find_executable(command, &search_path())
 }
 
-/// The first line of `<program> --version`, trimmed. Diagnostics bound this by the process
-/// launcher's own timeout; preflight only runs it for a command that already resolved.
+/// The first line of `<program> --version`, trimmed, with an explicit timeout so a broken
+/// shim can never stall preflight or diagnostics indefinitely.
 fn version_output(program: &Path) -> Option<String> {
     let mut cmd = Command::new(program);
     ide_core::process::prepare(&mut cmd);
-    let out = cmd.arg("--version").envs(ide_core::process::shell_env()).output().ok()?;
+    let mut child = cmd
+        .arg("--version")
+        .envs(ide_core::process::shell_env())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let out = child.wait_with_output().ok()?;
     let text = if out.stdout.is_empty() { &out.stderr } else { &out.stdout };
     let line = String::from_utf8_lossy(text).lines().next()?.trim().to_owned();
     (!line.is_empty()).then_some(line)
 }
 
-/// `x.y.z` from a free-form version line ("v20.11.1", "node v20.11.1").
+/// `x.y.z` from a free-form version line ("v20.11.1", "node v20.11.5-rc.1").
 fn semver(text: &str) -> Option<Vec<u64>> {
     text.split_whitespace()
         .find_map(|word| {
-            let parts: Vec<u64> = word.trim_start_matches('v').split('.').map_while(|p| p.parse().ok()).collect();
+            // 先去掉 `-rc.1` / `+build` 预发布与构建元数据段，避免截断 patch 位
+            let core = word.trim_start_matches('v').split(['-', '+']).next()?;
+            let parts: Vec<u64> = core.split('.').map_while(|p| p.parse().ok()).collect();
             (parts.len() >= 2).then_some(parts)
         })
         .or_else(|| {
@@ -311,19 +335,44 @@ fn version_check(
     }
 }
 
+fn catalog_id(id: &str) -> &str {
+    match catalog::canonical_id(id) {
+        "claude" => "claude-acp",
+        "codex" => "codex-acp",
+        other => other,
+    }
+}
+
 /// Runs the checks for `id` without touching the network: every version is read from disk or
 /// from a `--version` spawn of a command that already resolved.
 pub fn run(paths: &AgentPaths, id: &str) -> PreflightResult {
-    let id = catalog::canonical_id(id);
-    let Some(agent) = catalog::agent(id) else {
+    let lookup_id = catalog_id(id);
+    let Some(agent) = catalog::agent(lookup_id) else {
+        // 非 20 核心目录的内置或自定义智能体直接探测可执行文件，不再误报 Unknown agent
+        let Some(spec) = spec_of(paths, id) else {
+            return PreflightResult {
+                agent_id: id.into(),
+                agent_name: id.into(),
+                passed: false,
+                checks: vec![fail("agent", "Agent", format!("Unknown agent `{id}`"), Vec::new())],
+                adapter: None,
+            };
+        };
+        let installed = provider::installed_with_env(spec.executable(), &spec.env);
+        let check = if installed {
+            pass("binary", "Executable", spec.executable().to_owned())
+        } else {
+            fail("binary", "Executable", format!("`{}` was not found on PATH", spec.executable()), Vec::new())
+        };
         return PreflightResult {
-            agent_id: id.into(),
-            agent_name: id.into(),
-            passed: false,
-            checks: vec![fail("agent", "Agent", format!("Unknown agent `{id}`"), Vec::new())],
+            agent_id: spec.id,
+            agent_name: spec.name,
+            passed: installed,
+            checks: vec![check],
             adapter: None,
         };
     };
+    let id = agent.id;
     let Some(spec) = spec_of(paths, id) else {
         return PreflightResult {
             agent_id: id.into(),
@@ -364,10 +413,11 @@ pub fn run(paths: &AgentPaths, id: &str) -> PreflightResult {
             ));
 
             let node = which("node");
+            let node_version = node.as_deref().and_then(version_output);
             checks.push(match &node {
                 Some(path) => {
                     let mut check = pass("node", "Node.js", path.display().to_string());
-                    check.detail = version_output(path);
+                    check.detail = node_version.clone();
                     check
                 }
                 None => fail(
@@ -384,23 +434,22 @@ pub fn run(paths: &AgentPaths, id: &str) -> PreflightResult {
                 }
             });
             if let Some(required) = agent.node_required {
-                let current = node.as_deref().and_then(version_output);
-                let too_old =
-                    current.as_deref().and_then(|v| version_cmp(v, required)) == Some(std::cmp::Ordering::Less);
+                let current = node_version.as_deref();
+                let too_old = current.and_then(|v| version_cmp(v, required)) == Some(std::cmp::Ordering::Less);
                 let mut check = if node.is_none() {
                     warn("node_version", "Node.js version", format!("Requires Node.js >= {required}"))
                 } else if too_old {
                     fail(
                         "node_version",
                         "Node.js version",
-                        format!("{} is older than the required {required}", current.as_deref().unwrap_or("unknown")),
+                        format!("{} is older than the required {required}", current.unwrap_or("unknown")),
                         vec![open_fix("Download Node.js", "https://nodejs.org/")],
                     )
                 } else {
                     pass(
                         "node_version",
                         "Node.js version",
-                        format!("{} (requires >= {required})", current.as_deref().unwrap_or("unknown")),
+                        format!("{} (requires >= {required})", current.unwrap_or("unknown")),
                     )
                 };
                 check.detail = Some(required.into());
@@ -473,16 +522,34 @@ pub fn run(paths: &AgentPaths, id: &str) -> PreflightResult {
     PreflightResult { agent_id: id.into(), agent_name: agent.name.into(), passed, checks, adapter }
 }
 
+/// 脱敏 URL 中的 `user:pass@` 凭据段（例如 `HTTP_PROXY=http://user:pass@proxy:8080`）。
+fn redact_url_userinfo(value: &str) -> Option<String> {
+    let scheme_end = value.find("://")?;
+    let after_scheme = &value[scheme_end + 3..];
+    let authority_end = after_scheme.find(['/', '?', '#']).unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    let at = authority.rfind('@')?;
+    Some(format!("{}://****@{}", &value[..scheme_end], &after_scheme[at + 1..]))
+}
+
 fn redact(name: &str, value: &str) -> String {
-    let upper = name.to_ascii_uppercase();
-    let secret = ["KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH"].iter().any(|needle| upper.contains(needle));
-    if !secret || value.is_empty() {
-        return value.to_owned();
+    if value.is_empty() {
+        return String::new();
     }
-    if value.len() <= 8 {
+    let upper = name.to_ascii_uppercase();
+    let secret = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASS", "AUTH", "CREDENTIAL", "COOKIE", "PRIVATE", "BEARER"]
+        .iter()
+        .any(|needle| upper.contains(needle));
+    if !secret {
+        return redact_url_userinfo(value).unwrap_or_else(|| value.to_owned());
+    }
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= 8 {
         return "****".into();
     }
-    format!("{}****{}", &value[..3], &value[value.len() - 2..])
+    let head: String = chars[..3].iter().collect();
+    let tail: String = chars[chars.len() - 2..].iter().collect();
+    format!("{head}****{tail}")
 }
 
 fn env_check(label: &str, value: Option<String>) -> DiagCheck {

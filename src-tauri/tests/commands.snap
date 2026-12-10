@@ -3,6 +3,7 @@
 agent_accept_changes                         trusted            project_host bindings async
 agent_answer_question                        trusted            project_host bindings async
 agent_archive                                always             project_host bindings sync
+agent_auth_status                            trusted            project_host bindings async
 agent_automation_delete                      trusted            project_host bindings async
 agent_automation_export_markdown             trusted            project_host bindings async
 agent_automation_import_markdown             trusted            project_host bindings async
@@ -24,6 +25,7 @@ agent_cli_update_check                       trusted            project_host bin
 agent_commands                               always             project_host bindings async
 agent_config_get                             trusted            project_host bindings async
 agent_config_set                             trusted            project_host bindings async
+agent_config_set_raw                         trusted            project_host bindings async
 agent_context_usage                          trusted            project_host bindings async
 agent_copilot_auth_status                    outside_restricted project_host bindings async
 agent_create                                 trusted            project_host bindings async
@@ -110,6 +112,7 @@ agent_set_recovery_window                    trusted            project_host bin
 agent_set_skill_overrides                    always             project_host bindings sync
 agent_set_task_tags                          always             project_host bindings sync
 agent_shell                                  trusted            project_host bindings async
+agent_sign_out                               trusted            project_host bindings async
 agent_skills_browse                          always             project_host bindings async
 agent_skills_install                         always             project_host bindings async
 agent_skills_list                            always             project_host bindings async

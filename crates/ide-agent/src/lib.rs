@@ -1591,6 +1591,32 @@ impl AgentManager {
         agent_config::write(&self.shared.paths, id, values)
     }
 
+    /// Writes the raw configuration file content after syntax validation.
+    pub fn save_agent_config_raw(&self, id: &str, raw: &str) -> IdeResult<()> {
+        agent_config::write_raw(&self.shared.paths, id, raw)
+    }
+
+    /// Probes cached credentials / env vars to report auth status for the agent panel.
+    pub fn agent_auth_status(&self, id: &str) -> agent_config::AgentAuthStatus {
+        agent_config::auth_status(&self.shared.paths, id)
+    }
+
+    /// Stops any live sessions for `id` and clears its cached sign-in credentials.
+    pub fn agent_sign_out(&self, id: &str) -> IdeResult<()> {
+        let canonical = catalog::canonical_id(id);
+        let running: Vec<Arc<Task>> = self
+            .tasks
+            .read()
+            .values()
+            .filter(|t| catalog::canonical_id(&t.state.lock().task.provider) == canonical)
+            .cloned()
+            .collect();
+        for task in running {
+            task.kill();
+        }
+        agent_config::sign_out(&self.shared.paths, canonical)
+    }
+
     /// The agents (custom ones re-read), whether each is installed, and what they offered last time.
     pub fn providers(&self) -> Vec<AgentProvider> {
         let specs = self.shared.paths.provider_specs();
@@ -3659,7 +3685,7 @@ impl AgentManager {
         let active_automation_id =
             if ready { s.active_scheduled_turn.as_ref().and_then(|m| m.automation_id.clone()) } else { None };
         let host_tools_agent =
-            self.shared.spec(&s.task.provider).map(|spec| spec.host_tools().agent_mode()).unwrap_or(true);
+            self.shared.spec(&s.task.provider).map(|spec| spec.host_tools().agent_mode()).unwrap_or(false);
         Some(McpCallerSession {
             task_id,
             provider: s.task.provider.clone(),

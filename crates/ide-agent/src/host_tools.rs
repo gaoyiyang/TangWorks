@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(crate) const HOST_TOOLS_ENV: &str = "TANGWORKS_ACP_HOST_TOOLS";
 pub(crate) const LEGACY_HOST_TOOLS_ENV: &str = "CODEG_ACP_HOST_TOOLS";
@@ -26,24 +26,24 @@ pub(crate) const HOST_TOOLS_DEFAULT: &str = "default";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HostToolsPolicy {
-    /// TangWorks advertises and services `fs/*` + `terminal/*`.
+    /// TangWorks advertises and services `fs/*` + `terminal/*` (default, matching Codeg).
     Ide,
-    /// TangWorks advertises neither channel and refuses both if called anyway. This is the
-    /// default here (unlike Codeg) because TangWorks has always launched agents without host
-    /// tools, and every existing session keeps working that way.
+    /// TangWorks advertises neither channel and refuses both if called anyway, and also
+    /// withholds delegation tools so a sandboxed agent cannot bypass its own sandbox.
     Agent,
 }
 
 impl HostToolsPolicy {
     pub(crate) fn from_env(env: &[(String, String)]) -> Self {
-        let find =
-            |name: &str| env.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim());
+        // 大小写不敏感且同名键以后项覆盖前项；`TANGWORKS_ACP_HOST_TOOLS` 优先于 `CODEG_ACP_HOST_TOOLS`
+        let find = |name: &str| {
+            env.iter().rev().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim())
+        };
         match find(HOST_TOOLS_ENV).or_else(|| find(LEGACY_HOST_TOOLS_ENV)) {
-            Some(HOST_TOOLS_AGENT) => Self::Agent,
-            Some(HOST_TOOLS_DEFAULT) | Some("ide") => Self::Ide,
-            // Missing or misspelled values keep TangWorks's existing behaviour: the agent owns
-            // the operations. Failing open to *hosting* would silently expose a sandboxed agent.
-            _ => Self::Agent,
+            Some(v) if v.eq_ignore_ascii_case(HOST_TOOLS_AGENT) => Self::Agent,
+            Some("") | Some(HOST_TOOLS_DEFAULT) | Some("ide") | None => Self::Ide,
+            Some(v) if v.eq_ignore_ascii_case(HOST_TOOLS_DEFAULT) || v.eq_ignore_ascii_case("ide") => Self::Ide,
+            _ => Self::Ide,
         }
     }
 
@@ -66,7 +66,8 @@ struct Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         // The connection ended (or the terminal was released) with the command still running:
-        // never leave a child behind.
+        // never leave a child behind. Because the waiter thread only takes short `try_wait`
+        // locks, this kill never deadlocks.
         if let Ok(mut child) = self.child.lock() {
             let _ = child.kill();
         }
@@ -186,8 +187,19 @@ impl Runtime {
             let child = child.clone();
             let exit = exit.clone();
             std::thread::spawn(move || {
-                let status = child.lock().unwrap_or_else(|e| e.into_inner()).wait();
-                let code = status.ok().and_then(|s| s.code());
+                // 使用短锁 `try_wait()` 轮询，绝不在持锁状态下阻塞 `wait()`，确保 `kill_terminal` /
+                // `release_terminal` / `Drop` 永远不会死锁。
+                let code = loop {
+                    let status = {
+                        let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.try_wait()
+                    };
+                    match status {
+                        Ok(Some(s)) => break s.code(),
+                        Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                        Err(_) => break None,
+                    }
+                };
                 let (lock, cvar) = &*exit;
                 *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(code.unwrap_or(-1));
                 cvar.notify_all();
@@ -224,19 +236,22 @@ impl Runtime {
     }
 
     pub(crate) fn wait_for_exit(&self, params: &Value) -> Result<Value, (i64, String)> {
-        self.with_terminal(params, |terminal| {
-            let (lock, cvar) = &*terminal.exit;
-            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.is_none() {
-                let (next, timeout) =
-                    cvar.wait_timeout(guard, Duration::from_secs(600)).unwrap_or_else(|e| e.into_inner());
-                guard = next;
-                if guard.is_none() && timeout.timed_out() {
-                    return Err(internal("the command is still running after 10 minutes"));
-                }
+        // 先克隆 exit Arc 后立刻释放 `self.terminals` 锁，避免阻塞同连接上的其他 terminal/* 请求
+        let exit = self.with_terminal(params, |terminal| terminal.exit.clone())?;
+        let (lock, cvar) = &*exit;
+        let deadline = Instant::now() + Duration::from_secs(600);
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.is_none() {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return Err(internal("the command is still running after 10 minutes"));
+            };
+            let (next, timeout) = cvar.wait_timeout(guard, remaining).unwrap_or_else(|e| e.into_inner());
+            guard = next;
+            if guard.is_none() && timeout.timed_out() {
+                return Err(internal("the command is still running after 10 minutes"));
             }
-            Ok(json!({ "exitCode": guard.unwrap_or(-1) }))
-        })?
+        }
+        Ok(json!({ "exitCode": guard.unwrap_or(-1) }))
     }
 
     pub(crate) fn kill_terminal(&self, params: &Value) -> Result<Value, (i64, String)> {
@@ -273,11 +288,17 @@ mod tests {
 
     #[test]
     fn policy_resolution() {
-        assert_eq!(HostToolsPolicy::from_env(&[]), HostToolsPolicy::Agent);
+        assert_eq!(HostToolsPolicy::from_env(&[]), HostToolsPolicy::Ide);
         assert_eq!(HostToolsPolicy::from_env(&env(HOST_TOOLS_ENV, "agent")), HostToolsPolicy::Agent);
         assert_eq!(HostToolsPolicy::from_env(&env(HOST_TOOLS_ENV, " default ")), HostToolsPolicy::Ide);
         assert_eq!(HostToolsPolicy::from_env(&env(LEGACY_HOST_TOOLS_ENV, "agent")), HostToolsPolicy::Agent);
-        assert_eq!(HostToolsPolicy::from_env(&env(HOST_TOOLS_ENV, "typo")), HostToolsPolicy::Agent);
+        assert_eq!(HostToolsPolicy::from_env(&env(HOST_TOOLS_ENV, "typo")), HostToolsPolicy::Ide);
+        // `TANGWORKS_ACP_HOST_TOOLS` 优先于 `CODEG_ACP_HOST_TOOLS`，同名键后项覆盖前项
+        let mixed = vec![
+            (LEGACY_HOST_TOOLS_ENV.to_string(), "agent".to_string()),
+            (HOST_TOOLS_ENV.to_string(), "default".to_string()),
+        ];
+        assert_eq!(HostToolsPolicy::from_env(&mixed), HostToolsPolicy::Ide);
     }
 
     #[test]

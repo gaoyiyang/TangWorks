@@ -47,10 +47,10 @@ pub(crate) struct ProviderSpec {
 
 /// `(id, name, driver, command line, sign-in hint)`. 对齐 Codeg 内置智能体矩阵与最新启动参数。
 const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
-    ("claude", "Claude Code", Driver::Claude, &["claude"], "Run `claude` in a terminal and sign in."),
-    ("codex", "Codex", Driver::Codex, &["codex", "app-server"], "Run `codex login` in a terminal."),
-    ("claude-acp", "Claude Code (ACP)", Driver::Acp, &["claude-agent-acp"], "Run `claude` in a terminal and sign in."),
-    ("codex-acp", "Codex (ACP)", Driver::Acp, &["codex-acp"], "Run `codex login` in a terminal."),
+    ("claude", "Claude Code (Legacy)", Driver::Claude, &["claude"], "Run `claude` in a terminal and sign in."),
+    ("codex", "Codex (Legacy)", Driver::Codex, &["codex", "app-server"], "Run `codex login` in a terminal."),
+    ("claude-acp", "Claude Code", Driver::Acp, &["claude-agent-acp"], "Run `claude` in a terminal and sign in."),
+    ("codex-acp", "Codex CLI", Driver::Acp, &["codex-acp"], "Run `codex login` in a terminal."),
     ("antigravity", "Google Antigravity", Driver::Acp, &["agy", "acp"], "Run `agy` in a terminal and sign in."),
     (
         "deepseek-harness",
@@ -249,6 +249,65 @@ impl ProviderSpec {
         if is_copilot_provider(&self.id) {
             self.env = sanitized_copilot_env(&self.env, cwd, strip_ambient_tokens);
             self.env.retain(|(name, _)| name != COPILOT_GITHUB_ACCOUNT_ENV);
+        }
+        // 对齐 Codeg 启动旋钮与凭证策略：Antigravity / Cursor / Kiro / Grok
+        let knob_on = |env: &[(String, String)], key: &str| {
+            env.iter()
+                .rev()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .is_some_and(|(_, v)| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
+        };
+        if self.id == "antigravity" {
+            for (env_key, flag) in [
+                ("AGY_DANGEROUSLY_SKIP_PERMISSIONS", "--dangerously-skip-permissions"),
+                ("AGY_SANDBOX", "--sandbox"),
+                ("AGY_DISABLE_TELEMETRY", "--disable-telemetry"),
+            ] {
+                if knob_on(&self.env, env_key) && !self.args.iter().any(|a| a == flag) {
+                    self.args.push(flag.into());
+                }
+            }
+        }
+        if self.id == "cursor" {
+            if knob_on(&self.env, "CURSOR_FORCE") && !self.args.iter().any(|a| a == "--force") {
+                self.args.push("--force".into());
+            }
+            let mode = self
+                .env
+                .iter()
+                .rev()
+                .find(|(k, _)| k.eq_ignore_ascii_case("CURSOR_AUTH_MODE"))
+                .map(|(_, v)| v.trim().to_ascii_lowercase());
+            let cleared: &[&str] = match mode.as_deref() {
+                Some("subscription") => &["CURSOR_API_KEY", "CURSOR_API_BASE_URL", "GROK_BUILD_API_KEY"],
+                Some("custom") => &["GROK_BUILD_API_KEY"],
+                _ => &[],
+            };
+            for &key in cleared {
+                let already_set = self.env.iter().any(|(k, v)| k == key && !v.trim().is_empty());
+                if !already_set {
+                    self.env.retain(|(k, _)| k != key);
+                    self.env.push((key.into(), String::new()));
+                }
+            }
+        }
+        if self.id == "kiro"
+            && knob_on(&self.env, "KIRO_TRUST_ALL_TOOLS")
+            && !self.args.iter().any(|a| a == "--trust-all-tools")
+        {
+            self.args.push("--trust-all-tools".into());
+        }
+        if self.id == "grok" {
+            let is_subscription = self
+                .env
+                .iter()
+                .rev()
+                .find(|(k, _)| k.eq_ignore_ascii_case("GROK_AUTH_MODE"))
+                .is_some_and(|(_, v)| v.trim().eq_ignore_ascii_case("subscription"));
+            if is_subscription && !self.env.iter().any(|(k, v)| k == "XAI_API_KEY" && !v.trim().is_empty()) {
+                self.env.retain(|(k, _)| k != "XAI_API_KEY");
+                self.env.push(("XAI_API_KEY".into(), String::new()));
+            }
         }
         let program = ide_jsonrpc::resolve_spawn_program(&self.command, &self.env);
         let program = if program.components().count() == 1 && !program.is_absolute() {
@@ -655,7 +714,9 @@ pub(crate) fn builtin_spec(id: &str) -> Option<ProviderSpec> {
 
 /// The ACP adapters of Claude Code and Codex, which the native drivers replace: they still
 /// launch, but are listed only once customized through an agent file or used by a task.
-const UNLISTED: &[&str] = &["claude-acp", "codex-acp"];
+/// 与 Codeg 对齐：Claude Code 与 Codex CLI 默认展示 ACP 适配器条目（`claude-acp` / `codex-acp`），
+/// 旧版原生驱动条目仅在已有历史任务使用或用户显式自定义时保留可见。
+const UNLISTED: &[&str] = &["claude", "codex"];
 
 pub(crate) fn is_unlisted(spec: &ProviderSpec) -> bool {
     UNLISTED.contains(&spec.id.as_str()) && builtin_spec(&spec.id).as_ref() == Some(spec)
@@ -1588,13 +1649,13 @@ mod tests {
     }
 
     #[test]
-    fn acp_adapters_of_native_agents_are_unlisted_until_customized() {
+    fn legacy_native_agents_are_unlisted_until_customized() {
         let dir = tempfile::tempdir().unwrap();
         let unlisted =
             |dir: &Path| load(Some(dir), None).into_iter().filter(is_unlisted).map(|s| s.id).collect::<Vec<_>>();
-        assert_eq!(unlisted(dir.path()), ["claude-acp", "codex-acp"]);
-        set_builtin_env(dir.path(), None, "codex-acp", BTreeMap::from([("A".to_owned(), "1".to_owned())])).unwrap();
-        assert_eq!(unlisted(dir.path()), ["claude-acp"]);
+        assert_eq!(unlisted(dir.path()), ["claude", "codex"]);
+        set_builtin_env(dir.path(), None, "codex", BTreeMap::from([("A".to_owned(), "1".to_owned())])).unwrap();
+        assert_eq!(unlisted(dir.path()), ["claude"]);
     }
 
     #[test]

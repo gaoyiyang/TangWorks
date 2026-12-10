@@ -580,10 +580,10 @@
 .panelCard {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: var(--space-3);
   padding: 10px 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
 }
 
 .panelCardText {
@@ -595,15 +595,15 @@
 }
 
 .panelCardTitle {
-  font-size: 12px;
+  font-size: var(--fs-small);
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--fg-strong);
 }
 
 .panelCardHint {
-  font-size: 11px;
+  font-size: var(--fs-tiny);
   line-height: 1.45;
-  color: var(--text-secondary);
+  color: var(--fg-muted);
 }
 
 .instructionsPath {
@@ -611,11 +611,11 @@
   align-items: center;
   gap: 6px;
   padding: 4px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
   font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-secondary);
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
   overflow: hidden;
 }
 
@@ -627,8 +627,8 @@
 
 .panelDescription {
   margin: 0;
-  font-size: 11px;
-  color: var(--text-secondary);
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
 }
 
 .commandRow {
@@ -636,11 +636,11 @@
   align-items: center;
   gap: 6px;
   padding: 4px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
   font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-secondary);
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
 }
 
 .commandRow code {
@@ -654,22 +654,22 @@
 .panelGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .panelToggle {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
-  color: var(--text-primary);
+  font-size: var(--fs-small);
+  color: var(--fg-strong);
   padding-top: 16px;
 }
 
 .panelFile {
   font-family: var(--font-mono);
   font-size: 10px;
-  color: var(--text-secondary);
+  color: var(--fg-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -678,24 +678,96 @@
 .adapterCard {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   padding: 8px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--surface-raised, transparent);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev, transparent);
 }
 
 .adapterTitle {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
-  color: var(--text-primary);
+  font-size: var(--fs-small);
+  color: var(--fg-strong);
 }
 
 .adapterBody {
-  font-size: 11px;
-  color: var(--text-secondary);
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
   font-family: var(--font-mono);
   word-break: break-all;
+}
+
+.panelSectionCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev, transparent);
+}
+
+.panelSectionHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.panelSectionTitle {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.authStatusBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev, transparent);
+}
+
+.authStatusMain {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--fs-small);
+}
+
+.authStatusDetail {
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loginCmdLabel {
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+  margin-top: 2px;
+}
+
+.rawConfigToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  padding: 4px 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.rawConfigToggle:hover {
+  color: var(--fg-strong);
 }
