@@ -186,8 +186,11 @@ export function publishWindowPetSessions(
   store.buckets[windowLabel] = {
     updatedAt: now,
     sessions: tasks
-      .filter((t) => t.deletedMs == null && isPetRelevantSession(t.status, unreadIds?.has(t.id) || Boolean(t.unread)))
-      .map((t) => toPetSessionItem(t, unreadIds?.has(t.id) || Boolean(t.unread))),
+      .filter((t) => {
+        const isUnread = unreadIds ? unreadIds.has(t.id) : Boolean(t.unread);
+        return t.deletedMs == null && isPetRelevantSession(t.status, isUnread);
+      })
+      .map((t) => toPetSessionItem(t, unreadIds ? unreadIds.has(t.id) : Boolean(t.unread))),
   };
   writeBuckets(store);
   return buildMergedPetSessionsSnapshot(now);

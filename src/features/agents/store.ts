@@ -400,14 +400,22 @@ const viewing = (task: string) => (visible.has(task) && windowFocused()) || task
 
 function setUnread(task: string, value: boolean, syncBackend = true) {
   const s = useAgents.getState();
-  if (s.unread.has(task) === value) return;
+  const existing = s.tasks.get(task);
+  const taskUnreadMatches = !existing || Boolean(existing.unread) === value;
+  if (s.unread.has(task) === value && taskUnreadMatches) return;
   const unread = new Set(s.unread);
   if (value) unread.add(task);
   else {
     unread.delete(task);
     if (syncBackend && isTauri()) void commands.agentMarkRead?.(task)?.catch(() => {});
   }
-  useAgents.setState({ unread });
+  if (existing && Boolean(existing.unread) !== value) {
+    const tasks = new Map(s.tasks);
+    tasks.set(task, { ...existing, unread: value });
+    useAgents.setState({ unread, tasks });
+  } else {
+    useAgents.setState({ unread });
+  }
 }
 
 /** Marks tasks read or unread from the list's menu. */

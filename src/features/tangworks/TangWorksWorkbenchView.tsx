@@ -86,6 +86,7 @@ import {
   restoreTask,
   setTaskTags,
   softDeleteTask,
+  setTasksUnread,
   useAgents,
 } from "@/features/agents/store";
 import { agentBrandIcon, shortAge } from "./agentMeta";
@@ -1262,6 +1263,12 @@ export function TangWorksWorkbenchView() {
     if (!activeTaskId) return null;
     return allTasks.find((t) => t.id === activeTaskId) ?? null;
   }, [activeTaskId, allTasks]);
+
+  // 在工作台切换到任意会话查看时，立即将其标记为已读/已审查，同步从桌宠「智能体动态」清除
+  useEffect(() => {
+    if (!activeTaskId) return;
+    setTasksUnread([activeTaskId], false);
+  }, [activeTaskId]);
 
   /**
    * 「定位到当前所选」：把活动会话所在的分组 / 项目 / 工作树全部展开、清空过滤，

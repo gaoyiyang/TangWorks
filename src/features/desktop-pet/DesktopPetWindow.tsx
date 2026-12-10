@@ -547,7 +547,9 @@ export function DesktopPetWindow() {
                             ? clsx(styles.dotRun, styles.dotRunPulse)
                             : s.status === "failed"
                               ? styles.dotError
-                              : styles.dotIdle,
+                              : s.unread
+                                ? styles.dotWarn
+                                : styles.dotIdle,
                       )}
                     />
                     <span className={styles.petTaskTitle}>{s.title}</span>

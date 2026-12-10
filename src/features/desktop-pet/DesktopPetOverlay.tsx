@@ -158,11 +158,11 @@ export function DesktopPetOverlay() {
     };
   }, [enabled, activePetId, setActivePetId]);
 
-  // 仅保留「进行中」与「未审查/失败」会话，避免已读历史会话占满桌宠列表
+  // 仅保留「进行中」与「未审查/失败」会话（以 useAgents.unread 为单一事实源，避免已读会话因旧 t.unread 残留）
   const unreadSet = useAgents((s) => s.unread);
   const activeTasks = useMemo(() => {
     const list = Array.from(tasksMap.values()).filter(
-      (t) => t.deletedMs == null && isPetRelevantSession(t.status, unreadSet.has(t.id) || Boolean(t.unread)),
+      (t) => t.deletedMs == null && isPetRelevantSession(t.status, unreadSet.has(t.id)),
     );
     list.sort((a, b) => (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0));
     return list;
