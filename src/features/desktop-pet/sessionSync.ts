@@ -22,12 +22,15 @@ export interface PetSessionItem {
   cwd: string | null;
   projectRoot: string | null;
   updatedMs: number;
+  /** 是否尚未被用户审查/已读（完成或有新回复但未打开查看） */
+  unread?: boolean;
 }
 
 export interface PetSessionsSnapshot {
   runningCount: number;
   waitingCount: number;
   errorCount: number;
+  unreviewedCount: number;
   sessions: PetSessionItem[];
   updatedAt: number;
 }
@@ -69,7 +72,16 @@ function statusPriority(status: AgentStatus): number {
   }
 }
 
-export function toPetSessionItem(task: AgentTask): PetSessionItem {
+/** 仅展示「进行中」或「未审查/失败」会话，已读空闲的普通历史会话不再塞满桌宠列表 */
+export function isPetRelevantSession(status: AgentStatus, unread?: boolean): boolean {
+  if (status === "archived") return false;
+  if (status === "running" || status === "starting" || status === "needsInput" || status === "failed") {
+    return true;
+  }
+  return Boolean(unread);
+}
+
+export function toPetSessionItem(task: AgentTask, unread?: boolean): PetSessionItem {
   return {
     id: task.id,
     title: task.title || task.id.slice(0, 8),
@@ -78,6 +90,7 @@ export function toPetSessionItem(task: AgentTask): PetSessionItem {
     cwd: task.cwd ?? null,
     projectRoot: task.projectRoot ?? null,
     updatedMs: task.updatedMs ?? task.createdMs ?? Date.now(),
+    unread: Boolean(unread || task.unread),
   };
 }
 
@@ -114,7 +127,7 @@ export function buildMergedPetSessionsSnapshot(now = Date.now()): PetSessionsSna
     }
     if (!Array.isArray(bucket.sessions)) continue;
     for (const item of bucket.sessions) {
-      if (!item || typeof item.id !== "string" || item.status === "archived") continue;
+      if (!item || typeof item.id !== "string" || !isPetRelevantSession(item.status, item.unread)) continue;
       const prev = byId.get(item.id);
       if (!prev) {
         byId.set(item.id, item);
@@ -138,23 +151,30 @@ export function buildMergedPetSessionsSnapshot(now = Date.now()): PetSessionsSna
   let runningCount = 0;
   let waitingCount = 0;
   let errorCount = 0;
+  let unreviewedCount = 0;
   for (const s of sessions) {
     if (s.status === "running" || s.status === "starting") runningCount += 1;
     else if (s.status === "needsInput") waitingCount += 1;
     else if (s.status === "failed") errorCount += 1;
+    else if (s.unread) unreviewedCount += 1;
   }
 
   return {
     runningCount,
     waitingCount,
     errorCount,
+    unreviewedCount,
     sessions,
     updatedAt: now,
   };
 }
 
-/** 更新当前窗口的活跃会话桶并返回合并后的全局快照 */
-export function publishWindowPetSessions(windowLabel: string, tasks: readonly AgentTask[]): PetSessionsSnapshot {
+/** 更新当前窗口的活跃/未审查会话桶并返回合并后的全局快照 */
+export function publishWindowPetSessions(
+  windowLabel: string,
+  tasks: readonly AgentTask[],
+  unreadIds?: ReadonlySet<string>,
+): PetSessionsSnapshot {
   const now = Date.now();
   const store = readBuckets();
   // 清理过期窗口残留
@@ -165,7 +185,9 @@ export function publishWindowPetSessions(windowLabel: string, tasks: readonly Ag
   }
   store.buckets[windowLabel] = {
     updatedAt: now,
-    sessions: tasks.filter((t) => t.status !== "archived").map(toPetSessionItem),
+    sessions: tasks
+      .filter((t) => t.deletedMs == null && isPetRelevantSession(t.status, unreadIds?.has(t.id) || Boolean(t.unread)))
+      .map((t) => toPetSessionItem(t, unreadIds?.has(t.id) || Boolean(t.unread))),
   };
   writeBuckets(store);
   return buildMergedPetSessionsSnapshot(now);

@@ -472,6 +472,7 @@ export function TangWorksWorkbenchView() {
   const groupAssignments = useWorkbenchGroups((s) => s.assignments);
   const projectOrder = useWorkbenchGroups((s) => s.projectOrder);
   const pinnedWorktrees = useWorkbenchGroups((s) => s.pinnedWorktrees);
+  const dismissedWorktrees = useWorkbenchGroups((s) => s.dismissedWorktrees);
   const hiddenProjects = useWorkbenchGroups((s) => s.hiddenProjects);
   const recentSessionLimit = useWorkbenchGroups((s) => s.recentSessionLimit);
   const recentGroupedByTime = useWorkbenchGroups((s) => s.recentGroupedByTime);
@@ -1028,6 +1029,8 @@ export function TangWorksWorkbenchView() {
       buckets.set(cg.id, { id: cg.id, name: cg.name, entries: [] });
     }
 
+    const dismissedWorktreeSet = new Set(dismissedWorktrees);
+
     for (const proj of visibleProjects) {
       const pKey = normPath(proj.path);
       const pinnedSet = new Set(pinnedWorktrees[pKey] ?? []);
@@ -1056,11 +1059,10 @@ export function TangWorksWorkbenchView() {
           return showArchivedSessions || !archivedExtSet.has(extKey);
         });
 
-        // Codeg 按需工作树策略：未搜索时，非主工作树只有在被引入（pinned）或拥有可见会话时才展示。
-        // A worktree that holds an imported/live session is always reachable; dismissing an empty
-        // worktree still hides it, but a session must never become orphaned outside the tree.
+        // Codeg 按需工作树策略：未搜索时，非主工作树若被用户显式移除（dismissedWorktrees）则保持隐藏，
+        // 即使下面还有历史会话也能正常移除；重新固定（pinWorktree）后才会再次展示。
         const hasSessions = liveTasks.length > 0 || visibleExt.length > 0;
-        const isIntroduced = wt.main || pinnedSet.has(wtKey) || hasSessions;
+        const isIntroduced = wt.main || pinnedSet.has(wtKey) || (hasSessions && !dismissedWorktreeSet.has(wtKey));
         if (!q && !isIntroduced) continue;
 
         const wtHit =
@@ -1121,6 +1123,7 @@ export function TangWorksWorkbenchView() {
     archivedExtSet,
     customGroups,
     deletedExtSet,
+    dismissedWorktrees,
     groupAssignments,
     pinnedWorktrees,
     projectOrder,

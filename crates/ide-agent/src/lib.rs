@@ -1900,7 +1900,41 @@ impl AgentManager {
     }
 
     fn task(&self, id: &str) -> IdeResult<Arc<Task>> {
-        self.tasks.read().get(id).cloned().ok_or_else(|| IdeError::not_found(format!("no agent task {id}")))
+        if let Some(task) = self.tasks.read().get(id).cloned() {
+            return Ok(task);
+        }
+        // 兜底按需从同级项目/Worktree 的会话存储目录加载（修复跨窗口/Worktree 导入会话无法打开、归档或删除）
+        if let Some(task) = self.load_task_from_sibling_stores(id) {
+            return Ok(task);
+        }
+        Err(IdeError::not_found(format!("no agent task {id}")))
+    }
+
+    /// 按需在 `<agents_root>/*/<id>.json` 中定位并恢复尚未同步进当前 `AgentManager` 的会话。
+    fn load_task_from_sibling_stores(&self, id: &str) -> Option<Arc<Task>> {
+        // 防路径穿越：合法任务 ID 不得包含路径分隔符或 `..`
+        if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+            return None;
+        }
+        let agents_root = self.shared.paths.store_dir.parent()?;
+        let file_name = format!("{id}.json");
+        let externally_live = self.shared.externally_live_tasks.lock().clone();
+        for dir_entry in std::fs::read_dir(agents_root).into_iter().flatten().flatten() {
+            let dir_path = dir_entry.path();
+            if !dir_path.is_dir() || dir_path.file_name().and_then(|n| n.to_str()) == Some("cli") {
+                continue;
+            }
+            let candidate = dir_path.join(&file_name);
+            if !candidate.is_file() {
+                continue;
+            }
+            if let Some(task) = Self::restore_task_from_file(candidate, &self.shared, &externally_live, None) {
+                let mut tasks = self.tasks.write();
+                let entry = tasks.entry(task.id.clone()).or_insert(task);
+                return Some(entry.clone());
+            }
+        }
+        None
     }
 
     /// The entries of the task's conversation, or of its subagent `subagent`'s. A task that

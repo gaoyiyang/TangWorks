@@ -357,9 +357,15 @@ async fn build_fast_snapshot(
             let _ = host.trust.decide(&wt.path.0, true, false);
         }
     }
-    // 双向同步：将在独立编辑器窗口中新建的纳管项目会话也载入工作台 AgentManager
+    // 双向同步：将在独立编辑器窗口（含各 Git Worktree 目录）中新建/导入的纳管项目会话也载入工作台 AgentManager
     if let Some(mgr) = agents.as_ref() {
-        let managed_roots: Vec<PathBuf> = projects.iter().map(|p| p.path.0.clone()).collect();
+        let mut managed_roots: Vec<PathBuf> = Vec::new();
+        for p in &projects {
+            managed_roots.push(p.path.0.clone());
+            for wt in &p.worktrees {
+                managed_roots.push(wt.path.0.clone());
+            }
+        }
         mgr.sync_tasks_for_roots(&managed_roots);
     }
     // 未显式导入的外部 CLI 会话保留在「导入历史会话」面板中按需勾选，避免污染侧边栏树与「最近」列表

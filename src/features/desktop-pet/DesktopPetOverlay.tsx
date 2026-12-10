@@ -30,6 +30,7 @@ import {
   PET_FOCUS_TASK_EVENT,
   PET_ONESHOT_EVENT,
   PET_SESSIONS_EVENT,
+  isPetRelevantSession,
   publishWindowPetSessions,
   removeWindowPetSessions,
   type PetFocusTaskPayload,
@@ -157,12 +158,15 @@ export function DesktopPetOverlay() {
     };
   }, [enabled, activePetId, setActivePetId]);
 
-  // 计算所有活跃 Agent 任务状态，实时驱动桌宠状态机
+  // 仅保留「进行中」与「未审查/失败」会话，避免已读历史会话占满桌宠列表
+  const unreadSet = useAgents((s) => s.unread);
   const activeTasks = useMemo(() => {
-    const list = Array.from(tasksMap.values()).filter((t) => t.status !== "archived");
+    const list = Array.from(tasksMap.values()).filter(
+      (t) => t.deletedMs == null && isPetRelevantSession(t.status, unreadSet.has(t.id) || Boolean(t.unread)),
+    );
     list.sort((a, b) => (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0));
     return list;
-  }, [tasksMap]);
+  }, [tasksMap, unreadSet]);
 
   const waitingTasks = useMemo(() => activeTasks.filter((t) => t.status === "needsInput"), [activeTasks]);
   const runningTasks = useMemo(
@@ -170,7 +174,7 @@ export function DesktopPetOverlay() {
     [activeTasks],
   );
 
-  // 桌面端：实时将本窗口的活跃 Agent 任务同步到全局唯一桌宠独立窗口（tangworks-pet）
+  // 桌面端：实时将本窗口的活跃/未审查 Agent 任务同步到全局唯一桌宠独立窗口（tangworks-pet）
   useEffect(() => {
     if (!desktop) return;
     let label = "main";
@@ -179,9 +183,9 @@ export function DesktopPetOverlay() {
     } catch {
       // ignore
     }
-    const snapshot = publishWindowPetSessions(label, activeTasks);
+    const snapshot = publishWindowPetSessions(label, activeTasks, unreadSet);
     void emit(PET_SESSIONS_EVENT, snapshot).catch(() => {});
-  }, [desktop, activeTasks]);
+  }, [desktop, activeTasks, unreadSet]);
 
   // 窗口卸载时清理当前窗口上报的会话桶，避免关闭编辑器窗口后桌宠残留旧状态
   useEffect(() => {
