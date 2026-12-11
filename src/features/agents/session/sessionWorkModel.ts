@@ -120,8 +120,21 @@ export function collectSessionWork(
     });
   }
 
-  // 3. 对话流中的原生 Subagent 条目与 Antigravity 工具型子代理 / 后台命令
-  for (const entry of entries ?? []) {
+  // 3. 对话流中的原生 Subagent 条目与 Antigravity 工具型子代理 / 后台命令 / 定时器
+  // 定位当前回合起点（最后一条 user 消息之后），用于判断异步启动型工具是否仍属于当前运行中的回合
+  const entryList = entries ?? [];
+  let lastUserIdx = -1;
+  for (let i = entryList.length - 1; i >= 0; i--) {
+    if (entryList[i]?.type === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  const taskBusy = isBusy(task.status);
+
+  for (let idx = 0; idx < entryList.length; idx++) {
+    const entry = entryList[idx]!;
+    const inCurrentTurn = taskBusy && idx > lastUserIdx;
     if (entry.type === "subagent") {
       const status: SessionWorkStatus =
         entry.status === "needsInput"
@@ -142,27 +155,36 @@ export function collectSessionWork(
     } else if (entry.type === "tool") {
       const titleLower = entry.title.toLowerCase();
       const output = entry.output ?? "";
+      const rawStatus = mapToolStatus(entry.status);
       if (titleLower.includes("invoke_subagent")) {
         const meta = parseInvokeSubagentMeta(output);
+        // Antigravity 的 invoke_subagent 是异步启动工具，启动后工具条目会很快变为 completed，
+        // 在当前回合仍处于运行态期间保持显示为 running，回合结束后自动消失。
+        const status: SessionWorkStatus = rawStatus === "completed" && inCurrentTurn ? "running" : rawStatus;
         subagents.push({
           key: `tool-sub:${entry.id}`,
           kind: "tool_subagent",
           id: meta.id ?? entry.id,
           title: entry.title.replace(/^run\s+/i, ""),
           subtitle: meta.id ? meta.id.slice(0, 8) : undefined,
-          status: mapToolStatus(entry.status),
+          status,
           logPath: meta.logPath,
           output: output || undefined,
         });
-      } else if (output.includes("Tool is running as a background task")) {
+      } else if (
+        output.includes("Tool is running as a background task") ||
+        titleLower === "run schedule" ||
+        titleLower.startsWith("schedule ")
+      ) {
         const meta = parseBackgroundToolMeta(output);
+        const status: SessionWorkStatus = rawStatus === "completed" && inCurrentTurn ? "running" : rawStatus;
         backgroundTasks.push({
           key: `tool-bg:${entry.id}`,
           kind: "tool_bg",
           id: meta.taskId ?? entry.id,
           title: entry.title,
           subtitle: meta.taskId ? meta.taskId.split("/").pop() : undefined,
-          status: mapToolStatus(entry.status),
+          status,
           logPath: meta.logPath,
           output: output || undefined,
         });

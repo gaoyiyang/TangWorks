@@ -976,20 +976,32 @@ pub fn hide_windows(windows: Vec<WebviewWindow>) {
     }
 }
 
+/// 彻底退出应用前销毁全局桌宠窗口，确保不会因为隐藏/存活的桌宠 WebView 阻止整个进程退出。
+fn destroy_pet_and_exit(app: &AppHandle) {
+    if let Some(pet) = app.get_webview_window(TANGWORKS_PET_LABEL) {
+        let _ = pet.destroy();
+    }
+    app.exit(0);
+}
+
 /// Closes every project window in parallel without flipping focus across clean tabs.
 /// Windows that need user confirmation acquire the prompt turn one at a time via `begin_prompt`.
 pub fn start_quit(app: &AppHandle) {
     let state = app.state::<WindowsState>();
     let labels = project_window_labels(app);
     if labels.is_empty() {
-        app.exit(0);
+        destroy_pet_and_exit(app);
         return;
     }
+    let mut to_close = Vec::with_capacity(labels.len());
     for label in &labels {
-        state.close_requested(label);
+        if !state.is_closing(label) {
+            state.close_requested(label);
+            to_close.push(label.clone());
+        }
     }
-    let mut any_sent = false;
-    for label in labels {
+    let mut any_sent = to_close.len() < labels.len();
+    for label in to_close {
         if let Some(window) = app.get_webview_window(&label)
             && window.close().is_ok()
         {
@@ -1000,7 +1012,7 @@ pub fn start_quit(app: &AppHandle) {
     }
     if !any_sent {
         if project_window_labels(app).is_empty() {
-            app.exit(0);
+            destroy_pet_and_exit(app);
         } else {
             state.set_quitting(false);
         }
@@ -1016,7 +1028,7 @@ pub fn continue_quit(app: &AppHandle, closed: Option<&str>) {
     let remaining: Vec<String> =
         project_window_labels(app).into_iter().filter(|label| Some(label.as_str()) != closed).collect();
     if remaining.is_empty() {
-        app.exit(0);
+        destroy_pet_and_exit(app);
         return;
     }
     // Close any window that appeared after Quit began and was not yet asked to close.

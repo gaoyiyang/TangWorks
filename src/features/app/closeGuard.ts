@@ -388,7 +388,8 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       !inTangWorksWorkbench &&
       editorDefaultStartup &&
       returnsToWelcome(quitting, ctx.windows, hasSession(s), s.settings);
-    // 关闭最后一个主窗口且系统托盘可用时，参考 Codeg 弹出「最小化到托盘 / 直接关闭」提醒（支持记住选择）
+    // 关闭最后一个主窗口且系统托盘可用时，参考 Codeg 弹出「最小化到托盘 / 退出软件」提醒（支持记住选择）
+    let exitWholeApp = false;
     if (!quitting && ctx.windows <= 1 && !welcome && ctx.trayAvailable) {
       const behavior = getCloseWindowBehavior();
       let action: "minimize" | "exit" = behavior === "ask" ? "exit" : behavior;
@@ -415,6 +416,8 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
           .catch(() => {});
         return false;
       }
+      // 选择直接关闭时，将整个软件与桌宠一并退出，而非仅关闭主窗口把桌宠留在后台
+      exitWholeApp = true;
     }
     const remote = useRemote.getState();
     let stop = false;
@@ -480,6 +483,10 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
     frozen = freezeInput();
     if (await commands.windowReadyToClose()) {
       frozen = undefined;
+      if (exitWholeApp) {
+        // 标记整应用退出：当前主窗口销毁后后端 `continue_quit` 会同步销毁桌宠并彻底退出进程
+        await commands.appQuit().catch(() => {});
+      }
       return true;
     }
     batchAborted = true;

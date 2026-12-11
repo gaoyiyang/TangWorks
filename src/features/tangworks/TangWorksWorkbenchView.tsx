@@ -81,12 +81,15 @@ import {
 } from "@/workbench/tangworksMode";
 import { localBranchName, normWorkspacePath, worktreeHoldingBranch } from "@/workbench/worktreeTargets";
 import {
+  composerDraft,
   detachSubsession,
+  HOME,
   moveTaskProject,
   restoreTask,
   setTaskTags,
   softDeleteTask,
   setTasksUnread,
+  updateComposer,
   useAgents,
 } from "@/features/agents/store";
 import { registerKnownSessions } from "@/features/agents/sessionRefs";
@@ -2424,6 +2427,18 @@ export function TangWorksWorkbenchView() {
       });
     }
     items.push(
+      {
+        label: "Reference Session",
+        icon: "link",
+        run: () => {
+          // 将该会话 UUID 直接插入当前活跃会话（或新建草稿页）的输入框，自动渲染为可点击的会话引用胶囊
+          const targetKey =
+            activeTaskId ?? (activeCanvas.kind === AGENT_HOME_KIND ? HOME : useAgents.getState().lastComposer);
+          const prevText = composerDraft(targetKey).text;
+          const sep = prevText.length > 0 && !/\s$/.test(prevText) ? " " : "";
+          updateComposer(targetKey, { text: `${prevText}${sep}${task.id} ` });
+        },
+      },
       {
         label: "Copy Session ID",
         icon: "copy",
