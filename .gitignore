@@ -51,7 +51,8 @@ screenshots/
 DESIGN.md
 PRODUCT.md
 .impeccable/
-docs/
+docs/*
+!docs/UPSTREAM_SYNC_BASELINE.md
 apps/
 design/
 *.psd
