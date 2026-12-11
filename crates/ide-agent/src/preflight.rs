@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -190,6 +192,43 @@ fn copy_fix(label: impl Into<String>, command: &str) -> FixAction {
 
 fn search_path() -> std::ffi::OsString {
     ide_core::tool_path::search_path()
+}
+
+/// 短时缓存 `node` / `npm` 探测结果（以 `search_path` 为键，10 秒 TTL），
+/// 避免在设置页快速切换 npx 智能体时反复 spawn `node --version` 造成切换卡顿。
+struct NodeProbeCache {
+    search_path: std::ffi::OsString,
+    checked_at: Instant,
+    node: Option<PathBuf>,
+    node_version: Option<String>,
+    npm: Option<PathBuf>,
+}
+
+fn probe_node_and_npm() -> (Option<PathBuf>, Option<String>, Option<PathBuf>) {
+    static CACHE: OnceLock<Mutex<Option<NodeProbeCache>>> = OnceLock::new();
+    let sp = search_path();
+    let now = Instant::now();
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = lock.lock()
+        && let Some(cached) = guard.as_ref()
+        && cached.search_path == sp
+        && now.duration_since(cached.checked_at) < Duration::from_secs(10)
+    {
+        return (cached.node.clone(), cached.node_version.clone(), cached.npm.clone());
+    }
+    let node = ide_core::process::find_executable("node", &sp);
+    let node_version = node.as_deref().and_then(version_output);
+    let npm = ide_core::process::find_executable("npm", &sp);
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some(NodeProbeCache {
+            search_path: sp,
+            checked_at: now,
+            node: node.clone(),
+            node_version: node_version.clone(),
+            npm: npm.clone(),
+        });
+    }
+    (node, node_version, npm)
 }
 
 fn which(command: &str) -> Option<PathBuf> {
@@ -470,8 +509,7 @@ pub fn run(paths: &AgentPaths, id: &str) -> PreflightResult {
                 checks.push(pi_check);
             }
 
-            let node = which("node");
-            let node_version = node.as_deref().and_then(version_output);
+            let (node, node_version, npm) = probe_node_and_npm();
             checks.push(match &node {
                 Some(path) => {
                     let mut check = pass("node", "Node.js", path.display().to_string());
@@ -485,7 +523,7 @@ pub fn run(paths: &AgentPaths, id: &str) -> PreflightResult {
                     vec![install_fix("Install"), open_fix("Download Node.js", "https://nodejs.org/")],
                 ),
             });
-            checks.push(match which("npm") {
+            checks.push(match npm {
                 Some(path) => pass("npm", "npm", path.display().to_string()),
                 None => fail(
                     "npm",
@@ -520,9 +558,8 @@ pub fn run(paths: &AgentPaths, id: &str) -> PreflightResult {
         Distribution::Binary | Distribution::Uvx => {
             let managed = crate::binary_cache::installed(paths, id);
             let path = managed.as_deref().map(|p| p.display().to_string());
-            // Cursor and Antigravity need their vendor installer: the ACP Registry currently
-            // points at an older adapter / lacks their directory-tree entry point.
-            let vendor_only = matches!(id, "cursor" | "antigravity");
+            // Antigravity 与 OpenCode 已支持 6 平台托管直链下载，仅 Cursor 目录树结构仍需官方安装脚本。
+            let vendor_only = id == "cursor";
             let missing_fixes = if vendor_only {
                 agent.install_url.map(|url| vec![open_fix("Open install page", url)]).unwrap_or_default()
             } else {

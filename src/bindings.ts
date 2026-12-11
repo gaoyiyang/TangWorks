@@ -252,6 +252,8 @@ export const commands = {
 	agentReorderQueue: (task: string, orderedIds: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("agent_reorder_queue", { task, orderedIds })),
 	/**  Answers a permission request; `option: null` cancels it. */
 	agentRespond: (task: string, permission: number, option: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_respond", { task, permission, option })),
+	/**  重启指定会话的 ACP 连接进程并恢复上下文（参照 Codeg 会话右下角重启 ACP 功能）。 */
+	agentRestartSession: (task: string) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_restart_session", { task })),
 	/**  Restores a soft-deleted session back into active lists. */
 	agentRestoreTask: (task: string) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_restore_task", { task })),
 	/**  Resumes all interrupted tasks in the project and returns their IDs. */
@@ -5476,6 +5478,8 @@ export type AgentTask_Deserialize = {
 	tags?: string[],
 	/**  Soft-delete timestamp (ms since epoch) when moved to Trash for recovery; `None` for active sessions. */
 	deletedMs?: number | null,
+	/**  运行态字段：当前会话是否已有存活的 ACP 进程连接（不持久化进历史，仅实时推送给前端指示灯）。 */
+	acpConnected?: boolean,
 };
 
 export type AgentTask_Serialize = {
@@ -5557,6 +5561,8 @@ export type AgentTask_Serialize = {
 	tags: string[],
 	/**  Soft-delete timestamp (ms since epoch) when moved to Trash for recovery; `None` for active sessions. */
 	deletedMs?: number | null,
+	/**  运行态字段：当前会话是否已有存活的 ACP 进程连接（不持久化进历史，仅实时推送给前端指示灯）。 */
+	acpConnected?: boolean,
 };
 
 /**  Token pricing (Credits per 1M tokens) and context window capacity for one tier. */

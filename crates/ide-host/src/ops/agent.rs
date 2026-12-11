@@ -989,6 +989,14 @@ pub fn agent_cancel(host: &Host, window: &str, task: String, subagent: Option<St
     host.automations.route_cancel(host, window, task, subagent)
 }
 
+/// 重启指定会话的 ACP 连接进程并恢复上下文（参照 Codeg 会话右下角重启 ACP 功能）。
+#[command(trust = trusted)]
+pub async fn agent_restart_session(host: &Host, window: &str, task: String) -> IdeResult<AgentTask> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    agents.restart_session(&task).await
+}
+
 /// Resumes an interrupted task with a continuation turn (or immediately wakes a task waiting
 /// in the transient network outage retry loop).
 #[command(trust = trusted)]
@@ -3441,6 +3449,7 @@ ide_command::domain!(
     agent_rename,
     agent_reorder_queue,
     agent_respond,
+    agent_restart_session,
     agent_restore_task,
     agent_resume_all_interrupted,
     agent_resume_task,

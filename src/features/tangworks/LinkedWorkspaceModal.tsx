@@ -174,6 +174,47 @@ function LinkedWorkspaceModalInner({
     );
   }, [normalizedQuery, standaloneExtras]);
 
+  // 将当前已选中的项目与工作树平展映射为可读标签列表，方便在长树顶部一眼查看与移除
+  const selectedItems = useMemo(() => {
+    const byKey = new Map<string, { path: string; label: string; isWorktree: boolean }>();
+    for (const group of projectGroups) {
+      if (group.worktrees.length > 1) {
+        for (const wt of group.worktrees) {
+          byKey.set(normWorkbenchPath(wt.path), {
+            path: wt.path,
+            label: `${group.name} / ${wt.display}`,
+            isWorktree: true,
+          });
+        }
+      } else {
+        const single = group.worktrees[0];
+        const path = single?.path ?? group.rootPath;
+        byKey.set(normWorkbenchPath(path), {
+          path,
+          label: group.name,
+          isWorktree: false,
+        });
+      }
+    }
+    for (const extra of standaloneExtras) {
+      byKey.set(normWorkbenchPath(extra.path), {
+        path: extra.path,
+        label: extra.name,
+        isWorktree: false,
+      });
+    }
+    return selectedPaths.map((path) => {
+      const hit = byKey.get(normWorkbenchPath(path));
+      if (hit) return hit;
+      const fallback =
+        path
+          .replace(/[\\/]+$/, "")
+          .split(/[\\/]/)
+          .pop() || path;
+      return { path, label: fallback, isWorktree: false };
+    });
+  }, [projectGroups, selectedPaths, standaloneExtras]);
+
   const togglePath = (path: string) => {
     const key = normWorkbenchPath(path);
     setSelectedPaths((prev) => {
@@ -400,6 +441,28 @@ function LinkedWorkspaceModalInner({
               <T>Add Folder…</T>
             </Button>
           </div>
+
+          {/* 平展列出当前已选中的项目与工作树，方便在长列表上方快速查看与取消 */}
+          {selectedItems.length > 0 && (
+            <div className={styles.selectedStrip} aria-label={tx("Linked Projects & Worktrees")}>
+              {selectedItems.map((item) => (
+                <span key={normWorkbenchPath(item.path)} className={styles.selectedChip} title={item.path}>
+                  <Icon name={item.isWorktree ? "branch" : "folder"} size={12} className={styles.selectedChipIcon} />
+                  <span className={styles.selectedChipLabel}>{item.label}</span>
+                  <button
+                    type="button"
+                    className={styles.selectedChipRemove}
+                    disabled={busy}
+                    aria-label={tx("Remove")}
+                    title={tx("Remove")}
+                    onClick={() => togglePath(item.path)}
+                  >
+                    <Icon name="close" size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
 
           {/* 实时搜索过滤框 */}
           <div className={styles.searchWrap}>

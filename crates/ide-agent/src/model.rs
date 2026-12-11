@@ -307,6 +307,10 @@ pub struct AgentTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub deleted_ms: Option<f64>,
+    /// 运行态字段：当前会话是否已有存活的 ACP 进程连接（不持久化进历史，仅实时推送给前端指示灯）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[specta(optional)]
+    pub acp_connected: bool,
 }
 
 #[allow(clippy::borrowed_box)]

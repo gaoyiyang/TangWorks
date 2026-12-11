@@ -77,6 +77,70 @@
   gap: var(--space-2);
 }
 
+/* 平展已选成员胶囊列表：紧凑折行、超出限高可滚，方便一眼核对与快速移除 */
+.selectedStrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5, 6px);
+  max-height: 88px;
+  overflow-y: auto;
+  padding: var(--space-1-5, 6px) var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.selectedChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  height: 24px;
+  padding: 0 var(--space-1) 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-surface, var(--bg-input)));
+  color: var(--fg);
+  font-size: var(--fs-small);
+}
+
+.selectedChipIcon {
+  flex: none;
+  color: var(--accent);
+}
+
+.selectedChipLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.selectedChipRemove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+
+.selectedChipRemove:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+.selectedChipRemove:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .searchWrap {
   position: relative;
   display: flex;

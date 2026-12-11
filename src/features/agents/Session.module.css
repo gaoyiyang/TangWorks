@@ -2982,3 +2982,151 @@
   font-size: var(--fs-tiny, 11px);
   font-variant-numeric: tabular-nums;
 }
+
+/* 会话右下角 ACP 连接状态按钮与弹窗（参照 Codeg ComposerConnectionStatus） */
+.acpTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 22px;
+  padding: 0 var(--space-1);
+  border: none;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny, 11px);
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+.acpTrigger:hover,
+.acpTrigger[aria-expanded="true"] {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.acpDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--fg-disabled);
+}
+.acpDot[data-state="connected"] {
+  background: var(--success);
+}
+.acpDot[data-state="connecting"] {
+  background: var(--warning);
+  animation: acpPulse 1.2s ease-in-out infinite;
+}
+.acpDot[data-state="error"] {
+  background: var(--error);
+}
+.acpDot[data-state="disconnected"] {
+  background: var(--fg-disabled);
+  opacity: 0.7;
+}
+@keyframes acpPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+.acpPopup {
+  width: 268px;
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.acpPopupHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.acpPopupAgent {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  font-size: var(--fs-small, 12px);
+  font-weight: 600;
+  color: var(--fg);
+}
+.acpPopupAgentName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acpPopupState {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+  font-size: var(--fs-tiny, 11px);
+  color: var(--fg-muted);
+}
+.acpPopupError {
+  margin: 0;
+  max-height: 96px;
+  overflow: auto;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-small);
+  background: color-mix(in srgb, var(--error) 12%, transparent);
+  color: var(--error);
+  font-size: var(--fs-tiny, 11px);
+  line-height: 1.4;
+  word-break: break-word;
+}
+.acpPopupMeta {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.acpPopupMetaRow {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.acpPopupMetaRow dt {
+  font-size: var(--fs-tiny, 11px);
+  color: var(--fg-subtle);
+  line-height: 1.2;
+}
+.acpPopupMetaRow dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny, 11px);
+  color: var(--fg);
+  line-height: 1.35;
+  word-break: break-all;
+}
+.acpPopupWarn {
+  margin: 0;
+  font-size: var(--fs-tiny, 11px);
+  line-height: 1.4;
+  color: var(--warning);
+}
+.acpRestartBtn {
+  width: 100%;
+  justify-content: center;
+}
+.acpSpin {
+  animation: acpSpinAnim 0.9s linear infinite;
+}
+@keyframes acpSpinAnim {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}

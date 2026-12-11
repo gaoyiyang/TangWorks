@@ -130,7 +130,18 @@ const PI_RUNTIME_PREFIX_DIR: &str = "pi-runtime";
 /// 查找 TangWorks 托管安装的官方 `pi` 运行时可执行文件；找到后顺便注册其 bin 目录到运行期 PATH。
 pub(crate) fn managed_pi_runtime(paths: &crate::AgentPaths) -> Option<PathBuf> {
     let prefix = paths.cli_dir.join(PI_RUNTIME_PREFIX_DIR);
-    let exe = managed_cli(&prefix, PI_RUNTIME_PKG, "pi")?;
+    let exe = managed_cli(&prefix, PI_RUNTIME_PKG, "pi").or_else(|| {
+        // 兼容旧测试包因 marker 写入顺序导致的已装未标记目录：若二进制与 package.json 均完整则直接识别并补写 marker
+        let installation = Installation::at(&prefix, PI_RUNTIME_PKG, "pi");
+        if installation.version(&installation.link, PI_RUNTIME_PKG, "pi").ok().flatten().is_some()
+            && provider::installed_with_env(&installation.link.to_string_lossy(), &[])
+        {
+            let _ = fs::write(prefix.join(INSTALLED_MARKER), []);
+            Some(installation.link)
+        } else {
+            None
+        }
+    })?;
     if let Some(bin_dir) = exe.parent() {
         ide_core::tool_path::register_extra_bin_dir(bin_dir.to_path_buf());
     }
@@ -186,14 +197,20 @@ fn ensure_pi_runtime_streamed(
         }
         result => result?,
     };
-    let Some(exe) = managed_cli(&prefix, PI_RUNTIME_PKG, "pi") else {
+    let installation = Installation::at(&prefix, PI_RUNTIME_PKG, "pi");
+    if installation.version(&installation.link, PI_RUNTIME_PKG, "pi")?.is_none()
+        || !provider::installed_with_env(&installation.link.to_string_lossy(), &[])
+    {
         on_log("[error] npm finished, but the installed `pi` binary could not be verified.");
         return Err(IdeError::invalid("Pi runtime npm installation verification failed"));
-    };
-    if let Some(bin_dir) = exe.parent() {
-        ide_core::tool_path::register_extra_bin_dir(bin_dir.to_path_buf());
+    }
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
     }
     fs::write(marker, [])?;
+    if let Some(bin_dir) = installation.link.parent() {
+        ide_core::tool_path::register_extra_bin_dir(bin_dir.to_path_buf());
+    }
     on_log("Official `pi` runtime installed and verified.");
     Ok(Installed)
 }
@@ -777,12 +794,11 @@ fn vendor_install_streamed(
                     result?;
                 }
             }
-            if let Some(exe) = managed_cli(&prefix, pkg, bin)
-                && let Some(dir) = exe.parent()
-            {
+            let _ = fs::write(prefix.join(INSTALLED_MARKER), format!("{pkg}\n"));
+            let link = Installation::at(&prefix, pkg, bin).link;
+            if let Some(dir) = link.parent() {
                 ide_core::tool_path::register_extra_bin_dir(dir.to_path_buf());
             }
-            let _ = fs::write(prefix.join(INSTALLED_MARKER), format!("{pkg}\n"));
             Ok(Some(AgentCliInstallResult::Installed))
         }
         VendorInstaller::Shell { windows, unix } => {

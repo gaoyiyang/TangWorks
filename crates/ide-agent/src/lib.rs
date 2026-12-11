@@ -2158,6 +2158,7 @@ impl AgentManager {
             feedback: Box::default(),
             tags: Vec::new(),
             deleted_ms: None,
+            acp_connected: false,
         };
         let entries = if provider == "antigravity" {
             self.shared
@@ -2278,6 +2279,7 @@ impl AgentManager {
             feedback: Box::default(),
             tags: Vec::new(),
             deleted_ms: None,
+            acp_connected: false,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -2488,6 +2490,7 @@ impl AgentManager {
             feedback: Box::default(),
             tags: Vec::new(),
             deleted_ms: None,
+            acp_connected: false,
         };
         let initial_scheduled = automation_meta.as_ref().map(|m| ScheduledTurnMeta {
             permissions: m.permissions,
@@ -2990,6 +2993,7 @@ impl AgentManager {
                 delegation_depth: 0,
                 feedback: Box::default(),
                 deleted_ms: None,
+                acp_connected: false,
                 ..s.task.clone()
             };
             TaskFile {
@@ -3215,6 +3219,60 @@ impl AgentManager {
                     }
                     Err(_) => Err(("the agent did not answer".into(), true)),
                 }
+            }
+        }
+    }
+
+    /// 重启指定会话的 ACP 连接：停止当前回合与旧 ACP 进程，并立即重新拉起 ACP 会话（保留原 session_id 恢复上下文）。
+    pub async fn restart_session(&self, id: &str) -> IdeResult<AgentTask> {
+        let task = self.task(id)?;
+        let epoch = self.shared.shutdown_epoch();
+        {
+            let s = task.state.lock();
+            if s.task.status == AgentStatus::Archived {
+                return Err(IdeError::invalid("the task is archived"));
+            }
+        }
+        // 1. 若当前正在执行回合，先取消并杀掉旧 ACP 进程
+        task.cancel_explicit();
+        if let Some(conn) = task.kill() {
+            conn.kill();
+        }
+        // 2. 切换为 Starting 状态并清空上次错误，立即通知前端显示「连接中」
+        {
+            let mut s = task.state.lock();
+            s.busy = false;
+            s.task.status = AgentStatus::Starting;
+            s.task.error = None;
+            s.task.interrupted = None;
+            s.task.updated_ms = now_ms();
+        }
+        task.emit_task();
+        // 3. 重新建立 ACP 连接并恢复会话
+        match task.ensure_session(epoch).await {
+            Ok(_live) => {
+                {
+                    let mut s = task.state.lock();
+                    if s.task.status == AgentStatus::Starting {
+                        s.task.status = AgentStatus::Ready;
+                    }
+                    s.task.error = None;
+                    s.task.updated_ms = now_ms();
+                }
+                task.persist();
+                task.emit_task();
+                Ok(task.snapshot_live())
+            }
+            Err(err) => {
+                {
+                    let mut s = task.state.lock();
+                    s.task.status = AgentStatus::Failed;
+                    s.task.error = Some(err.clone());
+                    s.task.updated_ms = now_ms();
+                }
+                task.persist();
+                task.emit_task();
+                Err(IdeError::unavailable(err))
             }
         }
     }
@@ -5520,8 +5578,20 @@ impl Task {
         }
     }
 
+    /// 检查当前会话是否持有存活的 ACP 连接进程。
+    fn is_acp_connected(&self) -> bool {
+        self.live.lock().as_ref().is_some_and(|l| !l.peer.is_closed())
+    }
+
+    /// 生成附带实时 `acp_connected` 状态的任务快照。
+    fn snapshot_live(&self) -> AgentTask {
+        let mut task = self.state.lock().snapshot();
+        task.acp_connected = self.is_acp_connected();
+        task
+    }
+
     fn emit_task(&self) {
-        let task = self.state.lock().snapshot();
+        let task = self.snapshot_live();
         self.shared.emit(AgentEvent::Task { task: Box::new(task) });
     }
 

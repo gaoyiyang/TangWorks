@@ -61,6 +61,144 @@ function formatLaunchCommand(p: AgentProvider_Serialize): string {
 
 type AgentHealth = "pass" | "warn" | "fail";
 
+/** 模块级预检与诊断缓存：切换左侧智能体或重新打开设置窗口时 0ms 即时呈现，无需重复等待。 */
+const cachedPreflights: Record<string, PreflightResult> = {};
+const cachedProbes: Record<string, AgentProbe> = {};
+const cachedUpdateChecks: Record<string, AgentCliUpdateResult> = {};
+
+/** 将后端预检项标题本地化 */
+function localizeCheckLabel(label: string, tx: (key: string) => string): string {
+  switch (label) {
+    case "Version status":
+      return tx("Version status");
+    case "Node.js version":
+      return tx("Node.js version");
+    case "Managed binary":
+      return tx("Managed binary");
+    case "Platform compatibility":
+      return tx("Platform compatibility");
+    case "ACP adapter":
+      return tx("ACP adapter");
+    case "Pi runtime":
+      return tx("Pi runtime");
+    case "System CLI":
+      return tx("System CLI");
+    case "Executable":
+      return tx("Executable");
+    case "ACP package":
+      return tx("ACP package");
+    default:
+      return label;
+  }
+}
+
+/** 将后端预检修复按钮文案本地化 */
+function localizeFixLabel(label: string, tx: (key: string) => string): string {
+  switch (label) {
+    case "Install":
+      return tx("Install");
+    case "Install adapter":
+      return tx("Install adapter");
+    case "Upgrade":
+      return tx("Upgrade");
+    case "Upgrade to recommended":
+      return tx("Upgrade to recommended");
+    case "Download Node.js":
+      return tx("Download Node.js");
+    case "Copy command":
+      return tx("Copy command");
+    case "Open install page":
+      return tx("Open install page");
+    default:
+      return label;
+  }
+}
+
+/** 将后端预检摘要文本本地化（不使用正则 lookbehind 以兼容 WebKit） */
+function localizeCheckSummary(summary: string, tx: (key: string) => string): string {
+  if (summary === "Not installed") return tx("Not installed");
+  if (summary === "Installed") return tx("Installed");
+  if (summary === "Resolved on PATH") return tx("Resolved on PATH");
+  if (summary.startsWith("Node.js is not on PATH")) {
+    return tx("Node.js is not on PATH (click Install to auto-download managed Node.js LTS)");
+  }
+  if (summary.startsWith("npm is not on PATH")) {
+    return tx("npm is not on PATH (click Install to auto-download managed Node.js LTS)");
+  }
+  if (summary === "uv is not on PATH") return tx("uv is not on PATH");
+  const notInstalledRec = /^Not installed \(recommended v([^)]+)\)$/.exec(summary);
+  if (notInstalledRec) return tx("Not installed (recommended v{version})").replace("{version}", notInstalledRec[1]!);
+  const installedRec = /^Installed \(recommended v([^)]+)\)$/.exec(summary);
+  if (installedRec) return tx("Installed (recommended v{version})").replace("{version}", installedRec[1]!);
+  const olderRec = /^v(\S+) is older than the recommended v(\S+)$/.exec(summary);
+  if (olderRec) {
+    return tx("v{current} is older than the recommended v{recommended}")
+      .replace("{current}", olderRec[1]!)
+      .replace("{recommended}", olderRec[2]!);
+  }
+  const verRec = /^v(\S+) \(recommended v([^)]+)\)$/.exec(summary);
+  if (verRec) {
+    return tx("v{current} (recommended v{recommended})")
+      .replace("{current}", verRec[1]!)
+      .replace("{recommended}", verRec[2]!);
+  }
+  const reqNode = /^Requires Node\.js >= (\S+)$/.exec(summary);
+  if (reqNode) return tx("Requires Node.js >= {version}").replace("{version}", reqNode[1]!);
+  const nodeOk = /^(\S+) \(requires >= ([^)]+)\)$/.exec(summary);
+  if (nodeOk) {
+    return tx("{current} (requires >= {required})").replace("{current}", nodeOk[1]!).replace("{required}", nodeOk[2]!);
+  }
+  const olderReq = /^(\S+) is older than the required (\S+)$/.exec(summary);
+  if (olderReq) {
+    return tx("{current} is older than the required {required}")
+      .replace("{current}", olderReq[1]!)
+      .replace("{required}", olderReq[2]!);
+  }
+  const piMissing = /^Official `pi` binary not found \(requires ([^ ]+) >= ([^)]+)\)$/.exec(summary);
+  if (piMissing) {
+    return tx("Official `pi` binary not found (requires {pkg} >= {version})")
+      .replace("{pkg}", piMissing[1]!)
+      .replace("{version}", piMissing[2]!);
+  }
+  const notOnPath = /^`([^`]+)` (?:is|was) not (?:found )?on PATH$/.exec(summary);
+  if (notOnPath) return tx("`{cmd}` was not found on PATH").replace("{cmd}", notOnPath[1]!);
+  const resolves = /^(\S+) resolves$/.exec(summary);
+  if (resolves) return tx("{cmd} resolves").replace("{cmd}", resolves[1]!);
+  const pkgMissing = /^(\S+) is not installed$/.exec(summary);
+  if (pkgMissing) return tx("{name} is not installed").replace("{name}", pkgMissing[1]!);
+  return summary;
+}
+
+/** 将内置智能体顶部的适配器关系说明本地化 */
+function localizeAdapterRelation(id: string, raw: string, tx: (key: string) => string): string {
+  switch (id) {
+    case "claude-acp":
+      return tx(
+        "Runs through the Claude Agent ACP adapter. It embeds the Claude SDK and shares ~/.claude sign-in; installing the separate `claude` CLI is not required.",
+      );
+    case "codex-acp":
+      return tx(
+        "Runs through the Codex ACP adapter. It embeds the Codex runtime and shares ~/.codex sign-in; installing the separate `codex` CLI is not required.",
+      );
+    case "hermes":
+      return tx("A bootstrap package: install keeps npm lifecycle scripts enabled and verifies `hermes --version`.");
+    case "pi":
+      return tx("Needs the Pi runtime >= 0.81.0; the `pi` binary can be installed separately.");
+    case "grok":
+      return tx("Also probes a native non-npm copy; pairs with its own OS sandbox.");
+    case "cursor":
+      return tx("Installed as a directory tree; its `dist-package/cursor-agent` entry is verified after extraction.");
+    case "deepseek-harness":
+      return tx("Supports native `_session/steering`; replaces the old `dsh --profile acp`.");
+    case "antigravity":
+      return tx("Uses the official Google Antigravity CLI (`agy`).");
+    case "zcode":
+      return tx("ACP adapter that also needs the vendor's `zcode` runtime and shares ~/.zcode.");
+    default:
+      return raw;
+  }
+}
+
 function resolveAgentHealth(
   p: AgentProvider_Serialize,
   probe: AgentProbe | undefined,
@@ -97,10 +235,12 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
 
-  // 预检与版本检测缓存（按 agent id）
-  const [probes, setProbes] = useState<Record<string, AgentProbe>>({});
-  const [preflights, setPreflights] = useState<Record<string, PreflightResult>>({});
-  const [updateChecks, setUpdateChecks] = useState<Record<string, AgentCliUpdateResult>>({});
+  // 预检与版本检测缓存（按 agent id，初始化直接复用模块级缓存，切换 0ms 秒出）
+  const [probes, setProbes] = useState<Record<string, AgentProbe>>(() => ({ ...cachedProbes }));
+  const [preflights, setPreflights] = useState<Record<string, PreflightResult>>(() => ({ ...cachedPreflights }));
+  const [updateChecks, setUpdateChecks] = useState<Record<string, AgentCliUpdateResult>>(() => ({
+    ...cachedUpdateChecks,
+  }));
   const [probingIds, setProbingIds] = useState<Set<string>>(() => new Set());
   const [expandedChecks, setExpandedChecks] = useState<Record<string, boolean>>({ version: true });
   const probedOnceRef = useRef<Set<string>>(new Set());
@@ -207,28 +347,35 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
   }, [selected, activeSelectedId]);
   const diagnoseSeqRef = useRef<Record<string, number>>({});
 
-  // 真实诊断：并行运行结构化预检、`agentProbe` 与 `agentCliUpdateCheck`（带请求序号防乱序覆盖）
+  // 真实诊断：独立发起 `agentPreflight` 第一时间更新 UI，不被慢速的 `agentProbe` / `agentCliUpdateCheck` 阻塞（带请求序号防乱序覆盖）
   const runDiagnose = useCallback(async (id: string) => {
     const seq = (diagnoseSeqRef.current[id] ?? 0) + 1;
     diagnoseSeqRef.current[id] = seq;
     setProbingIds((prev) => new Set(prev).add(id));
     const req = nextRequestId();
     try {
-      const [preflightRes, probeRes, updateRes] = await Promise.all([
-        call(commands.agentPreflight(id)).catch(() => null),
-        call(commands.agentProbe(id, true)).catch(() => null),
-        call(commands.agentCliUpdateCheck(id, req)).catch(() => null),
-      ]);
-      if (diagnoseSeqRef.current[id] !== seq) return;
-      if (preflightRes) {
-        setPreflights((prev) => ({ ...prev, [id]: preflightRes }));
-      }
-      if (probeRes) {
-        setProbes((prev) => ({ ...prev, [id]: probeRes }));
-      }
-      if (updateRes) {
-        setUpdateChecks((prev) => ({ ...prev, [id]: updateRes }));
-      }
+      const preflightTask = call(commands.agentPreflight(id))
+        .then((preflightRes) => {
+          if (diagnoseSeqRef.current[id] !== seq || !preflightRes) return;
+          cachedPreflights[id] = preflightRes;
+          setPreflights((prev) => ({ ...prev, [id]: preflightRes }));
+        })
+        .catch(() => {});
+      const probeTask = call(commands.agentProbe(id, true))
+        .then((probeRes) => {
+          if (diagnoseSeqRef.current[id] !== seq || !probeRes) return;
+          cachedProbes[id] = probeRes;
+          setProbes((prev) => ({ ...prev, [id]: probeRes }));
+        })
+        .catch(() => {});
+      const updateTask = call(commands.agentCliUpdateCheck(id, req))
+        .then((updateRes) => {
+          if (diagnoseSeqRef.current[id] !== seq || !updateRes) return;
+          cachedUpdateChecks[id] = updateRes;
+          setUpdateChecks((prev) => ({ ...prev, [id]: updateRes }));
+        })
+        .catch(() => {});
+      await Promise.all([preflightTask, probeTask, updateTask]);
     } finally {
       if (diagnoseSeqRef.current[id] === seq) {
         setProbingIds((prev) => {
@@ -837,7 +984,11 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                       </>
                     )}
                   </p>
-                  {selected.adapterRelation && <p className={styles.detailAdapter}>{selected.adapterRelation}</p>}
+                  {selected.adapterRelation && (
+                    <p className={styles.detailAdapter}>
+                      {localizeAdapterRelation(selected.id, selected.adapterRelation, tx)}
+                    </p>
+                  )}
                 </div>
 
                 {/* Codeg 同款启用开关（IDEA 精致 Switch） */}
@@ -883,7 +1034,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                         name={(expandedChecks[check.id] ?? check.id === "version") ? "chevron-down" : "chevron-right"}
                         size={12}
                       />
-                      <span className={styles.checkLabel}>{check.label}</span>
+                      <span className={styles.checkLabel}>{localizeCheckLabel(check.label, tx)}</span>
                       <span
                         className={clsx(
                           styles.statusText,
@@ -899,7 +1050,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                     </button>
                     {(expandedChecks[check.id] ?? check.id === "version") && (
                       <div className={styles.versionDetail}>
-                        <div className={styles.versionText}>{check.summary}</div>
+                        <div className={styles.versionText}>{localizeCheckSummary(check.summary, tx)}</div>
                         {check.detail && <div className={styles.checkDetail}>{check.detail}</div>}
                         <div className={styles.versionActions}>
                           {check.fixes.map((fix) => (
@@ -922,7 +1073,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                                 else setShowCustomInstall(true);
                               }}
                             >
-                              {fix.label}
+                              {localizeFixLabel(fix.label, tx)}
                             </Button>
                           ))}
                           {check.id === "version" && (
@@ -949,7 +1100,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                                       <Button size="small" onClick={handleCancelInstall}>
                                         <T>Cancel</T>
                                       </Button>
-                                    ) : (
+                                    ) : !check.fixes.some((f) => f.kind === "install") ? (
                                       <Button
                                         size="small"
                                         variant="primary"
@@ -959,7 +1110,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                                         <Icon name="download" size={12} />
                                         <T>Install CLI</T>
                                       </Button>
-                                    ))}
+                                    ) : null)}
                                   {selectedGuide?.command && (
                                     <Button
                                       size="small"
@@ -1002,10 +1153,10 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                   <div className={styles.adapterBody}>
                     {selectedPreflight.adapter.nativePath
                       ? `${selectedPreflight.adapter.nativeLabel}: ${selectedPreflight.adapter.nativePath}`
-                      : `${selectedPreflight.adapter.nativeLabel}: not found`}
+                      : `${selectedPreflight.adapter.nativeLabel}: ${tx("Not found")}`}
                     {" · "}
                     {selectedPreflight.adapter.sharedConfigDir}
-                    {selectedPreflight.adapter.nativeRequired && " · required runtime"}
+                    {selectedPreflight.adapter.nativeRequired && ` · ${tx("Required runtime")}`}
                   </div>
                 </div>
               )}

@@ -1,9 +1,12 @@
 import type { AgentChange, AgentCommit, AgentTask } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
+import { call, commands } from "@/platform/ipc";
 import { basename, useProject } from "@/platform/project";
+import { notifications } from "@/workbench/contributions";
 import clsx from "clsx";
-import { Icon, IconButton, showContextMenu, T } from "@/ui";
+import { useRef, useState } from "react";
+import { Button, Icon, IconButton, Popup, showContextMenu, T } from "@/ui";
 import styles from "../Session.module.css";
 import { ContextMeter } from "./ContextMeter";
 import { formatSentAt } from "../conversation";
@@ -145,6 +148,7 @@ export function SessionStatus({
         )}
         <span className={styles.statusMeters}>
           <Meters task={task} onOpenMemory={onOpenMemory} />
+          <AcpConnectionStatus task={task} />
           {hasTaskTerminal(task, projectRoot) && <StatusActions task={task} />}
         </span>
       </span>
@@ -181,5 +185,129 @@ function Meters({ task, onOpenMemory }: { task: AgentTask; onOpenMemory?: () => 
         onOpenMemory={onOpenMemory}
       />
     </span>
+  );
+}
+
+type AcpConnState = "connected" | "connecting" | "error" | "disconnected";
+
+/**
+ * 会话右下角 ACP 连接状态指示器与重启弹窗（参照 Codeg `ComposerConnectionStatus`）：
+ * 展示实时连接态、工作目录、会话 ID 与报错信息，并支持一键重启 ACP 连接进程。
+ */
+function AcpConnectionStatus({ task }: { task: AgentTask }) {
+  const tx = useTx();
+  const [open, setOpen] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const anchorRef = useRef<HTMLButtonElement>(null);
+
+  const busy = isBusy(task.status);
+  const archived = task.status === "archived";
+
+  let connState: AcpConnState;
+  let detailLabel: string;
+  if (restarting || task.status === "starting") {
+    connState = "connecting";
+    detailLabel = tx("Connecting");
+  } else if (task.status === "failed") {
+    connState = "error";
+    detailLabel = tx("Connection error");
+  } else if (task.status === "running") {
+    connState = "connected";
+    detailLabel = tx("Responding");
+  } else if (task.status === "needsInput") {
+    connState = "connected";
+    detailLabel = tx("Waiting for input");
+  } else if (task.acpConnected) {
+    connState = "connected";
+    detailLabel = tx("Connected");
+  } else {
+    connState = "disconnected";
+    detailLabel = tx("Disconnected");
+  }
+
+  const agentLabel = providerName(task.provider);
+  const tooltip = task.error
+    ? tx("ACP {status}: {error}").replace("{status}", detailLabel).replace("{error}", task.error)
+    : tx("{agent} ACP · {status}").replace("{agent}", agentLabel).replace("{status}", detailLabel);
+
+  const handleRestart = () => {
+    if (restarting || archived) return;
+    setRestarting(true);
+    void call(commands.agentRestartSession(task.id))
+      .then(() => {
+        notifications().notify({
+          level: "info",
+          title: tx("ACP restarted"),
+          body: tx("{agent} connection is ready.").replace("{agent}", agentLabel),
+        });
+      })
+      .catch((e: unknown) => {
+        notifications().notify({
+          level: "error",
+          title: tx("Failed to restart ACP"),
+          body: e instanceof Error ? e.message : String(e),
+        });
+      })
+      .finally(() => setRestarting(false));
+  };
+
+  return (
+    <>
+      <button
+        ref={anchorRef}
+        type="button"
+        className={styles.acpTrigger}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={tx("ACP connection status: {status}").replace("{status}", detailLabel)}
+        title={tooltip}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className={styles.acpDot} data-state={connState} aria-hidden="true" />
+        <span>ACP</span>
+      </button>
+      <Popup
+        open={open}
+        anchor={anchorRef}
+        placement="top-end"
+        offset={6}
+        aria-label={tx("ACP connection")}
+        className={styles.acpPopup}
+        onClose={() => setOpen(false)}
+      >
+        <div className={styles.acpPopupHeader}>
+          <span className={styles.acpPopupAgent}>
+            <Icon name={providerIcon(task.provider)} size={14} />
+            <span className={styles.acpPopupAgentName}>{agentLabel}</span>
+          </span>
+          <span className={styles.acpPopupState}>
+            <span className={styles.acpDot} data-state={connState} aria-hidden="true" />
+            <span>{detailLabel}</span>
+          </span>
+        </div>
+
+        {task.error && <p className={styles.acpPopupError}>{task.error}</p>}
+
+        <dl className={styles.acpPopupMeta}>
+          <div className={styles.acpPopupMetaRow}>
+            <dt>{tx("Working directory")}</dt>
+            <dd title={task.cwd}>{task.cwd}</dd>
+          </div>
+          <div className={styles.acpPopupMetaRow}>
+            <dt>{tx("Session ID")}</dt>
+            <dd title={task.id}>{task.id}</dd>
+          </div>
+        </dl>
+
+        {busy && !archived && (
+          <p className={styles.acpPopupWarn}>{tx("Restarting ACP will interrupt the current reply.")}</p>
+        )}
+
+        <Button size="small" className={styles.acpRestartBtn} disabled={restarting || archived} onClick={handleRestart}>
+          <Icon name="refresh" size={12} className={clsx(restarting && styles.acpSpin)} />
+          {restarting ? tx("Restarting ACP…") : tx("Restart ACP")}
+        </Button>
+      </Popup>
+    </>
   );
 }

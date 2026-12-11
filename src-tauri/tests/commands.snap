@@ -90,6 +90,7 @@ agent_registry_remove                        always             project_host bin
 agent_rename                                 trusted            project_host bindings sync
 agent_reorder_queue                          always             project_host bindings sync
 agent_respond                                trusted            project_host bindings sync
+agent_restart_session                        trusted            project_host bindings async
 agent_restore_task                           always             project_host bindings sync
 agent_resume_all_interrupted                 trusted            project_host bindings async
 agent_resume_task                            trusted            project_host bindings async
