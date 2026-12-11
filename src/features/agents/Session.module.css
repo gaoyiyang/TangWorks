@@ -2570,6 +2570,8 @@
   border-top: 1px solid var(--border);
 }
 .turnFileRow {
+  /* 必须禁止纵向压缩：父容器 .turnFilesList 是带 max-height 的纵向 flex，缺 flex-shrink: 0 时行数一多会把每行压扁重叠 */
+  flex: none;
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
