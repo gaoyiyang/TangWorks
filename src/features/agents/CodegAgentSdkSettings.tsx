@@ -483,6 +483,7 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
       const guide = getCodegInstallGuide(p.id);
       if (
         p.cliInstallCommand ||
+        p.distribution === "npx" ||
         p.distribution === "binary" ||
         p.distribution === "uvx" ||
         p.distribution === "system" ||

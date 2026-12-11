@@ -233,14 +233,6 @@ pub(crate) fn install_streamed(
         return Err(IdeError::invalid("This agent has no built-in CLI installer"));
     }
     let prefix = paths.cli_dir.join(id);
-    if provider::installed_with_env(spec.executable(), &spec.env) {
-        if id == "pi" {
-            on_log("ACP adapter `pi-acp` is already installed; checking official `pi` runtime…");
-            return ensure_pi_runtime_streamed(paths, &spec.env, cancel, on_log);
-        }
-        on_log("CLI is already installed and ready.");
-        return Ok(Installed);
-    }
     let min_node = crate::catalog::agent(id).and_then(|a| a.node_required);
     let Some((npm, extra_path)) = resolve_or_install_npm(paths, min_node, cancel, on_log)? else {
         on_log("Node.js / npm could not be resolved.");
@@ -248,6 +240,14 @@ pub(crate) fn install_streamed(
     };
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
+    }
+    if provider::installed_with_env(spec.executable(), &spec.env) {
+        if id == "pi" {
+            on_log("ACP adapter `pi-acp` is already installed; checking official `pi` runtime…");
+            return ensure_pi_runtime_streamed(paths, &spec.env, cancel, on_log);
+        }
+        on_log("CLI is already installed and ready.");
+        return Ok(Installed);
     }
     let _lock = lock_prefix(&prefix)?;
     if managed_cli(&prefix, pkg, &builtin.command).is_some() {

@@ -204,8 +204,15 @@ struct NodeProbeCache {
     npm: Option<PathBuf>,
 }
 
-fn probe_node_and_npm() -> (Option<PathBuf>, Option<String>, Option<PathBuf>) {
+fn probe_node_and_npm(paths: &AgentPaths) -> (Option<PathBuf>, Option<String>, Option<PathBuf>) {
     static CACHE: OnceLock<Mutex<Option<NodeProbeCache>>> = OnceLock::new();
+    // 若本地已安装 TangWorks 托管版 Node.js，先将其 bin 目录注册进进程兜底 PATH，确保重启后无需手动配置即可识别为 PASS
+    if let Some(tools_root) = paths.tools_dir()
+        && let Some((managed_node, _managed_npm)) = ide_tools::node::managed_node_executables(&tools_root)
+        && let Some(bin_dir) = managed_node.parent()
+    {
+        ide_core::tool_path::register_extra_bin_dir(bin_dir.to_path_buf());
+    }
     let sp = search_path();
     let now = Instant::now();
     let lock = CACHE.get_or_init(|| Mutex::new(None));
@@ -509,7 +516,7 @@ pub fn run(paths: &AgentPaths, id: &str) -> PreflightResult {
                 checks.push(pi_check);
             }
 
-            let (node, node_version, npm) = probe_node_and_npm();
+            let (node, node_version, npm) = probe_node_and_npm(paths);
             checks.push(match &node {
                 Some(path) => {
                     let mut check = pass("node", "Node.js", path.display().to_string());
