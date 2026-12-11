@@ -220,5 +220,5 @@ baseline in `docs/UPSTREAM_SYNC_BASELINE.md`:
 ## Windows Installer Packaging & Naming
 
 - **Version follows branch**: Derive `<version>` from the current Git branch name (e.g., branch `v0.0.6` -> `0.0.6`; fall back to `src-tauri/tauri.conf.json` on `main`).
-- **Beta / test installer (`pnpm build:nsis:fast`)**: Fast local build (`LTO=false`, `codegen-units=16`, `opt-level=2`, `incremental=true`); output filename MUST be `<version>_{yyyyMMddHHmm}-test.exe` (e.g., `0.0.6_202612101657-test.exe`) under `target/release/bundle/nsis/`.
-- **Release installer (`pnpm build:nsis:release`)**: Full release build (with Cargo.toml ThinLTO); output filename MUST be `<version>-release.exe` (e.g., `0.0.6-release.exe`) under `target/release/bundle/nsis/`.
+- **Beta / test installer (`pnpm build:nsis:fast`)**: Fast local build (`LTO=false`, `codegen-units=16`, `opt-level=2`, `incremental=true`); output filename MUST be `TangWorks_<version>_{yyyyMMddHHmm}_test_setup.exe` (e.g., `TangWorks_0.0.6_202612111139_test_setup.exe`) under `target/release/bundle/nsis/`.
+- **Release installer (`pnpm build:nsis:release`)**: Full release build (with Cargo.toml ThinLTO); output filename MUST be `TangWorks_<version>_release_setup.exe` (e.g., `TangWorks_0.0.6_release_setup.exe`) under `target/release/bundle/nsis/`.

@@ -2,9 +2,9 @@
  * Windows NSIS 安装包构建与规范命名脚本：
  * - 版本号优先取自当前 Git 分支名（如 `v0.0.6` / `0.0.6` -> `0.0.6`），否则回退至 `src-tauri/tauri.conf.json`。
  * - 默认内测模式（`pnpm build:nsis:fast`）：关闭 ThinLTO、开启 Release 增量编译、`opt-level=2`，
- *   产物命名为 `target/release/bundle/nsis/<version>_<yyyyMMddHHmm>-test.exe`。
+ *   产物命名为 `target/release/bundle/nsis/TangWorks_<version>_<yyyyMMddHHmm>_test_setup.exe`。
  * - 正式发版模式（`pnpm build:nsis:release`，传入 `--release`）：保留 `Cargo.toml` 完整 ThinLTO + `opt-level=3`，
- *   产物命名为 `target/release/bundle/nsis/<version>-release.exe`。
+ *   产物命名为 `target/release/bundle/nsis/TangWorks_<version>_release_setup.exe`。
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -73,7 +73,9 @@ if (setups.length === 0) {
 }
 
 const sourceExe = setups[0]!.full;
-const targetName = isRelease ? `${version}-release.exe` : `${version}_${formatTimestamp(new Date())}-test.exe`;
+const targetName = isRelease
+  ? `TangWorks_${version}_release_setup.exe`
+  : `TangWorks_${version}_${formatTimestamp(new Date())}_test_setup.exe`;
 const targetExe = path.join(nsisDir, targetName);
 fs.copyFileSync(sourceExe, targetExe);
 const sizeMb = (fs.statSync(targetExe).size / (1024 * 1024)).toFixed(2);
