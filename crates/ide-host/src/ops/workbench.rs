@@ -39,6 +39,9 @@ pub struct WorkbenchLinkedWorkspace {
     pub path: IpcPath,
     #[serde(default)]
     pub members: Vec<WorkbenchLinkedMember>,
+    /// 用户自定义的默认提示词（自动注入联合空间根目录的 AGENTS.md 与 CLAUDE.md）
+    #[serde(default)]
+    pub custom_prompt: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -77,6 +80,8 @@ pub struct WorkbenchProject {
     pub linked_workspace_id: Option<String>,
     /// 联合空间已软链的成员列表（普通项目为空）
     pub linked_members: Vec<WorkbenchLinkedMember>,
+    /// 联合空间注入到 AGENTS.md / CLAUDE.md 的自定义默认提示词（普通项目为 None）
+    pub linked_prompt: Option<String>,
 }
 
 /// 多项目工作台完整快照：包含所有项目、全部 Worktree、磁盘外部会话、当前窗口实时会话与无项目纯聊天目录
@@ -358,6 +363,7 @@ fn discover_project_worktrees(path: &Path) -> WorkbenchProject {
         is_linked_workspace: false,
         linked_workspace_id: None,
         linked_members: Vec::new(),
+        linked_prompt: None,
     }
 }
 
@@ -398,6 +404,7 @@ fn build_projects_and_roots(config_dir: &Path, current_root: Option<&Path>) -> (
             is_linked_workspace: true,
             linked_workspace_id: Some(ws.id),
             linked_members: ws.members,
+            linked_prompt: ws.custom_prompt,
         });
     }
     // 按文件夹分组名 + 项目名稳定排序，贴合 Codeg 左侧多项目文件夹树
@@ -528,6 +535,66 @@ pub async fn workbench_add_folder(host: &Host, window: &str, path: PathBuf) -> I
                 return Err(IdeError::not_found(format!("folder does not exist: {}", path.display())));
             }
             let target = canon(&path);
+            // 若该目录包含 `.tangworks/workspace.json`，自动识别并作为「联合空间」重新导入
+            if let Some(manifest) = read_linked_workspace_manifest(&target) {
+                let mut registry = load_registry(&cfg_clone);
+                let target_key = path_key(&target);
+                registry.projects.retain(|p| path_key(p) != target_key);
+                // 过滤出当前磁盘上仍存在的源成员并补齐可能缺失的软链与引导文档
+                let valid_member_paths: Vec<PathBuf> =
+                    manifest.members.iter().map(|m| m.source_path.0.clone()).filter(|p| p.is_dir()).collect();
+                let members = if valid_member_paths.is_empty() {
+                    manifest.members.clone()
+                } else {
+                    build_linked_members(&valid_member_paths)?
+                };
+                if !valid_member_paths.is_empty() {
+                    let _ = sync_workspace_links(&target, &members);
+                }
+                let imported_ws = WorkbenchLinkedWorkspace {
+                    id: if manifest.id.trim().is_empty() {
+                        format!(
+                            "ws-{}-{}",
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis())
+                                .unwrap_or(0),
+                            sanitize_dir_name(&manifest.name)
+                        )
+                    } else {
+                        manifest.id
+                    },
+                    name: if manifest.name.trim().is_empty() {
+                        target
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "Workspace".to_owned())
+                    } else {
+                        manifest.name
+                    },
+                    path: IpcPath(target.clone()),
+                    members,
+                    custom_prompt: manifest.custom_prompt,
+                };
+                let _ = sync_workspace_guide_files(
+                    &target,
+                    &imported_ws.name,
+                    &imported_ws.members,
+                    imported_ws.custom_prompt.as_deref(),
+                );
+                let _ = write_linked_workspace_manifest(&target, &imported_ws);
+                if let Some(existing) = registry
+                    .linked_workspaces
+                    .iter_mut()
+                    .find(|w| path_key(&w.path.0) == target_key || w.id == imported_ws.id)
+                {
+                    *existing = imported_ws;
+                } else {
+                    registry.linked_workspaces.push(imported_ws);
+                }
+                save_registry(&cfg_clone, &registry)?;
+                return Ok(target);
+            }
             let mut saved = collect_project_roots(&cfg_clone, curr_clone.as_deref());
             let mut seen: HashSet<String> = saved.iter().map(|p| path_key(p)).collect();
             if seen.insert(path_key(&target)) {
@@ -556,10 +623,8 @@ pub async fn workbench_remove_project(host: &Host, window: &str, path: PathBuf) 
         let remove_key = path_key(&path);
         let mut registry = load_registry(&cfg_clone);
         registry.projects.retain(|p| path_key(p) != remove_key);
-        if let Some(pos) = registry.linked_workspaces.iter().position(|ws| path_key(&ws.path.0) == remove_key) {
-            let removed = registry.linked_workspaces.remove(pos);
-            cleanup_linked_workspace_dir(&removed);
-        }
+        // 仅从工作台列表移除联合空间记录，保留磁盘目录与 `.tangworks/workspace.json` 便于后续通过「添加文件夹」重新导入
+        registry.linked_workspaces.retain(|ws| path_key(&ws.path.0) != remove_key);
         save_registry(&cfg_clone, &registry)
     })
     .await?;
@@ -854,6 +919,32 @@ pub async fn workbench_git_checkout(
     workbench_snapshot(host, window).await
 }
 
+/// 在工作台指定目录初始化一个新的 Git 仓库（`git init`），并返回刷新后的工作台快照
+#[command(trust = trusted)]
+pub async fn workbench_git_init(host: &Host, window: &str, path: PathBuf) -> IdeResult<WorkbenchSnapshot> {
+    host.require_trust(window)?;
+    host.blocking(move || {
+        if !path.is_dir() {
+            return Err(IdeError::not_found(format!("folder does not exist: {}", path.display())));
+        }
+        let mut cmd = std::process::Command::new("git");
+        ide_core::process::prepare(&mut cmd);
+        let output = cmd
+            .arg("init")
+            .current_dir(&path)
+            .output()
+            .map_err(|e| IdeError::internal(format!("run git init: {e}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(IdeError::internal(format!("git init failed: {} {}", stderr.trim(), stdout.trim())));
+        }
+        Ok(())
+    })
+    .await?;
+    workbench_snapshot(host, window).await
+}
+
 /// 在工作台任意 Git 仓库上基于指定 `base` 分支新建工作树（可选创建新分支），并返回刷新后的工作台快照
 #[command(trust = trusted)]
 pub async fn workbench_git_create_worktree(
@@ -1041,7 +1132,102 @@ fn sync_workspace_links(ws_dir: &Path, members: &[WorkbenchLinkedMember]) -> Ide
     Ok(())
 }
 
-/// 安全清理联合空间目录：仅解除其中的软链/联接，然后仅当目录为空时移除目录本身，绝不伤及源项目文件
+const LINKED_GUIDE_MARKER: &str = "<!-- tangworks:linked-workspace-guide -->";
+const LINKED_META_DIR: &str = ".tangworks";
+const LINKED_MANIFEST_FILE: &str = "workspace.json";
+
+/// 持久化于联合空间目录 `<ws_dir>/.tangworks/workspace.json` 的便携式清单，
+/// 支持通过「添加文件夹 / 项目…」将任意联合空间目录完整重新导入。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkedWorkspaceManifest {
+    #[serde(default = "default_manifest_version")]
+    version: u32,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    members: Vec<WorkbenchLinkedMember>,
+    #[serde(default)]
+    custom_prompt: Option<String>,
+}
+
+fn default_manifest_version() -> u32 {
+    1
+}
+
+fn write_linked_workspace_manifest(ws_dir: &Path, ws: &WorkbenchLinkedWorkspace) -> IdeResult<()> {
+    let meta_dir = ws_dir.join(LINKED_META_DIR);
+    std::fs::create_dir_all(&meta_dir)
+        .map_err(|e| IdeError::internal(format!("create {}: {e}", meta_dir.display())))?;
+    let manifest = LinkedWorkspaceManifest {
+        version: 1,
+        id: ws.id.clone(),
+        name: ws.name.clone(),
+        members: ws.members.clone(),
+        custom_prompt: ws.custom_prompt.clone(),
+    };
+    let json = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| IdeError::internal(format!("serialize linked workspace manifest: {e}")))?;
+    let path = meta_dir.join(LINKED_MANIFEST_FILE);
+    std::fs::write(&path, json).map_err(|e| IdeError::internal(format!("write {}: {e}", path.display())))
+}
+
+fn read_linked_workspace_manifest(ws_dir: &Path) -> Option<LinkedWorkspaceManifest> {
+    let path = ws_dir.join(LINKED_META_DIR).join(LINKED_MANIFEST_FILE);
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<LinkedWorkspaceManifest>(&raw).ok()
+}
+
+/// 为联合空间根目录自动生成并同步 `AGENTS.md` 与 `CLAUDE.md`，向 AI 说明当前联合空间结构、各软链项目路径与自定义默认提示词。
+fn sync_workspace_guide_files(
+    ws_dir: &Path,
+    name: &str,
+    members: &[WorkbenchLinkedMember],
+    custom_prompt: Option<&str>,
+) -> IdeResult<()> {
+    let mut md = String::new();
+    md.push_str(LINKED_GUIDE_MARKER);
+    md.push_str("\n# ");
+    md.push_str(name);
+    md.push_str(" — 联合空间 (Linked Workspace)\n\n");
+    md.push_str(
+        "本目录是由 **锐唐阁 (TangWorks)** 自动创建的联合空间，将多个关联项目或 Git Worktree 通过符号链接/目录联接挂载在同一根目录下，方便 AI 在同一会话中跨仓库检索、阅读与协同修改。\n\n",
+    );
+    md.push_str("## 已关联项目与工作树\n\n");
+    if members.is_empty() {
+        md.push_str("_当前尚未关联任何子目录。_\n\n");
+    } else {
+        md.push_str("| 子目录（当前空间内） | 源路径 |\n| --- | --- |\n");
+        for m in members {
+            let src = m.source_path.0.to_string_lossy().replace('\\', "/");
+            md.push_str(&format!("| `{}` | `{}` |\n", m.alias, src));
+        }
+        md.push('\n');
+    }
+    md.push_str("## 协作注意事项\n\n");
+    md.push_str(
+        "- 上述子目录均为指向真实仓库/工作树的软链（或 Windows NTFS 目录联接），直接读写即可生效到对应源仓库。\n",
+    );
+    md.push_str("- 每个子目录可能拥有独立的 Git 仓库、构建命令与自身的 `AGENTS.md` / `CLAUDE.md`，在修改对应子目录时请同时遵守其内部规范。\n");
+    md.push_str("- 执行 `git` 命令时请进入对应的子目录操作，不要在联合空间根目录执行 `git init`。\n");
+
+    if let Some(prompt) = custom_prompt.map(str::trim).filter(|s| !s.is_empty()) {
+        md.push_str("\n## 自定义默认提示词\n\n");
+        md.push_str(prompt);
+        md.push('\n');
+    }
+
+    for filename in ["AGENTS.md", "CLAUDE.md"] {
+        let path = ws_dir.join(filename);
+        std::fs::write(&path, &md).map_err(|e| IdeError::internal(format!("write {}: {e}", path.display())))?;
+    }
+    Ok(())
+}
+
+/// 安全清理联合空间目录：仅解除其中的软链/联接，以及由本工具生成的 AGENTS.md / CLAUDE.md，
+/// 然后仅当目录为空时移除目录本身，绝不伤及源项目或用户手动放入的真实文件。
 fn cleanup_linked_workspace_dir(ws: &WorkbenchLinkedWorkspace) {
     let ws_dir = &ws.path.0;
     if let Ok(entries) = std::fs::read_dir(ws_dir) {
@@ -1052,11 +1238,24 @@ fn cleanup_linked_workspace_dir(ws: &WorkbenchLinkedWorkspace) {
             }
         }
     }
+    for filename in ["AGENTS.md", "CLAUDE.md"] {
+        let p = ws_dir.join(filename);
+        if let Ok(content) = std::fs::read_to_string(&p)
+            && content.starts_with(LINKED_GUIDE_MARKER)
+        {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+    let manifest_path = ws_dir.join(LINKED_META_DIR).join(LINKED_MANIFEST_FILE);
+    if manifest_path.is_file() {
+        let _ = std::fs::remove_file(&manifest_path);
+        let _ = std::fs::remove_dir(ws_dir.join(LINKED_META_DIR));
+    }
     // 仅在目录为空时移除空目录，若用户在其中手动放了真实文件则保留不误删
     let _ = std::fs::remove_dir(ws_dir);
 }
 
-/// 创建一个新的「联合空间」：自建聚合目录并将指定的项目或工作树软链到该目录下，供 Agent 跨仓感知文件
+/// 创建一个新的「联合空间」：自建聚合目录并将指定的项目或工作树软链到该目录下，自动生成 AGENTS.md / CLAUDE.md 供 Agent 跨仓感知文件
 #[command(trust = always)]
 pub async fn workbench_create_linked_workspace(
     host: &Host,
@@ -1064,11 +1263,16 @@ pub async fn workbench_create_linked_workspace(
     name: String,
     base_dir: Option<PathBuf>,
     member_paths: Vec<PathBuf>,
+    custom_prompt: Option<String>,
 ) -> IdeResult<WorkbenchSnapshot> {
     let trimmed_name = name.trim().to_owned();
     if trimmed_name.is_empty() {
         return Err(IdeError::invalid("workspace name cannot be empty"));
     }
+    let clean_prompt = custom_prompt.and_then(|p| {
+        let t = p.trim();
+        if t.is_empty() { None } else { Some(t.to_owned()) }
+    });
     let config_dir = host.config_dir.clone();
     let project = host.project(window).ok().filter(|p| !p.light);
     let current_root = project.as_ref().map(|p| p.root.clone());
@@ -1091,6 +1295,7 @@ pub async fn workbench_create_linked_workspace(
                 suffix += 1;
             }
             sync_workspace_links(&ws_dir, &members)?;
+            sync_workspace_guide_files(&ws_dir, &trimmed_name, &members, clean_prompt.as_deref())?;
             let ws_canon = canon(&ws_dir);
             let id = format!(
                 "ws-{}-{}",
@@ -1098,12 +1303,15 @@ pub async fn workbench_create_linked_workspace(
                 slug
             );
             let mut registry = load_registry(&cfg_clone);
-            registry.linked_workspaces.push(WorkbenchLinkedWorkspace {
+            let created_ws = WorkbenchLinkedWorkspace {
                 id,
                 name: trimmed_name,
                 path: IpcPath(ws_canon.clone()),
                 members,
-            });
+                custom_prompt: clean_prompt,
+            };
+            write_linked_workspace_manifest(&ws_canon, &created_ws)?;
+            registry.linked_workspaces.push(created_ws);
             save_registry(&cfg_clone, &registry)?;
             Ok(ws_canon)
         })
@@ -1114,7 +1322,7 @@ pub async fn workbench_create_linked_workspace(
     build_fast_snapshot(host, config_dir, current_root, agents).await
 }
 
-/// 更新已有的「联合空间」名称或软链成员（增删成员仅操作软链，绝不触碰源项目文件）
+/// 更新已有的「联合空间」名称、软链成员与默认提示词（同步更新 AGENTS.md / CLAUDE.md，绝不触碰源项目文件）
 #[command(trust = always)]
 pub async fn workbench_update_linked_workspace(
     host: &Host,
@@ -1122,6 +1330,7 @@ pub async fn workbench_update_linked_workspace(
     id: String,
     name: Option<String>,
     member_paths: Vec<PathBuf>,
+    custom_prompt: Option<String>,
 ) -> IdeResult<WorkbenchSnapshot> {
     let config_dir = host.config_dir.clone();
     let project = host.project(window).ok().filter(|p| !p.light);
@@ -1142,10 +1351,46 @@ pub async fn workbench_update_linked_workspace(
                 ws.name = trimmed.to_owned();
             }
         }
+        if let Some(prompt_raw) = custom_prompt {
+            let trimmed = prompt_raw.trim();
+            ws.custom_prompt = if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) };
+        }
         let members = build_linked_members(&member_paths)?;
         sync_workspace_links(&ws.path.0, &members)?;
+        sync_workspace_guide_files(&ws.path.0, &ws.name, &members, ws.custom_prompt.as_deref())?;
         ws.members = members;
+        write_linked_workspace_manifest(&ws.path.0, ws)?;
         save_registry(&cfg_clone, &registry)
+    })
+    .await?;
+
+    build_fast_snapshot(host, config_dir, current_root, agents).await
+}
+
+/// 为已创建的联合空间重新注入/刷新 `AGENTS.md`、`CLAUDE.md` 与 `.tangworks/workspace.json`（兼容旧版本创建的联合空间）
+#[command(trust = always)]
+pub async fn workbench_reinject_linked_workspace(
+    host: &Host,
+    window: &str,
+    id: String,
+) -> IdeResult<WorkbenchSnapshot> {
+    let config_dir = host.config_dir.clone();
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let current_root = project.as_ref().map(|p| p.root.clone());
+    let agents = project.map(|p| p.agents.clone());
+
+    let cfg_clone = config_dir.clone();
+    host.blocking(move || {
+        let registry = load_registry(&cfg_clone);
+        let ws = registry
+            .linked_workspaces
+            .iter()
+            .find(|w| w.id == id)
+            .ok_or_else(|| IdeError::not_found(format!("linked workspace {id} not found")))?;
+        std::fs::create_dir_all(&ws.path.0)
+            .map_err(|e| IdeError::internal(format!("create workspace dir {}: {e}", ws.path.0.display())))?;
+        sync_workspace_guide_files(&ws.path.0, &ws.name, &ws.members, ws.custom_prompt.as_deref())?;
+        write_linked_workspace_manifest(&ws.path.0, ws)
     })
     .await?;
 
@@ -1184,6 +1429,7 @@ ide_command::domain!(
     workbench_remove_project,
     workbench_create_linked_workspace,
     workbench_update_linked_workspace,
+    workbench_reinject_linked_workspace,
     workbench_delete_linked_workspace,
     workbench_import_session,
     workbench_import_selected_sessions,
@@ -1191,6 +1437,7 @@ ide_command::domain!(
     workbench_git_branches,
     workbench_git_status,
     workbench_git_checkout,
+    workbench_git_init,
     workbench_git_create_worktree,
 );
 
@@ -1371,6 +1618,7 @@ mod tests {
             "全栈联调".into(),
             None,
             vec![src_a.clone(), src_b.clone()],
+            Some("请先检查接口协议再修改代码".into()),
         )
         .await
         .unwrap();
@@ -1380,6 +1628,15 @@ mod tests {
         assert_eq!(ws.linked_members.len(), 2);
         assert_eq!(ws.linked_members[0].alias, "proj-a");
         assert_eq!(ws.linked_members[1].alias, "proj-a-2");
+        assert_eq!(ws.linked_prompt.as_deref(), Some("请先检查接口协议再修改代码"));
+
+        // 自动生成的 AGENTS.md 与 CLAUDE.md 均包含空间名称、所有软链成员与自定义提示词
+        for guide in ["AGENTS.md", "CLAUDE.md"] {
+            let content = std::fs::read_to_string(ws.path.0.join(guide)).unwrap();
+            assert!(content.contains("全栈联调"), "{guide} missing workspace name");
+            assert!(content.contains("proj-a-2"), "{guide} missing member alias");
+            assert!(content.contains("请先检查接口协议再修改代码"), "{guide} missing custom prompt");
+        }
 
         // 通过软链可以读取到两个源项目的文件
         assert_eq!(std::fs::read_to_string(ws.path.0.join("proj-a").join("hello.txt")).unwrap(), "from-a");
@@ -1388,23 +1645,48 @@ mod tests {
         let ws_id = ws.linked_workspace_id.clone().unwrap();
         let ws_dir = ws.path.0.clone();
 
-        // 更新成员：移除 src_b，确认 src_b 原文件毫发无损
+        // 更新成员与提示词：移除 src_b，确认 src_b 原文件毫发无损，且 AGENTS.md / CLAUDE.md 已同步更新
         let snap2 = workbench_update_linked_workspace(
             &host,
             "main",
             ws_id.clone(),
             Some("后端联调".into()),
             vec![src_a.clone()],
+            Some("更新后的联调规则".into()),
         )
         .await
         .unwrap();
         let ws2 = snap2.projects.iter().find(|p| p.linked_workspace_id.as_deref() == Some(&ws_id)).unwrap();
         assert_eq!(ws2.name, "后端联调");
         assert_eq!(ws2.linked_members.len(), 1);
+        assert_eq!(ws2.linked_prompt.as_deref(), Some("更新后的联调规则"));
         assert!(!ws_dir.join("proj-a-2").exists());
         assert_eq!(std::fs::read_to_string(src_b.join("world.txt")).unwrap(), "from-b");
+        let updated_agents = std::fs::read_to_string(ws_dir.join("AGENTS.md")).unwrap();
+        assert!(updated_agents.contains("后端联调"));
+        assert!(updated_agents.contains("更新后的联调规则"));
+        assert!(!updated_agents.contains("proj-a-2"));
 
-        // 删除联合空间：解除所有软链，源项目文件完好无损
+        // 验证 .tangworks/workspace.json 已持久化，且删除引导文件后可通过 reinject 重新注入
+        assert!(ws_dir.join(".tangworks").join("workspace.json").is_file());
+        std::fs::remove_file(ws_dir.join("AGENTS.md")).unwrap();
+        std::fs::remove_file(ws_dir.join("CLAUDE.md")).unwrap();
+        workbench_reinject_linked_workspace(&host, "main", ws_id.clone()).await.unwrap();
+        assert!(ws_dir.join("AGENTS.md").is_file());
+        assert!(ws_dir.join("CLAUDE.md").is_file());
+
+        // 从工作台列表移除后再通过「添加文件夹」重新导入，自动识别为联合空间并恢复成员与提示词
+        let snap_removed = workbench_remove_project(&host, "main", ws_dir.clone()).await.unwrap();
+        assert!(snap_removed.projects.iter().all(|p| !p.is_linked_workspace));
+        assert!(ws_dir.join(".tangworks").join("workspace.json").is_file());
+        let snap_reimported = workbench_add_folder(&host, "main", ws_dir.clone()).await.unwrap();
+        let ws_reimported =
+            snap_reimported.projects.iter().find(|p| p.is_linked_workspace).expect("reimported linked workspace");
+        assert_eq!(ws_reimported.name, "后端联调");
+        assert_eq!(ws_reimported.linked_members.len(), 1);
+        assert_eq!(ws_reimported.linked_prompt.as_deref(), Some("更新后的联调规则"));
+
+        // 显式删除联合空间：解除所有软链并清理自动生成文件，源项目文件完好无损
         let snap3 = workbench_delete_linked_workspace(&host, "main", ws_id).await.unwrap();
         assert!(snap3.projects.iter().all(|p| !p.is_linked_workspace));
         assert!(!ws_dir.exists());

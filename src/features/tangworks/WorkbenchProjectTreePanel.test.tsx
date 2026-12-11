@@ -39,6 +39,7 @@ const PROJECTS: WorkbenchProject[] = [
     isLinkedWorkspace: false,
     linkedWorkspaceId: null,
     linkedMembers: [],
+    linkedPrompt: null,
   },
 ];
 

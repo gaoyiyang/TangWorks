@@ -242,7 +242,8 @@ export function DesktopPetOverlay() {
     let celebrated = false;
     let failed = false;
 
-    for (const t of activeTasks) {
+    for (const t of tasksMap.values()) {
+      if (t.deletedMs != null || t.status === "archived") continue;
       if (t.status === "running" || t.status === "starting" || t.status === "needsInput") {
         nowBusy.add(t.id);
       } else if (prev.has(t.id)) {
@@ -268,7 +269,7 @@ export function DesktopPetOverlay() {
         }, dur);
       });
     }
-  }, [activeTasks, desktop]);
+  }, [tasksMap, desktop]);
 
   useEffect(() => {
     return () => {

@@ -157,6 +157,8 @@ impl Timeline {
                     started_ms: Some(crate::now_ms()),
                     ended_ms: None,
                     command: None,
+                    mcp_server: None,
+                    input: None,
                 };
                 let index = match self.tools.get(&id) {
                     Some(&i) => {
@@ -242,8 +244,20 @@ impl Timeline {
     }
 
     fn merge_tool(&mut self, index: usize, update: &Value) {
-        let AgentEntry::Tool { title, kind, status, locations: locs, output, images, diffs, ended_ms, command, .. } =
-            &mut self.entries[index]
+        let AgentEntry::Tool {
+            title,
+            kind,
+            status,
+            locations: locs,
+            output,
+            images,
+            diffs,
+            ended_ms,
+            command,
+            mcp_server,
+            input,
+            ..
+        } = &mut self.entries[index]
         else {
             return;
         };
@@ -263,6 +277,23 @@ impl Timeline {
             && let Some(cmd) = crate::security::command_from_value(raw)
         {
             *command = Some(crate::shell_script(&cmd).unwrap_or(cmd));
+        }
+        // 提取 MCP 服务器名称、规范化工具名与入参 JSON（兼容 Antigravity call_mcp_tool / mcp_<server>_<tool> 与 Claude/Codex mcp__<server>__<tool>）
+        if command.is_none() {
+            if let Some((server, tool_opt)) = extract_mcp_info(update, title) {
+                *mcp_server = Some(server);
+                if let Some(clean_tool) = tool_opt {
+                    *title = clean_tool;
+                }
+                *kind = "mcp".to_owned();
+            } else if is_mcp_like_title(title) && (kind == "execute" || kind == "other") {
+                *kind = "mcp".to_owned();
+            }
+            if kind == "mcp"
+                && let Some(formatted) = extract_mcp_input(update)
+            {
+                *input = Some(formatted);
+            }
         }
         if update.get("locations").is_some_and(Value::is_array) {
             *locs = locations(update.get("locations"));
@@ -612,6 +643,122 @@ fn extract_plan_items_from_tool(title: &str, update: &Value) -> Option<Vec<Agent
     (!items.is_empty()).then_some(items)
 }
 
+/// MCP 入参 JSON 最大保留字节数，避免超长入参撑爆时间线内存与磁盘快照。
+const MAX_MCP_INPUT_BYTES: usize = 16 * 1024;
+
+/// 判断标题是否明显表示 MCP 工具调用（兼容 `MCP Tool …`、`MCP · …`、`call_mcp_tool`、`mcp__…`）。
+fn is_mcp_like_title(title: &str) -> bool {
+    let t = title.trim();
+    t.starts_with("MCP Tool ")
+        || t.starts_with("MCP · ")
+        || t.eq_ignore_ascii_case("call_mcp_tool")
+        || t.starts_with("mcp__")
+}
+
+/// 从 `mcp__<server>__<tool>` 或 `mcp_<server>_<tool>` 中拆出 `(server, tool)`。
+fn parse_mcp_qualified_name(name: &str) -> Option<(String, String)> {
+    let trimmed = name.trim();
+    if let Some(rest) = trimmed.strip_prefix("mcp__")
+        && let Some((server, tool)) = rest.split_once("__")
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return Some((server.to_owned(), tool.to_owned()));
+    }
+    if let Some(rest) = trimmed.strip_prefix("mcp_")
+        && !rest.starts_with('_')
+        && let Some((server, tool)) = rest.split_once('_')
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return Some((server.to_owned(), tool.to_owned()));
+    }
+    None
+}
+
+/// 从 ACP `tool_call` / `tool_call_update` 的 `rawInput`、`_meta` 和 `title` 中提取 `(mcp_server, clean_tool_name)`。
+fn extract_mcp_info(update: &Value, current_title: &str) -> Option<(String, Option<String>)> {
+    let raw_input = update.get("rawInput").or_else(|| update.get("input"));
+    let meta = update.get("_meta");
+
+    // 1. 显式字段（Antigravity `call_mcp_tool` 的 `ServerName`/`ToolName` 或标准 `_meta.mcpServer`）
+    let explicit_server = raw_input
+        .and_then(|v| {
+            v.get("ServerName")
+                .or_else(|| v.get("serverName"))
+                .or_else(|| v.get("server_name"))
+                .or_else(|| v.get("mcpServer"))
+                .or_else(|| v.get("server"))
+        })
+        .or_else(|| {
+            meta.and_then(|m| {
+                m.get("mcpServer")
+                    .or_else(|| m.get("serverName"))
+                    .or_else(|| m.get("server_name"))
+                    .or_else(|| m.get("server"))
+            })
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let explicit_tool = raw_input
+        .and_then(|v| {
+            v.get("ToolName").or_else(|| v.get("toolName")).or_else(|| v.get("tool_name")).or_else(|| v.get("tool"))
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if let Some(server) = explicit_server {
+        let tool = explicit_tool.or_else(|| {
+            let stripped = current_title.trim().strip_prefix("MCP Tool ").map(str::trim);
+            stripped.filter(|s| !s.is_empty()).map(str::to_owned)
+        });
+        return Some((server, tool));
+    }
+
+    // 2. 从 `_meta.toolName`、`rawInput._toolName` 或 `title` 的 `mcp__<server>__<tool>` / `mcp_<server>_<tool>` 中解析
+    let candidates = [
+        meta.and_then(|m| m.get("toolName").or_else(|| m.get("tool_name"))).and_then(Value::as_str),
+        raw_input.and_then(|v| v.get("_toolName")).and_then(Value::as_str),
+        Some(current_title),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        let stripped = candidate.trim().strip_prefix("MCP Tool ").unwrap_or(candidate).trim();
+        if let Some((server, tool)) = parse_mcp_qualified_name(stripped) {
+            return Some((server, Some(tool)));
+        }
+    }
+    None
+}
+
+/// 提取 MCP 工具调用的结构化入参 JSON（优先取 `Arguments` / `arguments`，否则取 `rawInput` 本体）。
+fn extract_mcp_input(update: &Value) -> Option<String> {
+    let raw = update.get("rawInput").or_else(|| update.get("input"))?;
+    let payload = raw.get("Arguments").or_else(|| raw.get("arguments")).unwrap_or(raw);
+    if payload.is_null() {
+        return None;
+    }
+    if let Some(obj) = payload.as_object()
+        && obj.is_empty()
+    {
+        return None;
+    }
+    let text = serde_json::to_string_pretty(payload).ok()?;
+    if text.len() <= MAX_MCP_INPUT_BYTES {
+        Some(text)
+    } else {
+        let mut end = MAX_MCP_INPUT_BYTES;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        Some(format!("{}…", &text[..end]))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -946,5 +1093,53 @@ mod tests {
         assert_eq!(items[0].status, "completed");
         assert_eq!(items[1].content, "修复跳转");
         assert_eq!(items[1].status, "in_progress");
+    }
+
+    #[test]
+    fn mcp_tool_extracts_server_clean_title_and_arguments() {
+        let mut t = Timeline::default();
+        // 1. Antigravity call_mcp_tool 风格
+        t.apply(&serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "mcp-1",
+            "title": "MCP Tool get_artboard_spec",
+            "kind": "execute",
+            "rawInput": {
+                "ServerName": "codesign-mcp",
+                "ToolName": "get_artboard_spec",
+                "Arguments": { "artboardId": "art-42" }
+            }
+        }));
+        let AgentEntry::Tool { title, kind, mcp_server, input, .. } = &t.entries[0] else { panic!() };
+        assert_eq!(kind, "mcp");
+        assert_eq!(mcp_server.as_deref(), Some("codesign-mcp"));
+        assert_eq!(title, "get_artboard_spec");
+        assert!(input.as_deref().unwrap_or("").contains("\"artboardId\": \"art-42\""));
+
+        // 2. Claude / Codex 标准 mcp__<server>__<tool> 风格
+        t.apply(&serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "mcp-2",
+            "title": "mcp__dbx__dbx_execute_query",
+            "kind": "other",
+            "rawInput": { "sql": "SELECT 1" }
+        }));
+        let AgentEntry::Tool { title, kind, mcp_server, input, .. } = &t.entries[1] else { panic!() };
+        assert_eq!(kind, "mcp");
+        assert_eq!(mcp_server.as_deref(), Some("dbx"));
+        assert_eq!(title, "dbx_execute_query");
+        assert!(input.as_deref().unwrap_or("").contains("\"sql\": \"SELECT 1\""));
+
+        // 3. Antigravity eager mcp_<server>_<tool> 风格
+        t.apply(&serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "mcp-3",
+            "title": "mcp_OpenIDEA_get_workspace_roots",
+            "kind": "execute"
+        }));
+        let AgentEntry::Tool { title, kind, mcp_server, .. } = &t.entries[2] else { panic!() };
+        assert_eq!(kind, "mcp");
+        assert_eq!(mcp_server.as_deref(), Some("OpenIDEA"));
+        assert_eq!(title, "get_workspace_roots");
     }
 }

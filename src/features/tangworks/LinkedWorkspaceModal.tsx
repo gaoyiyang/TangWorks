@@ -1,7 +1,8 @@
 /**
  * 联合空间（Linked Workspace）创建与编辑弹窗：
- * 允许用户新建一个聚合目录，并将选中的多个项目或 Git Worktree 软链到该目录下，
- * 让 Agent 在同一会话上下文中透明感知跨仓库文件；删除或移除成员仅解除软链，绝不触碰源文件。
+ * - 树形展示已有项目及其下属 Git Worktrees（可折叠展开 + 实时搜索过滤）
+ * - 支持自定义名称、可选上级目录、以及通过系统选择器额外挂接任意目录
+ * - 移除成员或删除联合空间仅解除软链/联接，绝不触碰源项目文件
  */
 import { useMemo, useState } from "react";
 import type { WorkbenchProject } from "@/bindings";
@@ -10,6 +11,7 @@ import { isTauri } from "@/platform/ipc";
 import { basename } from "@/platform/project";
 import { Button, Checkbox, Dialog, Icon, IconButton, T } from "@/ui";
 import { normWorkbenchPath } from "./workbenchGroups";
+import { WorkbenchNodeIcon } from "./WorkbenchNodeIcon";
 import styles from "./LinkedWorkspaceModal.module.css";
 
 export interface LinkedWorkspaceEditTarget {
@@ -17,6 +19,7 @@ export interface LinkedWorkspaceEditTarget {
   name: string;
   path: string;
   memberPaths: string[];
+  customPrompt: string;
 }
 
 interface LinkedWorkspaceModalProps {
@@ -24,21 +27,37 @@ interface LinkedWorkspaceModalProps {
   target: LinkedWorkspaceEditTarget | null;
   availableProjects: readonly WorkbenchProject[];
   onClose: () => void;
-  onSubmit: (payload: { id?: string; name: string; baseDir: string | null; memberPaths: string[] }) => Promise<void>;
+  onSubmit: (payload: {
+    id?: string;
+    name: string;
+    baseDir: string | null;
+    memberPaths: string[];
+    customPrompt: string | null;
+  }) => Promise<void>;
+  onReinject?: (id: string) => Promise<void>;
   onDelete?: (id: string) => Promise<void>;
 }
 
-interface CandidateDir {
+interface TreeWorktreeNode {
   path: string;
-  label: string;
-  sub: string;
-  isWorktree: boolean;
+  display: string;
+  branch: string | null;
+  main: boolean;
+}
+
+interface TreeProjectGroup {
+  key: string;
+  name: string;
+  rootPath: string;
+  isGit: boolean;
+  worktrees: TreeWorktreeNode[];
 }
 
 export function LinkedWorkspaceModal(props: LinkedWorkspaceModalProps) {
   if (!props.open) return null;
-  // 每次打开或切换编辑目标时通过 key 重新挂载表单，避免在 effect 中同步 setState
-  const formKey = props.target ? `edit:${props.target.id}:${props.target.memberPaths.join("|")}` : "create";
+  const formKey = props.target
+    ? `edit:${props.target.id}:${props.target.memberPaths.join("|")}:${props.target.customPrompt}`
+    : "create";
   return <LinkedWorkspaceModalInner key={formKey} {...props} />;
 }
 
@@ -48,6 +67,7 @@ function LinkedWorkspaceModalInner({
   availableProjects,
   onClose,
   onSubmit,
+  onReinject,
   onDelete,
 }: LinkedWorkspaceModalProps) {
   const tx = useTx();
@@ -55,42 +75,91 @@ function LinkedWorkspaceModalInner({
   const [name, setName] = useState(() => target?.name ?? "");
   const [baseDir, setBaseDir] = useState<string | null>(null);
   const [selectedPaths, setSelectedPaths] = useState<string[]>(() => target?.memberPaths ?? []);
+  const [customPrompt, setCustomPrompt] = useState(() => target?.customPrompt ?? "");
   const [extraDirs, setExtraDirs] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
+  const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // 汇总所有可选项目及其 Worktree（过滤掉联合空间自身，避免嵌套循环软链）
-  const candidates = useMemo<CandidateDir[]>(() => {
-    const out: CandidateDir[] = [];
-    const seen = new Set<string>();
-    const push = (item: CandidateDir) => {
-      const k = normWorkbenchPath(item.path);
-      if (!k || seen.has(k)) return;
-      seen.add(k);
-      out.push(item);
-    };
+  const selectedKeySet = useMemo(() => new Set(selectedPaths.map(normWorkbenchPath)), [selectedPaths]);
+
+  // 构建「项目 → 工作树」树形结构（过滤掉联合空间自身避免循环软链），并把外部手动添加的目录归入独立列表
+  const { projectGroups, standaloneExtras } = useMemo(() => {
+    const groups: TreeProjectGroup[] = [];
+    const knownPaths = new Set<string>();
+
     for (const proj of availableProjects) {
-      if ((proj as WorkbenchProject & { isLinkedWorkspace?: boolean }).isLinkedWorkspace) continue;
-      if (proj.worktrees.length > 0) {
-        for (const wt of proj.worktrees) {
-          push({
-            path: wt.path,
-            label: wt.main ? proj.name : `${proj.name} · ${wt.branch || wt.name}`,
-            sub: wt.path,
-            isWorktree: !wt.main,
-          });
-        }
-      } else {
-        push({ path: proj.path, label: proj.name, sub: proj.path, isWorktree: false });
+      if (proj.isLinkedWorkspace) continue;
+      const wts: TreeWorktreeNode[] = [];
+      const seenWt = new Set<string>();
+      const sourceWts =
+        proj.worktrees.length > 0
+          ? proj.worktrees
+          : [{ path: proj.path, name: proj.name, branch: proj.branch, head: null, main: true, externalSessions: [] }];
+      for (const wt of sourceWts) {
+        const k = normWorkbenchPath(wt.path);
+        if (!k || seenWt.has(k)) continue;
+        seenWt.add(k);
+        knownPaths.add(k);
+        wts.push({
+          path: wt.path,
+          display: wt.main ? `${wt.branch || wt.name} [ root ]` : wt.branch || wt.name,
+          branch: wt.branch,
+          main: wt.main,
+        });
       }
+      groups.push({
+        key: normWorkbenchPath(proj.path),
+        name: proj.name,
+        rootPath: proj.path,
+        isGit: proj.isGit,
+        worktrees: wts,
+      });
     }
+
+    const extras: Array<{ path: string; name: string }> = [];
     for (const p of [...(target?.memberPaths ?? []), ...extraDirs]) {
-      push({ path: p, label: basename(p) || p, sub: p, isWorktree: false });
+      const k = normWorkbenchPath(p);
+      if (!k || knownPaths.has(k)) continue;
+      knownPaths.add(k);
+      extras.push({ path: p, name: basename(p) || p });
     }
-    return out;
+
+    return { projectGroups: groups, standaloneExtras: extras };
   }, [availableProjects, extraDirs, target]);
 
-  const selectedKeySet = useMemo(() => new Set(selectedPaths.map(normWorkbenchPath)), [selectedPaths]);
+  // 按搜索关键字过滤项目树与外部目录（命中任一子工作树时保留其父项目并自动展开）
+  const normalizedQuery = query.trim().toLowerCase();
+  const filteredGroups = useMemo(() => {
+    if (!normalizedQuery) return projectGroups;
+    const out: TreeProjectGroup[] = [];
+    for (const g of projectGroups) {
+      const projHit =
+        g.name.toLowerCase().includes(normalizedQuery) || g.rootPath.toLowerCase().includes(normalizedQuery);
+      if (projHit) {
+        out.push(g);
+        continue;
+      }
+      const matchedWts = g.worktrees.filter(
+        (wt) =>
+          wt.display.toLowerCase().includes(normalizedQuery) ||
+          (wt.branch ?? "").toLowerCase().includes(normalizedQuery) ||
+          wt.path.toLowerCase().includes(normalizedQuery),
+      );
+      if (matchedWts.length > 0) {
+        out.push({ ...g, worktrees: matchedWts });
+      }
+    }
+    return out;
+  }, [normalizedQuery, projectGroups]);
+
+  const filteredExtras = useMemo(() => {
+    if (!normalizedQuery) return standaloneExtras;
+    return standaloneExtras.filter(
+      (e) => e.name.toLowerCase().includes(normalizedQuery) || e.path.toLowerCase().includes(normalizedQuery),
+    );
+  }, [normalizedQuery, standaloneExtras]);
 
   const togglePath = (path: string) => {
     const key = normWorkbenchPath(path);
@@ -100,6 +169,13 @@ function LinkedWorkspaceModalInner({
       }
       return [...prev, path];
     });
+  };
+
+  const toggleProjectExpand = (key: string, defaultOpen: boolean) => {
+    setExpandedProjects((prev) => ({
+      ...prev,
+      [key]: !(prev[key] ?? defaultOpen),
+    }));
   };
 
   const handlePickBaseDir = async () => {
@@ -145,7 +221,22 @@ function LinkedWorkspaceModalInner({
         name: trimmed,
         baseDir: isEdit ? null : baseDir,
         memberPaths: selectedPaths,
+        customPrompt: customPrompt.trim() ? customPrompt.trim() : "",
       });
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReinject = async () => {
+    if (!target || !onReinject) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onReinject(target.id);
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -173,12 +264,21 @@ function LinkedWorkspaceModalInner({
       open={open}
       onClose={busy ? () => {} : onClose}
       title={isEdit ? tx("Manage Linked Workspace") : tx("New Linked Workspace")}
-      width={540}
+      width={580}
       footerStart={
-        isEdit && onDelete ? (
-          <Button variant="secondary" disabled={busy} onClick={() => void handleDelete()}>
-            <T>Delete Workspace</T>
-          </Button>
+        isEdit ? (
+          <div className={styles.footerActions}>
+            {onDelete && (
+              <Button variant="secondary" disabled={busy} onClick={() => void handleDelete()}>
+                <T>Delete Workspace</T>
+              </Button>
+            )}
+            {onReinject && (
+              <Button variant="secondary" disabled={busy} onClick={() => void handleReinject()}>
+                <T>Reinject Guides</T>
+              </Button>
+            )}
+          </div>
         ) : (
           <span className={styles.footerHint}>
             <T>Links are symlinks; removing never deletes source files.</T>
@@ -265,30 +365,138 @@ function LinkedWorkspaceModalInner({
               <T>Add Folder…</T>
             </Button>
           </div>
-          <div className={styles.memberList}>
-            {candidates.length === 0 ? (
+
+          {/* 实时搜索过滤框 */}
+          <div className={styles.searchWrap}>
+            <Icon name="search" size={13} className={styles.searchIcon} />
+            <input
+              type="search"
+              className={styles.searchInput}
+              value={query}
+              disabled={busy}
+              placeholder={tx("Search projects or worktrees…")}
+              aria-label={tx("Search projects or worktrees…")}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+
+          {/* 树形选择列表：项目 -> 工作树 */}
+          <div className={styles.memberTree}>
+            {filteredGroups.length === 0 && filteredExtras.length === 0 ? (
               <div className={styles.empty}>
-                <T>No projects yet — click "Add Folder…" to link directories.</T>
+                {normalizedQuery ? (
+                  <T>No matching projects or worktrees.</T>
+                ) : (
+                  <T>No projects yet — click "Add Folder…" to link directories.</T>
+                )}
               </div>
             ) : (
-              candidates.map((item) => {
-                const checked = selectedKeySet.has(normWorkbenchPath(item.path));
-                return (
-                  <label key={item.path} className={styles.memberRow}>
-                    <Checkbox checked={checked} disabled={busy} onChange={() => togglePath(item.path)} />
-                    <Icon name={item.isWorktree ? "branch" : "folder"} size={13} />
-                    <span className={styles.memberMeta}>
-                      <span className={styles.memberName}>{item.label}</span>
-                      <span className={styles.memberPath} title={item.sub}>
-                        {item.sub}
-                      </span>
-                    </span>
-                  </label>
-                );
-              })
+              <>
+                {filteredGroups.map((group) => {
+                  const hasMultiple = group.worktrees.length > 1;
+                  const selectedInGroup = group.worktrees.filter((wt) =>
+                    selectedKeySet.has(normWorkbenchPath(wt.path)),
+                  ).length;
+                  // 搜索中或已有下属选中项时默认展开，否则多工作树项目默认收起保持清爽
+                  const defaultOpen = !!normalizedQuery || selectedInGroup > 0;
+                  const isOpen = expandedProjects[group.key] ?? defaultOpen;
+
+                  if (!hasMultiple) {
+                    const only = group.worktrees[0]!;
+                    const checked = selectedKeySet.has(normWorkbenchPath(only.path));
+                    return (
+                      <label key={group.key} className={styles.treeSingleRow}>
+                        <Checkbox checked={checked} disabled={busy} onChange={() => togglePath(only.path)} />
+                        <WorkbenchNodeIcon kind="folder" open={checked} size={14} />
+                        <span className={styles.memberMeta}>
+                          <span className={styles.memberName}>{group.name}</span>
+                          <span className={styles.memberPath} title={only.path}>
+                            {only.path}
+                          </span>
+                        </span>
+                      </label>
+                    );
+                  }
+
+                  return (
+                    <div key={group.key} className={styles.treeGroup}>
+                      <button
+                        type="button"
+                        className={styles.treeGroupHeader}
+                        onClick={() => toggleProjectExpand(group.key, defaultOpen)}
+                      >
+                        <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={12} />
+                        <WorkbenchNodeIcon kind="folder" open={isOpen} size={14} />
+                        <span className={styles.groupName}>{group.name}</span>
+                        <span className={styles.groupCount}>
+                          {selectedInGroup > 0
+                            ? `${selectedInGroup}/${group.worktrees.length}`
+                            : group.worktrees.length}
+                        </span>
+                      </button>
+                      {isOpen && (
+                        <div className={styles.treeChildren}>
+                          {group.worktrees.map((wt) => {
+                            const checked = selectedKeySet.has(normWorkbenchPath(wt.path));
+                            return (
+                              <label key={wt.path} className={styles.memberRow}>
+                                <Checkbox checked={checked} disabled={busy} onChange={() => togglePath(wt.path)} />
+                                <WorkbenchNodeIcon kind="worktree" open={checked} size={13} />
+                                <span className={styles.memberMeta}>
+                                  <span className={styles.memberName}>{wt.display}</span>
+                                  <span className={styles.memberPath} title={wt.path}>
+                                    {wt.path}
+                                  </span>
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {filteredExtras.length > 0 && (
+                  <div className={styles.extraGroup}>
+                    <div className={styles.extraHeading}>
+                      <T>Other Linked Folders</T> ({filteredExtras.length})
+                    </div>
+                    {filteredExtras.map((extra) => {
+                      const checked = selectedKeySet.has(normWorkbenchPath(extra.path));
+                      return (
+                        <label key={extra.path} className={styles.treeSingleRow}>
+                          <Checkbox checked={checked} disabled={busy} onChange={() => togglePath(extra.path)} />
+                          <WorkbenchNodeIcon kind="folder" open={checked} size={14} />
+                          <span className={styles.memberMeta}>
+                            <span className={styles.memberName}>{extra.name}</span>
+                            <span className={styles.memberPath} title={extra.path}>
+                              {extra.path}
+                            </span>
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>
+
+        <label className={styles.field}>
+          <span className={styles.label}>
+            <T>Default AI Prompt (injected into AGENTS.md & CLAUDE.md)</T>
+          </span>
+          <textarea
+            className={styles.textarea}
+            rows={3}
+            value={customPrompt}
+            disabled={busy}
+            placeholder={tx("Optional instructions for AI when working across these linked projects…")}
+            onChange={(e) => setCustomPrompt(e.target.value)}
+          />
+        </label>
 
         {error && <div className={styles.error}>{error}</div>}
       </div>

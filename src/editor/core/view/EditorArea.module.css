@@ -610,6 +610,40 @@
 }
 .workbenchTabs {
   border-bottom: none;
+  padding-inline: var(--space-1);
+}
+/* 增强工作台标签视觉分隔：每个标签以清晰边框卡片区分，选中态用主题强调色描边高亮 */
+.workbenchTabs [role="tablist"] {
+  gap: var(--space-1);
+}
+.workbenchTabs [data-tab-id] {
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.workbenchTabs [data-tab-id]:hover {
+  background: var(--bg-toolbar-hover);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.workbenchTabs [data-tab-id]:has(> [role="tab"][aria-selected="true"]) {
+  background: var(--tab-selected-bg);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+/* 定宽省略模式：统一标签宽度，超出部分以省略号截断 */
+.workbenchTabsFixed [data-tab-id] {
+  width: 156px;
+  max-width: 156px;
+  overflow: hidden;
+}
+.workbenchTabsFixed [data-tab-id] > [role="tab"] {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+}
+.workbenchTabsFixed [data-tab-id] > [role="tab"] > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .workbenchTabs > :has(> .workbenchTabTrailing) {
   flex: 1 0 auto;

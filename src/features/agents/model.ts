@@ -354,15 +354,21 @@ export function normalizeAgentFilePath(raw: string, cwd?: string): string {
   if (/^[A-Za-z]:[\\/]/.test(s)) {
     return s.replace(/\\/g, "/");
   }
-  if (s.startsWith("/") || s.startsWith("\\\\")) {
+  // Windows 项目下 Agent 工具日志常返回带前导斜杠的仓库相对路径（如 `/src/foo.ts`），拼接到 cwd 下而非当作无效根路径
+  const cwdTrimmed = cwd?.trim().replace(/^\/+(?=[A-Za-z]:[\\/])/, "") ?? "";
+  const isWindowsCwd = /^[A-Za-z]:[\\/]/.test(cwdTrimmed);
+  if (s.startsWith("\\\\")) {
     return s;
   }
-  if (cwd) {
-    const base = cwd
-      .trim()
-      .replace(/^\/+(?=[A-Za-z]:[\\/])/, "")
-      .replace(/\\/g, "/")
-      .replace(/\/+$/, "");
+  if (s.startsWith("/")) {
+    if (isWindowsCwd && !s.startsWith("//")) {
+      const base = cwdTrimmed.replace(/\\/g, "/").replace(/\/+$/, "");
+      return `${base}/${s.replace(/^\/+/, "")}`;
+    }
+    return s;
+  }
+  if (cwdTrimmed) {
+    const base = cwdTrimmed.replace(/\\/g, "/").replace(/\/+$/, "");
     if (base) return `${base}/${s.replace(/\\/g, "/").replace(/^\.\//, "")}`;
   }
   return s.replace(/\\/g, "/");

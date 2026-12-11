@@ -1068,9 +1068,11 @@ workbench_delete_linked_workspace            always             project_host bin
 workbench_git_branches                       always             project_host bindings async
 workbench_git_checkout                       trusted            project_host bindings async
 workbench_git_create_worktree                trusted            project_host bindings async
+workbench_git_init                           trusted            project_host bindings async
 workbench_git_status                         always             project_host bindings async
 workbench_import_selected_sessions           trusted            project_host bindings async
 workbench_import_session                     trusted            project_host bindings async
+workbench_reinject_linked_workspace          always             project_host bindings async
 workbench_remove_project                     always             project_host bindings async
 workbench_scan_all_sessions                  always             project_host bindings async
 workbench_scan_external_sessions             always             project_host bindings async

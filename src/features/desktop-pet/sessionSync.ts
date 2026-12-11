@@ -72,10 +72,10 @@ function statusPriority(status: AgentStatus): number {
   }
 }
 
-/** 仅展示「进行中」或「未审查/失败」会话，已读空闲的普通历史会话不再塞满桌宠列表 */
+/** 仅展示「进行中」或「未审查（含未读失败/未读完成）」会话；已读的失败或空闲历史会话不再常驻桌宠列表 */
 export function isPetRelevantSession(status: AgentStatus, unread?: boolean): boolean {
   if (status === "archived") return false;
-  if (status === "running" || status === "starting" || status === "needsInput" || status === "failed") {
+  if (status === "running" || status === "starting" || status === "needsInput") {
     return true;
   }
   return Boolean(unread);

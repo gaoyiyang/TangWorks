@@ -44,6 +44,7 @@ import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { SessionComposer } from "./session/SessionComposer";
 import { SessionViewerHost } from "./session/SessionViewerHost";
 import { SessionDrawerContext, type SessionDrawerTarget } from "./session/drawerContext";
+import { openSessionById } from "./sessionRefs";
 import { Stream } from "./session/Stream";
 import { focusedSession, registerReachableSession, setFocusedSession, type FocusedSession } from "./sessionFocus";
 import { cancelTask, loadEntries, loadEntriesTail, markVisible, useAgents } from "./store";
@@ -124,7 +125,8 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
     const onSessionRef = (e: Event) => {
       const sid = (e as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
       if (sid && sid !== id) {
-        setDrawerTarget({ kind: "delegation", taskId: sid });
+        // 统一跳转打开原会话标签页
+        openSessionById(sid);
       }
     };
     const onOpenDrawer = (e: Event) => {

@@ -61,7 +61,7 @@ import {
   type MenuItem,
   type TabItem,
 } from "@/ui";
-import { fileIconName, themedFolderIconName, useFileIconRevision } from "@/ui/icons";
+import { fileIconName, useFileIconRevision } from "@/ui/icons";
 import {
   EditorShownProvider,
   ToolWindowShownProvider,
@@ -89,6 +89,7 @@ import {
   setTasksUnread,
   useAgents,
 } from "@/features/agents/store";
+import { registerKnownSessions } from "@/features/agents/sessionRefs";
 import { agentBrandIcon, shortAge } from "./agentMeta";
 import { SessionSearchPalette } from "./SessionSearchPalette";
 import { CodegAgentsPanel } from "./CodegAgentsPanel";
@@ -96,7 +97,10 @@ import { CodegImportSessionsPanel } from "./CodegImportSessionsPanel";
 import { SessionDetailsPanel } from "./SessionDetailsPanel";
 import { WorkbenchProjectTreePanel } from "./WorkbenchProjectTreePanel";
 import { LinkedWorkspaceModal, type LinkedWorkspaceEditTarget } from "./LinkedWorkspaceModal";
+import { LinkedBranchesPopover } from "./LinkedBranchesPopover";
+import { WorkbenchNodeIcon } from "./WorkbenchNodeIcon";
 import {
+  ALL_NAV_ACTION_IDS,
   DEFAULT_LEFT_SIDEBAR_WIDTH,
   DEFAULT_RIGHT_INSPECTOR_WIDTH,
   DEFAULT_SECTION_ORDER,
@@ -108,6 +112,7 @@ import {
   normWorkbenchPath,
   useWorkbenchGroups,
   type WorkbenchColorTag,
+  type WorkbenchNavActionId,
   type WorkbenchSectionId,
 } from "./workbenchGroups";
 import styles from "./TangWorksWorkbench.module.css";
@@ -126,6 +131,8 @@ const WORKBENCH_CANVAS_KINDS: ReadonlySet<string> = new Set([
   AGENT_SESSION_KIND,
   AGENT_CHANGES_KIND,
   AGENT_AUTOMATIONS_KIND,
+  "diff",
+  "combined-diff",
 ]);
 
 const IMPORT_SESSIONS_INPUT: EditorInput = {
@@ -528,17 +535,52 @@ export function TangWorksWorkbenchView() {
   const setRightInspectorOpen = useWorkbenchGroups((s) => s.setRightInspectorOpen);
   const setRightInspectorWidth = useWorkbenchGroups((s) => s.setRightInspectorWidth);
   const tabMultipleRows = useWorkbenchGroups((s) => s.tabMultipleRows);
+  const tabFixedWidth = useWorkbenchGroups((s) => s.tabFixedWidth);
   // The tab strip inherits the editor setting until the workbench overrides it, so the
   // toggle must flip the value actually in effect, not `null` read as false.
   const editorTabMultipleRows = useEditorPrefs().tabs.multipleRows;
   const setTabMultipleRows = useWorkbenchGroups((s) => s.setTabMultipleRows);
+  const setTabFixedWidth = useWorkbenchGroups((s) => s.setTabFixedWidth);
   const sectionOrder = useWorkbenchGroups((s) => s.sectionOrder);
   const hiddenSections = useWorkbenchGroups((s) => s.hiddenSections);
+  const hiddenNavActions = useWorkbenchGroups((s) => s.hiddenNavActions);
   const pinnedSessionKeys = useWorkbenchGroups((s) => s.pinnedSessionKeys);
   const reorderSections = useWorkbenchGroups((s) => s.reorderSections);
   const toggleSectionHidden = useWorkbenchGroups((s) => s.toggleSectionHidden);
+  const toggleNavActionHidden = useWorkbenchGroups((s) => s.toggleNavActionHidden);
   const togglePinSession = useWorkbenchGroups((s) => s.togglePinSession);
   const hiddenSectionSet = useMemo(() => new Set<WorkbenchSectionId>(hiddenSections), [hiddenSections]);
+  const hiddenNavActionSet = useMemo(() => new Set<WorkbenchNavActionId>(hiddenNavActions), [hiddenNavActions]);
+  const [moreNavOpen, setMoreNavOpen] = useState(false);
+  const [importScopeFolder, setImportScopeFolder] = useState<string | null>(null);
+  const moreNavRef = useRef<HTMLDivElement>(null);
+  const limitPopoverAnchorRef = useRef<HTMLDivElement>(null);
+
+  // 点击浮窗外部或按 Escape 时自动关闭「配置浮窗」与「更多操作抽屉」
+  useEffect(() => {
+    if (!limitMenuOpen && !moreNavOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (limitMenuOpen && limitPopoverAnchorRef.current && target && !limitPopoverAnchorRef.current.contains(target)) {
+        setLimitMenuOpen(false);
+      }
+      if (moreNavOpen && moreNavRef.current && target && !moreNavRef.current.contains(target)) {
+        setMoreNavOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setLimitMenuOpen(false);
+        setMoreNavOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [limitMenuOpen, moreNavOpen]);
   const pinnedRankMap = useMemo(() => {
     const map = new Map<string, number>();
     pinnedSessionKeys.forEach((k, idx) => map.set(k, idx));
@@ -589,6 +631,7 @@ export function TangWorksWorkbenchView() {
   const [newWtBase, setNewWtBase] = useState("");
   const [projectBranches, setProjectBranches] = useState<Branch[]>([]);
   const [creatingWt, setCreatingWt] = useState(false);
+  const [initializingGit, setInitializingGit] = useState(false);
   const [switchingBranchName, setSwitchingBranchName] = useState<string | null>(null);
   const [wtError, setWtError] = useState<string | null>(null);
   const newWtInputRef = useRef<HTMLInputElement>(null);
@@ -716,6 +759,7 @@ export function TangWorksWorkbenchView() {
             isLinkedWorkspace: false,
             linkedWorkspaceId: null,
             linkedMembers: [],
+            linkedPrompt: null,
           });
         };
         if (curr?.root) {
@@ -1773,19 +1817,33 @@ export function TangWorksWorkbenchView() {
     void maybeEditorService()?.openInput(input, { focus: true });
   };
 
-  // 响应桌面宠物点击活跃会话发出的跨组件切换事件，直接切换到目标会话
+  // 响应桌面宠物、自动化及消息内会话 ID 点击发出的跨组件切换事件，直接打开目标原会话
   const openLiveTaskRef = useRef(openLiveTask);
   const allTasksRef = useRef(allTasks);
   useEffect(() => {
     openLiveTaskRef.current = openLiveTask;
     allTasksRef.current = allTasks;
+    // 将工作台全量会话同步到轻量索引，确保跨项目粘贴会话 ID 时也能识别并一键打开原会话
+    registerKnownSessions(allTasks);
   });
   useEffect(() => {
+    const matchTaskByIdOrPrefix = (list: readonly AgentTask[], rawId: string): AgentTask | undefined => {
+      const lower = rawId.toLowerCase();
+      const exact = list.find((t) => t.id === rawId || t.id.toLowerCase() === lower);
+      if (exact) return exact;
+      if (lower.length >= 8) {
+        const matches = list.filter((t) => t.id.toLowerCase().startsWith(lower));
+        if (matches.length === 1) return matches[0];
+      }
+      return undefined;
+    };
     const onFocusTask = (ev: Event) => {
-      const taskId = (ev as CustomEvent<{ taskId?: string }>).detail?.taskId;
+      const taskId = (ev as CustomEvent<{ taskId?: string }>).detail?.taskId?.trim();
       if (!taskId) return;
+      // 标记由工作台接管打开，避免外部兜底逻辑重复触发
+      ev.preventDefault();
       const findTask = () =>
-        allTasksRef.current.find((t) => t.id === taskId) ??
+        matchTaskByIdOrPrefix(allTasksRef.current, taskId) ??
         useAgents.getState().tasks.get(taskId) ??
         localTasksRef.current.get(taskId);
       const target = findTask();
@@ -1793,10 +1851,11 @@ export function TangWorksWorkbenchView() {
         void openLiveTaskRef.current(target);
         return;
       }
-      // 自动化刚触发的新会话可能还没到达前端订阅事件，先主动拉一次工作台快照再打开详情
+      // 自动化刚触发或跨项目的新会话可能还没到达前端订阅事件，先主动拉一次工作台快照再打开详情
       void call(commands.workbenchSnapshot())
         .then((snap) => {
-          const found = snap.tasks.find((t) => t.id === taskId);
+          registerKnownSessions(snap.tasks);
+          const found = matchTaskByIdOrPrefix(snap.tasks, taskId);
           if (found) void openLiveTaskRef.current(found);
         })
         .catch(() => {});
@@ -2463,7 +2522,7 @@ export function TangWorksWorkbenchView() {
     }
   };
 
-  const handleAddFolder = async () => {
+  const handleAddFolder = async (targetGroupId?: string) => {
     setFolderError(null);
     // 纯浏览器前端预览（未连接桌面端或 openidea-server --web）无后端文件接口，直接给出明确指引
     if (!isTauri()) {
@@ -2486,9 +2545,15 @@ export function TangWorksWorkbenchView() {
       setAddingFolder(true);
       setLoadingTree(true);
 
+      const prevKeys = new Set((snapshot?.projects ?? []).map((p) => normPath(p.path)));
       const next = await call(commands.workbenchAddFolder(picked));
       for (const p of next.projects) {
-        if (normPath(p.path) === pickedKey) unhideProject(p.path);
+        const pk = normPath(p.path);
+        if (pk === pickedKey) unhideProject(p.path);
+        // 若从某个自定义分组右键「添加文件夹 / 项目…」，将本次新增的项目自动归入该分组
+        if (targetGroupId && (pk === pickedKey || !prevKeys.has(pk))) {
+          assignProject(p.path, targetGroupId);
+        }
         // 若用户直接选中的是某个已有主项目的 linked worktree，自动引入到该项目的左侧树下，绝不静默过滤掉
         const matchedWt = p.worktrees.find((w) => !w.main && normPath(w.path) === pickedKey);
         if (matchedWt) {
@@ -2497,10 +2562,11 @@ export function TangWorksWorkbenchView() {
           setCollapsed((prev) => ({ ...prev, [`p:${p.path}`]: false }));
         }
       }
+      if (targetGroupId) {
+        setCollapsed((prev) => ({ ...prev, [`g:${targetGroupId}`]: false }));
+      }
 
-      cachedWorkbenchSnapshot = next;
-      lastWorkbenchRefreshAt = Date.now();
-      setNowAnchorMs(lastWorkbenchRefreshAt);
+      setNowAnchorMs(writeWorkbenchCache(next));
       setSnapshot(next);
       setCollapsed((prev) => ({ ...prev, [`p:${picked}`]: false }));
       setJustAddedPath(pickedKey);
@@ -2526,6 +2592,24 @@ export function TangWorksWorkbenchView() {
     }
   };
 
+  /** 为非 Git 目录初始化新的 Git 仓库（git init），刷新工作台后立刻启用分支与工作树能力 */
+  const handleInitGitRepo = async (dirPath: string) => {
+    if (!dirPath || initializingGit) return;
+    setInitializingGit(true);
+    setFolderError(null);
+    try {
+      const next = await call(commands.workbenchGitInit(dirPath));
+      writeWorkbenchCache(next);
+      setSnapshot(next);
+      bumpWorkbenchRevision();
+      setFolderNotice(`${tx("Initialized Git repository")}: ${basename(dirPath) || dirPath}`);
+    } catch (e) {
+      setFolderError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setInitializingGit(false);
+    }
+  };
+
   /** 打开「新建联合空间」弹窗 */
   const openCreateLinkedWorkspace = () => {
     setLinkedModalTarget(null);
@@ -2540,20 +2624,31 @@ export function TangWorksWorkbenchView() {
       name: proj.name,
       path: proj.path,
       memberPaths: proj.linkedMembers.map((m) => m.sourcePath),
+      customPrompt: proj.linkedPrompt ?? "",
     });
     setLinkedModalOpen(true);
   };
 
-  /** 提交新建或更新联合空间（后端创建聚合目录并软链各源项目/工作树） */
+  /** 提交新建或更新联合空间（后端创建聚合目录、软链成员并自动生成 AGENTS.md / CLAUDE.md） */
   const handleSaveLinkedWorkspace = async (payload: {
     id?: string;
     name: string;
     baseDir: string | null;
     memberPaths: string[];
+    customPrompt: string | null;
   }) => {
     const next = payload.id
-      ? await call(commands.workbenchUpdateLinkedWorkspace(payload.id, payload.name, payload.memberPaths))
-      : await call(commands.workbenchCreateLinkedWorkspace(payload.name, payload.baseDir, payload.memberPaths));
+      ? await call(
+          commands.workbenchUpdateLinkedWorkspace(payload.id, payload.name, payload.memberPaths, payload.customPrompt),
+        )
+      : await call(
+          commands.workbenchCreateLinkedWorkspace(
+            payload.name,
+            payload.baseDir,
+            payload.memberPaths,
+            payload.customPrompt,
+          ),
+        );
     writeWorkbenchCache(next);
     setSnapshot(next);
     setSectionsOpen((s) => ({ ...s, folders: true }));
@@ -2573,6 +2668,16 @@ export function TangWorksWorkbenchView() {
     const next = await call(commands.workbenchDeleteLinkedWorkspace(id));
     writeWorkbenchCache(next);
     setSnapshot(next);
+  };
+
+  /** 为已创建的联合空间重新注入 AGENTS.md / CLAUDE.md 与 .tangworks/workspace.json */
+  const handleReinjectLinkedWorkspace = async (id: string, name?: string) => {
+    const next = await call(commands.workbenchReinjectLinkedWorkspace(id));
+    writeWorkbenchCache(next);
+    setSnapshot(next);
+    setFolderNotice(
+      name ? `${tx("Reinjected AGENTS.md & CLAUDE.md")}: ${name}` : tx("Reinjected AGENTS.md & CLAUDE.md"),
+    );
   };
 
   const openInNewEditorWindow = async (path: string, files: string[] = []) => {
@@ -2672,6 +2777,17 @@ export function TangWorksWorkbenchView() {
               icon: "edit",
               run: () => openEditLinkedWorkspace(proj),
             },
+            ...(proj.linkedWorkspaceId
+              ? ([
+                  {
+                    id: "proj-reinject-linked",
+                    label: tx("Reinject AGENTS.md & CLAUDE.md"),
+                    verbatim: true,
+                    icon: "refresh",
+                    run: () => void handleReinjectLinkedWorkspace(proj.linkedWorkspaceId!, proj.name),
+                  },
+                ] satisfies MenuItem[])
+              : []),
           ] satisfies MenuItem[])
         : []),
       {
@@ -2687,6 +2803,13 @@ export function TangWorksWorkbenchView() {
         verbatim: true,
         icon: "external-link",
         run: () => void openInNewEditorWindow(proj.path),
+      },
+      {
+        id: "proj-import-sessions",
+        label: tx("Import Sessions from Here…"),
+        verbatim: true,
+        icon: "download",
+        run: () => openImportSessionsView(proj.path),
       },
       {
         id: "proj-copy-path",
@@ -2749,6 +2872,13 @@ export function TangWorksWorkbenchView() {
         run: () => void openInNewEditorWindow(wt.path),
       },
       {
+        id: "wt-import-sessions",
+        label: tx("Import Sessions from Here…"),
+        verbatim: true,
+        icon: "download",
+        run: () => openImportSessionsView(wt.path),
+      },
+      {
         id: "wt-copy-path",
         label: tx("Copy Path"),
         verbatim: true,
@@ -2776,6 +2906,14 @@ export function TangWorksWorkbenchView() {
     e.stopPropagation();
     const currentColor = groupColors[groupId] ?? null;
     showContextMenu(e, [
+      {
+        id: "grp-add-project",
+        label: tx("Add Folder / Project to Group…"),
+        verbatim: true,
+        icon: "plus",
+        run: () => void handleAddFolder(groupId),
+      },
+      { kind: "separator" },
       {
         id: "grp-rename",
         label: tx("Rename Group"),
@@ -2820,8 +2958,9 @@ export function TangWorksWorkbenchView() {
     lastSeenActiveKeyRef.current = CODEG_AGENTS_KEY;
   };
 
-  /** 打开 Codeg 同款全盘「导入历史会话」面板（内部自动触发全盘扫描并按目录归组） */
-  const openImportSessionsView = () => {
+  /** 打开 Codeg 同款「导入历史会话」面板；传入 folderPath 时仅扫描展示该目录下的会话 */
+  const openImportSessionsView = (folderPath?: string | null) => {
+    setImportScopeFolder(typeof folderPath === "string" && folderPath.trim() ? folderPath.trim() : null);
     setActiveCanvas(IMPORT_SESSIONS_INPUT);
     lastSeenActiveKeyRef.current = IMPORT_SESSIONS_KEY;
   };
@@ -3336,227 +3475,356 @@ export function TangWorksWorkbenchView() {
           <IconButton icon="minus" title={tx("Hide")} onClick={() => setLeftSidebarOpen(false)} />
         </div>
 
-        <div className={styles.navActions}>
-          <button
-            type="button"
-            className={clsx(styles.navActionBtn, activeCanvas.key === AGENT_HOME_KEY && styles.navActionActive)}
-            onClick={() => startNewSessionAt(standaloneChatRoot ?? targetProjectRoot ?? project?.root ?? null, null)}
-          >
-            <Icon name="plus" size={14} />
-            <T>New Conversation</T>
-          </button>
-          <button
-            type="button"
-            className={clsx(styles.navActionBtn, activeCanvas.key === AGENT_AUTOMATIONS_KEY && styles.navActionActive)}
-            onClick={openAutomationsCanvas}
-          >
-            <Icon name="history" size={14} />
-            <T>Automations</T>
-          </button>
-          <button
-            type="button"
-            className={clsx(styles.navActionBtn, activeCanvas.key === CODEG_AGENTS_KEY && styles.navActionActive)}
-            onClick={openCodegAgentsHub}
-          >
-            <Icon name="toolwindow-agents" size={14} />
-            <T>Agents</T>
-          </button>
-          <button
-            type="button"
-            className={clsx(styles.navActionBtn, addingFolder && styles.navActionBusy)}
-            disabled={addingFolder}
-            onClick={() => void handleAddFolder()}
-          >
-            {addingFolder ? <Spinner size={14} /> : <Icon name="folder" size={14} />}
-            {addingFolder ? <T>Adding folder…</T> : <T>Add Folder / Project…</T>}
-          </button>
-          <button type="button" className={styles.navActionBtn} onClick={openCreateLinkedWorkspace}>
-            <Icon name="layers" size={14} />
-            <T>New Linked Workspace…</T>
-          </button>
-          <button
-            type="button"
-            className={clsx(styles.navActionBtn, activeCanvas.key === IMPORT_SESSIONS_KEY && styles.navActionActive)}
-            onClick={openImportSessionsView}
-          >
-            <Icon name="download" size={14} />
-            <T>Import History Sessions</T>
-          </button>
-        </div>
-
-        <div className={styles.treeToolbar}>
-          <input
-            type="search"
-            className={styles.searchInput}
-            value={treeQuery}
-            onChange={(e) => setTreeQuery(e.target.value)}
-            placeholder={tx("Filter projects, worktrees or sessions…")}
-            aria-label={tx("Filter projects, worktrees or sessions…")}
-          />
-          <IconButton
-            icon="locate"
-            title={tx("Locate current session")}
-            disabled={!activeTaskId}
-            onClick={locateActiveSession}
-          />
-          <IconButton icon="search" title={tx("Search all sessions (⌘K)")} onClick={() => setSearchOpen(true)} />
-          <IconButton icon="sliders" title={tx("Session Display Limit")} onClick={() => setLimitMenuOpen((v) => !v)} />
-          <IconButton
-            icon="refresh"
-            title={tx("Refresh")}
-            disabled={loadingTree}
-            onClick={() => void refreshWorkbench({ silent: false })}
-          />
-        </div>
-
-        {/* Codeg 风格最近会话条数与分组配置浮层 */}
-        {limitMenuOpen && (
-          <div className={styles.limitPopover}>
-            <div className={styles.limitCustomRow}>
-              <span>
-                <T>Recent sessions limit</T>
-              </span>
-              <input
-                type="number"
-                min={0}
-                max={500}
-                className={styles.limitNumInput}
-                value={recentSessionLimit}
-                aria-label={tx("Recent sessions limit")}
-                onChange={(e) => {
-                  const val = Number.parseInt(e.target.value, 10);
-                  if (!Number.isNaN(val)) setRecentSessionLimit(val);
-                }}
-              />
-            </div>
-            <div className={styles.limitPresets}>
-              {LIMIT_PRESETS.map((n) => (
+        {(() => {
+          // 顶部导航项元数据（动作通过 runNavAction 按 id 分派，避免渲染期把捕获 ref 的闭包传给数组过滤）
+          const navItems: Array<{
+            id: WorkbenchNavActionId;
+            label: string;
+            active?: boolean;
+            busy?: boolean;
+            renderIcon: () => React.ReactNode;
+          }> = [
+            {
+              id: "newChat",
+              label: tx("New Conversation"),
+              active: activeCanvas.key === AGENT_HOME_KEY,
+              renderIcon: () => <Icon name="plus" size={14} />,
+            },
+            {
+              id: "automations",
+              label: tx("Automations"),
+              active: activeCanvas.key === AGENT_AUTOMATIONS_KEY,
+              renderIcon: () => <Icon name="history" size={14} />,
+            },
+            {
+              id: "agents",
+              label: tx("Agents"),
+              active: activeCanvas.key === CODEG_AGENTS_KEY,
+              renderIcon: () => <Icon name="toolwindow-agents" size={14} />,
+            },
+            {
+              id: "addFolder",
+              label: addingFolder ? tx("Adding folder…") : tx("Add Folder / Project…"),
+              busy: addingFolder,
+              renderIcon: () => (addingFolder ? <Spinner size={14} /> : <Icon name="folder" size={14} />),
+            },
+            {
+              id: "newLinkedWorkspace",
+              label: tx("New Linked Workspace…"),
+              renderIcon: () => <WorkbenchNodeIcon kind="linked" open={false} size={14} />,
+            },
+            {
+              id: "importSessions",
+              label: tx("Import History Sessions"),
+              active: activeCanvas.key === IMPORT_SESSIONS_KEY,
+              renderIcon: () => <Icon name="download" size={14} />,
+            },
+          ];
+          const runNavAction = (id: WorkbenchNavActionId) => {
+            switch (id) {
+              case "newChat":
+                startNewSessionAt(standaloneChatRoot ?? targetProjectRoot ?? project?.root ?? null, null);
+                break;
+              case "automations":
+                openAutomationsCanvas();
+                break;
+              case "agents":
+                openCodegAgentsHub();
+                break;
+              case "addFolder":
+                void handleAddFolder();
+                break;
+              case "newLinkedWorkspace":
+                openCreateLinkedWorkspace();
+                break;
+              case "importSessions":
+                openImportSessionsView(null);
+                break;
+            }
+          };
+          const visibleNav = navItems.filter((it) => !hiddenNavActionSet.has(it.id));
+          const overflowNav = navItems.filter((it) => hiddenNavActionSet.has(it.id));
+          return (
+            <div className={styles.navActions}>
+              {visibleNav.map((item) => (
                 <button
-                  key={n}
+                  key={item.id}
                   type="button"
-                  className={clsx(styles.limitChip, recentSessionLimit === n && styles.limitChipActive)}
-                  onClick={() => setRecentSessionLimit(n)}
+                  className={clsx(
+                    styles.navActionBtn,
+                    item.active && styles.navActionActive,
+                    item.busy && styles.navActionBusy,
+                  )}
+                  disabled={item.busy}
+                  onClick={() => runNavAction(item.id)}
                 >
-                  {n === 0 ? <T>All</T> : n}
+                  {item.renderIcon()}
+                  <span>{item.label}</span>
                 </button>
               ))}
-            </div>
-            <div className={styles.limitCustomRow}>
-              <span>
-                <T>Group recent by time</T>
-              </span>
-              <button
-                type="button"
-                className={clsx(styles.limitChip, recentGroupedByTime && styles.limitChipActive)}
-                onClick={() => setRecentGroupedByTime(!recentGroupedByTime)}
-              >
-                {recentGroupedByTime ? <T>Enabled</T> : <T>Disabled</T>}
-              </button>
-            </div>
-            <div className={styles.limitCustomRow}>
-              <span>
-                <T>Visible sections</T>
-              </span>
-            </div>
-            <div className={styles.limitPresets}>
-              {DEFAULT_SECTION_ORDER.map((secId) => {
-                const visible = !hiddenSectionSet.has(secId);
-                return (
+              {overflowNav.length > 0 && (
+                <div ref={moreNavRef} className={styles.moreNavWrap}>
                   <button
-                    key={`sec-${secId}`}
                     type="button"
-                    className={clsx(styles.limitChip, visible && styles.limitChipActive)}
-                    onClick={() => toggleSectionHidden(secId)}
+                    className={clsx(styles.navActionBtn, moreNavOpen && styles.navActionActive)}
+                    aria-expanded={moreNavOpen}
+                    onClick={() => setMoreNavOpen((v) => !v)}
                   >
-                    {secId === "folders" ? <T>Folders</T> : secId === "chats" ? <T>Chats</T> : <T>Recent</T>}
+                    <Icon name={moreNavOpen ? "chevron-down" : "chevron-right"} size={13} />
+                    <T>More Actions</T> ({overflowNav.length})
                   </button>
-                );
-              })}
+                  {moreNavOpen && (
+                    <div className={styles.moreNavDrawer}>
+                      {overflowNav.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={clsx(
+                            styles.navActionBtn,
+                            item.active && styles.navActionActive,
+                            item.busy && styles.navActionBusy,
+                          )}
+                          disabled={item.busy}
+                          onClick={() => {
+                            setMoreNavOpen(false);
+                            runNavAction(item.id);
+                          }}
+                        >
+                          {item.renderIcon()}
+                          <span>{item.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
-            <div className={styles.limitCustomRow}>
-              <span>
-                <T>Show archived sessions</T>
-              </span>
-              <button
-                type="button"
-                className={clsx(styles.limitChip, showArchivedSessions && styles.limitChipActive)}
-                onClick={() => setShowArchivedSessions(!showArchivedSessions)}
-              >
-                {showArchivedSessions ? <T>Enabled</T> : <T>Disabled</T>}
-              </button>
-            </div>
-            <div className={styles.limitCustomRow}>
-              <span>
-                <T>Show deleted sessions</T>
-              </span>
-              <button
-                type="button"
-                className={clsx(styles.limitChip, showDeletedSessions && styles.limitChipActive)}
-                onClick={() => setShowDeletedSessions(!showDeletedSessions)}
-              >
-                {showDeletedSessions ? <T>Enabled</T> : <T>Disabled</T>}
-              </button>
-            </div>
-            <div className={styles.limitCustomRow}>
-              <span>
-                <T>Auto-archive inactive (days)</T>
-              </span>
-              <input
-                type="number"
-                min={0}
-                max={3650}
-                className={styles.limitNumInput}
-                value={autoArchiveDays}
-                aria-label={tx("Auto-archive inactive (days)")}
-                onChange={(e) => {
-                  const val = Number.parseInt(e.target.value, 10);
-                  if (!Number.isNaN(val)) setAutoArchiveDays(val);
-                }}
-              />
-            </div>
-            <div className={styles.limitPresets}>
-              {AUTO_ARCHIVE_DAY_PRESETS.map((d) => (
-                <button
-                  key={`aa-${d}`}
-                  type="button"
-                  className={clsx(styles.limitChip, autoArchiveDays === d && styles.limitChipActive)}
-                  onClick={() => setAutoArchiveDays(d)}
-                >
-                  {d === 0 ? <T>Off</T> : `${d}d`}
-                </button>
-              ))}
-            </div>
-            <div className={styles.limitCustomRow}>
-              <span>
-                <T>Auto-delete archived (days)</T>
-              </span>
-              <input
-                type="number"
-                min={0}
-                max={3650}
-                className={styles.limitNumInput}
-                value={autoDeleteArchivedDays}
-                aria-label={tx("Auto-delete archived (days)")}
-                onChange={(e) => {
-                  const val = Number.parseInt(e.target.value, 10);
-                  if (!Number.isNaN(val)) setAutoDeleteArchivedDays(val);
-                }}
-              />
-            </div>
-            <div className={styles.limitPresets}>
-              {AUTO_DELETE_DAY_PRESETS.map((d) => (
-                <button
-                  key={`ad-${d}`}
-                  type="button"
-                  className={clsx(styles.limitChip, autoDeleteArchivedDays === d && styles.limitChipActive)}
-                  onClick={() => setAutoDeleteArchivedDays(d)}
-                >
-                  {d === 0 ? <T>Off</T> : `${d}d`}
-                </button>
-              ))}
-            </div>
+          );
+        })()}
+
+        <div ref={limitPopoverAnchorRef} className={styles.limitPopoverAnchor}>
+          <div className={styles.treeToolbar}>
+            <input
+              type="search"
+              className={styles.searchInput}
+              value={treeQuery}
+              onChange={(e) => setTreeQuery(e.target.value)}
+              placeholder={tx("Filter projects, worktrees or sessions…")}
+              aria-label={tx("Filter projects, worktrees or sessions…")}
+            />
+            <IconButton
+              icon="locate"
+              title={tx("Locate current session")}
+              disabled={!activeTaskId}
+              onClick={locateActiveSession}
+            />
+            <IconButton icon="search" title={tx("Search all sessions (⌘K)")} onClick={() => setSearchOpen(true)} />
+            <IconButton
+              icon="sliders"
+              title={tx("Session Display Limit")}
+              onClick={() => setLimitMenuOpen((v) => !v)}
+            />
+            <IconButton
+              icon="refresh"
+              title={tx("Refresh")}
+              disabled={loadingTree}
+              onClick={() => void refreshWorkbench({ silent: false })}
+            />
           </div>
-        )}
+
+          {/* Codeg 风格配置浮窗（悬停浮在树上方，不挤压下方文件夹树高度） */}
+          {limitMenuOpen && (
+            <div className={styles.limitPopover}>
+              <div className={styles.limitCustomRow}>
+                <span>
+                  <T>Top actions</T>
+                </span>
+              </div>
+              <div className={styles.limitPresets}>
+                {ALL_NAV_ACTION_IDS.map((actId) => {
+                  const visible = !hiddenNavActionSet.has(actId);
+                  const label =
+                    actId === "newChat"
+                      ? tx("New Conversation")
+                      : actId === "automations"
+                        ? tx("Automations")
+                        : actId === "agents"
+                          ? tx("Agents")
+                          : actId === "addFolder"
+                            ? tx("Add Folder / Project…")
+                            : actId === "newLinkedWorkspace"
+                              ? tx("New Linked Workspace…")
+                              : tx("Import History Sessions");
+                  return (
+                    <button
+                      key={`nav-${actId}`}
+                      type="button"
+                      className={clsx(styles.limitChip, visible && styles.limitChipActive)}
+                      onClick={() => toggleNavActionHidden(actId)}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className={styles.limitCustomRow}>
+                <span>
+                  <T>Recent sessions limit</T>
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={500}
+                  className={styles.limitNumInput}
+                  value={recentSessionLimit}
+                  aria-label={tx("Recent sessions limit")}
+                  onChange={(e) => {
+                    const val = Number.parseInt(e.target.value, 10);
+                    if (!Number.isNaN(val)) setRecentSessionLimit(val);
+                  }}
+                />
+              </div>
+              <div className={styles.limitPresets}>
+                {LIMIT_PRESETS.map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    className={clsx(styles.limitChip, recentSessionLimit === n && styles.limitChipActive)}
+                    onClick={() => setRecentSessionLimit(n)}
+                  >
+                    {n === 0 ? <T>All</T> : n}
+                  </button>
+                ))}
+              </div>
+              <div className={styles.limitCustomRow}>
+                <span>
+                  <T>Group recent by time</T>
+                </span>
+                <button
+                  type="button"
+                  className={clsx(styles.limitChip, recentGroupedByTime && styles.limitChipActive)}
+                  onClick={() => setRecentGroupedByTime(!recentGroupedByTime)}
+                >
+                  {recentGroupedByTime ? <T>Enabled</T> : <T>Disabled</T>}
+                </button>
+              </div>
+              <div className={styles.limitCustomRow}>
+                <span>
+                  <T>Visible sections</T>
+                </span>
+              </div>
+              <div className={styles.limitPresets}>
+                {DEFAULT_SECTION_ORDER.map((secId) => {
+                  const visible = !hiddenSectionSet.has(secId);
+                  return (
+                    <button
+                      key={`sec-${secId}`}
+                      type="button"
+                      className={clsx(styles.limitChip, visible && styles.limitChipActive)}
+                      onClick={() => toggleSectionHidden(secId)}
+                    >
+                      {secId === "folders" ? <T>Folders</T> : secId === "chats" ? <T>Chats</T> : <T>Recent</T>}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className={styles.limitCustomRow}>
+                <span>
+                  <T>Tab width</T>
+                </span>
+                <button
+                  type="button"
+                  className={clsx(styles.limitChip, tabFixedWidth && styles.limitChipActive)}
+                  onClick={() => setTabFixedWidth(!tabFixedWidth)}
+                >
+                  {tabFixedWidth ? <T>Fixed width</T> : <T>Full name</T>}
+                </button>
+              </div>
+              <div className={styles.limitCustomRow}>
+                <span>
+                  <T>Show archived sessions</T>
+                </span>
+                <button
+                  type="button"
+                  className={clsx(styles.limitChip, showArchivedSessions && styles.limitChipActive)}
+                  onClick={() => setShowArchivedSessions(!showArchivedSessions)}
+                >
+                  {showArchivedSessions ? <T>Enabled</T> : <T>Disabled</T>}
+                </button>
+              </div>
+              <div className={styles.limitCustomRow}>
+                <span>
+                  <T>Show deleted sessions</T>
+                </span>
+                <button
+                  type="button"
+                  className={clsx(styles.limitChip, showDeletedSessions && styles.limitChipActive)}
+                  onClick={() => setShowDeletedSessions(!showDeletedSessions)}
+                >
+                  {showDeletedSessions ? <T>Enabled</T> : <T>Disabled</T>}
+                </button>
+              </div>
+              <div className={styles.limitCustomRow}>
+                <span>
+                  <T>Auto-archive inactive (days)</T>
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={3650}
+                  className={styles.limitNumInput}
+                  value={autoArchiveDays}
+                  aria-label={tx("Auto-archive inactive (days)")}
+                  onChange={(e) => {
+                    const val = Number.parseInt(e.target.value, 10);
+                    if (!Number.isNaN(val)) setAutoArchiveDays(val);
+                  }}
+                />
+              </div>
+              <div className={styles.limitPresets}>
+                {AUTO_ARCHIVE_DAY_PRESETS.map((d) => (
+                  <button
+                    key={`aa-${d}`}
+                    type="button"
+                    className={clsx(styles.limitChip, autoArchiveDays === d && styles.limitChipActive)}
+                    onClick={() => setAutoArchiveDays(d)}
+                  >
+                    {d === 0 ? <T>Off</T> : `${d}d`}
+                  </button>
+                ))}
+              </div>
+              <div className={styles.limitCustomRow}>
+                <span>
+                  <T>Auto-delete archived (days)</T>
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={3650}
+                  className={styles.limitNumInput}
+                  value={autoDeleteArchivedDays}
+                  aria-label={tx("Auto-delete archived (days)")}
+                  onChange={(e) => {
+                    const val = Number.parseInt(e.target.value, 10);
+                    if (!Number.isNaN(val)) setAutoDeleteArchivedDays(val);
+                  }}
+                />
+              </div>
+              <div className={styles.limitPresets}>
+                {AUTO_DELETE_DAY_PRESETS.map((d) => (
+                  <button
+                    key={`ad-${d}`}
+                    type="button"
+                    className={clsx(styles.limitChip, autoDeleteArchivedDays === d && styles.limitChipActive)}
+                    onClick={() => setAutoDeleteArchivedDays(d)}
+                  >
+                    {d === 0 ? <T>Off</T> : `${d}d`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
 
         <div className={styles.treeScroll}>
           {!isTauri() && (
@@ -3639,7 +3907,7 @@ export function TangWorksWorkbenchView() {
                           }}
                         />
                         <IconButton
-                          icon="hide"
+                          icon="eye"
                           title={tx("Hide Section")}
                           onClick={() => toggleSectionHidden("folders")}
                         />
@@ -3708,14 +3976,11 @@ export function TangWorksWorkbenchView() {
                                   }}
                                 >
                                   <Icon name={projClosed ? "chevron-right" : "chevron-down"} size={12} />
-                                  <Icon
-                                    name={
-                                      proj.isLinkedWorkspace
-                                        ? "layers"
-                                        : (themedFolderIconName(proj.name, !projClosed, false, proj.path) ?? "folder")
-                                    }
-                                    size={14}
-                                  />
+                                  {proj.isLinkedWorkspace ? (
+                                    <WorkbenchNodeIcon kind="linked" open={!projClosed} size={14} />
+                                  ) : (
+                                    <WorkbenchNodeIcon kind="folder" open={!projClosed} size={14} />
+                                  )}
                                   {projColor && (
                                     <span
                                       className={clsx(
@@ -3785,8 +4050,9 @@ export function TangWorksWorkbenchView() {
                               {!projClosed &&
                                 worktrees.map(({ wt, liveTasks, extSessions }) => {
                                   const wtKey = `w:${wt.path}`;
-                                  // 联合空间不展示工作树子层，直接平铺展示其下属会话
-                                  const wtClosed = proj.isLinkedWorkspace ? false : !!collapsed[wtKey];
+                                  // 联合空间与非 Git 普通目录均不展示工作树子层，直接平铺展示其下属会话
+                                  const hideWorktreeRow = proj.isLinkedWorkspace || !proj.isGit;
+                                  const wtClosed = hideWorktreeRow ? false : !!collapsed[wtKey];
                                   const isSelectedTarget =
                                     activeCanvas.key === AGENT_HOME_KEY &&
                                     normPath(targetProjectRoot) === normPath(wt.path);
@@ -3804,7 +4070,7 @@ export function TangWorksWorkbenchView() {
 
                                   return (
                                     <div key={wtKey} className={styles.worktreeBlock}>
-                                      {!proj.isLinkedWorkspace && (
+                                      {!hideWorktreeRow && (
                                         <div
                                           className={clsx(
                                             styles.treeRow,
@@ -3820,7 +4086,11 @@ export function TangWorksWorkbenchView() {
                                             onClick={() => toggleCollapse(wtKey)}
                                           >
                                             <Icon name={wtClosed ? "chevron-right" : "chevron-down"} size={11} />
-                                            <Icon name={proj.isGit ? "branch" : "folder"} size={12} />
+                                            <WorkbenchNodeIcon
+                                              kind={proj.isGit ? "worktree" : "folder"}
+                                              open={!wtClosed}
+                                              size={13}
+                                            />
                                             <span className={styles.wtLabel}>{wtDisplay}</span>
                                             {wtRunningCount > 0 && (
                                               <span className={styles.runningBubble} title={tx("Running")}>
@@ -4288,7 +4558,7 @@ export function TangWorksWorkbenchView() {
                                               )}
                                             />
                                           )}
-                                          <Icon name="layers" size={14} />
+                                          <WorkbenchNodeIcon kind="group" open={!groupClosed} size={14} />
                                           <span className={styles.treeLabel}>{bucket.name}</span>
                                           {groupRunningCount > 0 && (
                                             <span className={styles.runningBubble} title={tx("Running")}>
@@ -4363,7 +4633,7 @@ export function TangWorksWorkbenchView() {
                           onClick={() => startNewSessionAt(standaloneChatRoot ?? null, null)}
                         />
                         <IconButton
-                          icon="hide"
+                          icon="eye"
                           title={tx("Hide Section")}
                           onClick={() => toggleSectionHidden("chats")}
                         />
@@ -4489,11 +4759,7 @@ export function TangWorksWorkbenchView() {
                         title={tx("Group recent by time")}
                         onClick={() => setRecentGroupedByTime(!recentGroupedByTime)}
                       />
-                      <IconButton
-                        icon="hide"
-                        title={tx("Hide Section")}
-                        onClick={() => toggleSectionHidden("recent")}
-                      />
+                      <IconButton icon="eye" title={tx("Hide Section")} onClick={() => toggleSectionHidden("recent")} />
                     </div>
                   </div>
 
@@ -4777,6 +5043,8 @@ export function TangWorksWorkbenchView() {
               }}
               multipleRows={tabMultipleRows ?? undefined}
               onToggleMultipleRows={() => setTabMultipleRows(!(tabMultipleRows ?? editorTabMultipleRows))}
+              fixedTabWidth={tabFixedWidth}
+              onToggleFixedTabWidth={() => setTabFixedWidth(!tabFixedWidth)}
             />
           </div>
         </div>
@@ -4831,24 +5099,51 @@ export function TangWorksWorkbenchView() {
                 </>
               ) : (
                 <>
-                  <Icon
-                    name={
-                      themedFolderIconName(activeProjectName, true, false, activeOwnerProject?.path ?? null) ?? "folder"
-                    }
-                    size={13}
-                  />
+                  {activeOwnerProject?.isLinkedWorkspace ? (
+                    <WorkbenchNodeIcon kind="linked" open={true} size={13} />
+                  ) : (
+                    <WorkbenchNodeIcon kind="folder" open={true} size={13} />
+                  )}
                   <span className={styles.breadcrumbProject}>{activeProjectName}</span>
                   <span className={styles.breadcrumbSep}>›</span>
-                  <button
-                    type="button"
-                    className={clsx(styles.branchTrigger, wtMenuOpen && styles.branchTriggerOpen)}
-                    onClick={() => setWtMenuOpen((v) => !v)}
-                    title={tx("Switch Branch or Worktree")}
-                  >
-                    <Icon name="branch" size={12} />
-                    <span>{activeWorkspaceBranch || tx("Select Worktree")}</span>
-                    <Icon name="chevron-down" size={11} />
-                  </button>
+                  {activeOwnerProject?.isLinkedWorkspace ? (
+                    <button
+                      type="button"
+                      className={clsx(styles.branchTrigger, wtMenuOpen && styles.branchTriggerOpen)}
+                      onClick={() => setWtMenuOpen((v) => !v)}
+                      title={tx("Manage Linked Member Branches")}
+                    >
+                      <WorkbenchNodeIcon kind="worktree" open={wtMenuOpen} size={12} />
+                      <span>
+                        <T>Member Branches</T> ({activeOwnerProject.linkedMembers.length})
+                      </span>
+                      <Icon name="chevron-down" size={11} />
+                    </button>
+                  ) : activeOwnerProject && !activeOwnerProject.isGit ? (
+                    <button
+                      type="button"
+                      className={styles.branchTrigger}
+                      disabled={initializingGit}
+                      onClick={() => void handleInitGitRepo(activeOwnerProject.path)}
+                      title={tx("Init Git Repository")}
+                    >
+                      {initializingGit ? <Spinner size={11} /> : <Icon name="branch" size={12} />}
+                      <span>
+                        <T>Init Git Repository</T>
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className={clsx(styles.branchTrigger, wtMenuOpen && styles.branchTriggerOpen)}
+                      onClick={() => setWtMenuOpen((v) => !v)}
+                      title={tx("Switch Branch or Worktree")}
+                    >
+                      <Icon name="branch" size={12} />
+                      <span>{activeWorkspaceBranch || tx("Select Worktree")}</span>
+                      <Icon name="chevron-down" size={11} />
+                    </button>
+                  )}
                   {activeWorkspacePath && <span className={styles.breadcrumbFullPath}>{activeWorkspacePath}</span>}
                 </>
               )}
@@ -4961,8 +5256,21 @@ export function TangWorksWorkbenchView() {
             </div>
           </div>
 
-          {/* 展开的 Codeg 风格「工作树 & 分支切换 / 基于任意分支新建分支或工作树」浮层 */}
-          {wtMenuOpen && activeOwnerProject && (
+          {/* 展开的分支管理浮层：联合空间展示各成员分支与联动切换；普通 Git 仓库展示工作树与分支切换 */}
+          {wtMenuOpen && activeOwnerProject && activeOwnerProject.isLinkedWorkspace && (
+            <LinkedBranchesPopover
+              workspaceName={activeOwnerProject.name}
+              members={activeOwnerProject.linkedMembers}
+              onClose={() => setWtMenuOpen(false)}
+              onSnapshotUpdated={(snap) => {
+                writeWorkbenchCache(snap);
+                setSnapshot(snap);
+                bumpWorkbenchRevision();
+              }}
+            />
+          )}
+
+          {wtMenuOpen && activeOwnerProject && !activeOwnerProject.isLinkedWorkspace && activeOwnerProject.isGit && (
             <div className={styles.wtPopover}>
               <div className={styles.wtPopoverCol}>
                 <div className={styles.sectionHeader}>
@@ -5146,6 +5454,8 @@ export function TangWorksWorkbenchView() {
             />
           ) : activeCanvas.key === IMPORT_SESSIONS_KEY ? (
             <CodegImportSessionsPanel
+              scopeFolderPath={importScopeFolder}
+              onClearScope={() => setImportScopeFolder(null)}
               onImported={async (folders) => {
                 const fresh = await refreshWorkbench({ silent: true });
                 for (const folder of folders) revealWorkspace(folder, fresh?.projects);
@@ -5680,6 +5990,7 @@ export function TangWorksWorkbenchView() {
         availableProjects={visibleProjects}
         onClose={() => setLinkedModalOpen(false)}
         onSubmit={handleSaveLinkedWorkspace}
+        onReinject={(id) => handleReinjectLinkedWorkspace(id, linkedModalTarget?.name)}
         onDelete={handleDeleteLinkedWorkspace}
       />
       <SessionSearchPalette

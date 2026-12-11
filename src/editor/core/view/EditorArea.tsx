@@ -837,6 +837,8 @@ export function WorkbenchTabStrip({
   buildTaskMenu,
   multipleRows,
   onToggleMultipleRows,
+  fixedTabWidth,
+  onToggleFixedTabWidth,
 }: {
   workbenchKinds: ReadonlySet<string>;
   workbenchFileKeys: ReadonlySet<string>;
@@ -853,6 +855,8 @@ export function WorkbenchTabStrip({
   buildTaskMenu?: (taskId: string) => MenuItem[];
   multipleRows?: boolean;
   onToggleMultipleRows?: () => void;
+  fixedTabWidth?: boolean;
+  onToggleFixedTabWidth?: () => void;
 }) {
   const ctrl = editorController();
   const tabPrefs = useEditorPrefs().tabs;
@@ -967,14 +971,24 @@ export function WorkbenchTabStrip({
         });
       }
     }
-    if (onToggleMultipleRows) {
+    if (onToggleMultipleRows || onToggleFixedTabWidth) {
       menu.push({ kind: "separator" });
-      menu.push({
-        label: "Multiple rows",
-        icon: "soft-wrap",
-        checked: useMultipleRows,
-        run: onToggleMultipleRows,
-      });
+      if (onToggleMultipleRows) {
+        menu.push({
+          label: "Multiple rows",
+          icon: "soft-wrap",
+          checked: useMultipleRows,
+          run: onToggleMultipleRows,
+        });
+      }
+      if (onToggleFixedTabWidth) {
+        menu.push({
+          label: "Fixed Tab Width",
+          icon: "layout",
+          checked: !!fixedTabWidth,
+          run: onToggleFixedTabWidth,
+        });
+      }
     }
     return menu;
   };
@@ -983,7 +997,7 @@ export function WorkbenchTabStrip({
 
   return (
     <Tabs
-      className={clsx(styles.tabs, styles.workbenchTabs)}
+      className={clsx(styles.tabs, styles.workbenchTabs, fixedTabWidth && styles.workbenchTabsFixed)}
       variant="editor"
       aria-label="Agent Conversations"
       items={items}

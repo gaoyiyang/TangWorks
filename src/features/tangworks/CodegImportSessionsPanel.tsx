@@ -15,6 +15,7 @@ import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { Button, Icon, Select, Spinner, T, type SelectOption } from "@/ui";
 import { isIconName } from "@/ui/icons";
+import { normWorkbenchPath } from "./workbenchGroups";
 import styles from "./TangWorksWorkbench.module.css";
 
 type Phase = "scanning" | "ready" | "importing" | "done" | "error";
@@ -53,9 +54,15 @@ function shortAge(ms: number): string {
 }
 
 export function CodegImportSessionsPanel({
+  scopeFolderPath,
+  onClearScope,
   onImported,
   onClose,
 }: {
+  /** 可选：限定仅展示指定目录（及其子目录）下的历史会话 */
+  scopeFolderPath?: string | null;
+  /** 清除目录限定，切回全盘扫描列表 */
+  onClearScope?: () => void;
   /** 导入完成后回调工作台刷新侧边栏与本地 SQLite 缓存，并显式展示导入目录 */
   onImported: (folders: string[]) => Promise<void> | void;
   /** 关闭导入面板回到主画布 */
@@ -146,7 +153,13 @@ export function CodegImportSessionsPanel({
   const filteredFolders = useMemo(() => {
     if (!scan) return [];
     const q = search.trim().toLowerCase();
+    const scopeKey = scopeFolderPath ? normWorkbenchPath(scopeFolderPath) : "";
     return scan.folders
+      .filter((folder) => {
+        if (!scopeKey) return true;
+        const fk = normWorkbenchPath(folder.path);
+        return fk === scopeKey || fk.startsWith(`${scopeKey}/`);
+      })
       .map((folder) => {
         let sessions = folder.sessions;
         if (agentFilter !== "all") {
@@ -166,7 +179,7 @@ export function CodegImportSessionsPanel({
         return { folder, sessions };
       })
       .filter((entry) => entry.sessions.length > 0);
-  }, [agentFilter, onlyImportable, scan, search]);
+  }, [agentFilter, onlyImportable, scan, scopeFolderPath, search]);
 
   const allVisibleImportableKeys = useMemo(() => {
     const keys: string[] = [];
@@ -359,6 +372,20 @@ export function CodegImportSessionsPanel({
           </Button>
         </div>
       </div>
+
+      {scopeFolderPath && (
+        <div className={styles.importScopeBanner}>
+          <Icon name="folder" size={13} />
+          <span className={styles.importScopePath} title={scopeFolderPath}>
+            <T>Scoped folder:</T> {scopeFolderPath}
+          </span>
+          {onClearScope && (
+            <Button size="small" onClick={onClearScope}>
+              <T>Show All Folders</T>
+            </Button>
+          )}
+        </div>
+      )}
 
       <div className={styles.importControls}>
         <input

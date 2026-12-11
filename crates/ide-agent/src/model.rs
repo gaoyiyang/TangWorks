@@ -796,6 +796,12 @@ pub enum AgentEntry {
         /// The command an `execute` call runs, from its structured input; `None` when the agent gave none.
         #[serde(default)]
         command: Option<String>,
+        /// MCP 服务器名称（如 `codesign-mcp` / `OpenIDEA` / `dbx`），用于清晰展示调用了哪个 MCP。
+        #[serde(default)]
+        mcp_server: Option<String>,
+        /// 结构化调用入参（JSON 文本，截断保护），便于展开查看 MCP 等工具的传参详情。
+        #[serde(default)]
+        input: Option<String>,
     },
     Plan {
         items: Vec<AgentPlanItem>,

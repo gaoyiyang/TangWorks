@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   blobLink,
   blobPathCandidates,
+  collabLinkTarget,
   isRemoteOf,
   linkInfo,
   linkSpans,
   markdownLink,
   pastedUrl,
 } from "./composerLinks";
+import { clearKnownSessions, registerKnownSessions } from "./sessionRefs";
 
 describe("linkSpans", () => {
   const urls = (text: string) => linkSpans(text).map((s) => [text.slice(s.from, s.to), s.url, s.label]);
@@ -48,6 +50,24 @@ describe("linkSpans", () => {
     ]);
     expect(linkInfo("tangworks://agent/codex", "@Codex")).toEqual({ kind: "agent", text: "@Codex" });
     expect(linkInfo("tangworks://session/task-99", "@上次重构")).toEqual({ kind: "session", text: "@上次重构" });
+  });
+
+  it("recognizes conversation:// links, bare session links, and known pasted session UUIDs", () => {
+    const knownId = "2a314c8e-f148-488c-ae30-94f4198a8f07";
+    const unknownId = "11111111-2222-3333-4444-555555555555";
+    registerKnownSessions([{ id: knownId, title: "锐唐阁开发" }]);
+    try {
+      expect(collabLinkTarget(`conversation://${knownId}`)).toEqual({ kind: "session", sessionId: knownId });
+      expect(urls(`帮我读一下这个会话 ${knownId}，忽略无关ID ${unknownId}`)).toEqual([
+        [knownId, `tangworks://session/${knownId}`, "锐唐阁开发 · 2a314c8e"],
+      ]);
+      expect(urls(`参考 [原会话](conversation://${knownId}) 和 tangworks://session/${knownId}`)).toEqual([
+        [`[原会话](conversation://${knownId})`, `conversation://${knownId}`, "原会话"],
+        [`tangworks://session/${knownId}`, `tangworks://session/${knownId}`, null],
+      ]);
+    } finally {
+      clearKnownSessions();
+    }
   });
 });
 

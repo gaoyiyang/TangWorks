@@ -1,13 +1,14 @@
 .body {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-3-5, 14px);
+  padding: var(--space-3) var(--space-4) var(--space-2);
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-1-5, 6px);
 }
 
 .label {
@@ -17,8 +18,8 @@
 }
 
 .input {
-  height: 30px;
-  padding: 0 var(--space-2);
+  height: 32px;
+  padding: 0 var(--space-2-5, 10px);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-input);
@@ -27,6 +28,24 @@
 }
 
 .input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.textarea {
+  padding: var(--space-2) var(--space-2-5, 10px);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  resize: vertical;
+  min-height: 64px;
+}
+
+.textarea:focus {
   outline: none;
   border-color: var(--accent);
 }
@@ -40,7 +59,7 @@
 .pathPreview {
   flex: 1;
   min-width: 0;
-  padding: var(--space-1) var(--space-2);
+  padding: var(--space-1-5, 6px) var(--space-2-5, 10px);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
@@ -58,27 +77,111 @@
   gap: var(--space-2);
 }
 
-.memberList {
+.searchWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.searchIcon {
+  position: absolute;
+  left: var(--space-2-5, 10px);
+  color: var(--fg-muted);
+  pointer-events: none;
+}
+
+.searchInput {
+  width: 100%;
+  height: 30px;
+  padding: 0 var(--space-2-5, 10px) 0 30px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--fg);
+  font-size: var(--fs-small);
+}
+
+.searchInput:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.memberTree {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  max-height: 240px;
+  max-height: 280px;
   overflow-y: auto;
-  padding: var(--space-1-5);
-  border-radius: var(--radius-sm);
+  padding: var(--space-2);
+  border-radius: var(--radius-md, 8px);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
 }
 
+.treeGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5, 2px);
+}
+
+.treeGroupHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5, 6px);
+  width: 100%;
+  padding: var(--space-1-5, 6px) var(--space-2);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.treeGroupHeader:hover {
+  background: var(--bg-tree-hover);
+}
+
+.groupName {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.groupCount {
+  flex: none;
+  padding: 0 var(--space-1-5, 6px);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.treeChildren {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5, 2px);
+  margin-left: var(--space-4);
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--border);
+}
+
+.treeSingleRow,
 .memberRow {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-1) var(--space-1-5);
+  padding: var(--space-1-5, 6px) var(--space-2);
   border-radius: var(--radius-sm);
   cursor: pointer;
 }
 
+.treeSingleRow:hover,
 .memberRow:hover {
   background: var(--bg-tree-hover);
 }
@@ -86,6 +189,7 @@
 .memberMeta {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   min-width: 0;
   flex: 1;
 }
@@ -106,11 +210,33 @@
   text-overflow: ellipsis;
 }
 
+.extraGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5, 2px);
+  margin-top: var(--space-1);
+  padding-top: var(--space-1-5, 6px);
+  border-top: 1px dashed var(--border);
+}
+
+.extraHeading {
+  padding: 0 var(--space-2) var(--space-0-5, 2px);
+  font-size: var(--fs-small);
+  font-weight: 500;
+  color: var(--fg-muted);
+}
+
 .empty {
-  padding: var(--space-3);
+  padding: var(--space-4);
   text-align: center;
   color: var(--fg-muted);
   font-size: var(--fs-small);
+}
+
+.footerActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .footerHint {
@@ -119,7 +245,7 @@
 }
 
 .error {
-  padding: var(--space-1-5) var(--space-2);
+  padding: var(--space-2) var(--space-2-5, 10px);
   border-radius: var(--radius-sm);
   background: var(--bg-danger-subtle, var(--bg-subtle));
   color: var(--fg-danger, var(--status-error));

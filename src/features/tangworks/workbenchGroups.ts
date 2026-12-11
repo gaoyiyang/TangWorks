@@ -24,6 +24,28 @@ export type WorkbenchSectionId = "folders" | "chats" | "recent";
 
 export const DEFAULT_SECTION_ORDER: readonly WorkbenchSectionId[] = ["folders", "chats", "recent"];
 
+/** 左侧顶部快捷操作按钮标识（支持配置显示/隐藏，隐藏项自动收纳到「更多」抽屉） */
+export type WorkbenchNavActionId =
+  | "newChat"
+  | "automations"
+  | "agents"
+  | "addFolder"
+  | "newLinkedWorkspace"
+  | "importSessions";
+
+export const ALL_NAV_ACTION_IDS: readonly WorkbenchNavActionId[] = [
+  "newChat",
+  "automations",
+  "agents",
+  "addFolder",
+  "newLinkedWorkspace",
+  "importSessions",
+];
+
+function isValidNavActionId(v: unknown): v is WorkbenchNavActionId {
+  return typeof v === "string" && (ALL_NAV_ACTION_IDS as readonly string[]).includes(v);
+}
+
 function isValidSectionId(v: unknown): v is WorkbenchSectionId {
   return v === "folders" || v === "chats" || v === "recent";
 }
@@ -114,10 +136,14 @@ interface StoredWorkbenchState {
   rightInspectorWidth: number;
   /** 工作台顶部标签栏是否启用多行显示（null 表示跟随编辑器设置） */
   tabMultipleRows: boolean | null;
+  /** 工作台顶部标签栏是否使用定宽省略（false = 展示完整名称，true = 定宽超出省略） */
+  tabFixedWidth: boolean;
   /** 左侧三大分区（文件夹 / 聊天 / 最近）的自定义拖拽顺序 */
   sectionOrder: WorkbenchSectionId[];
   /** 被用户隐藏的左侧大类分区 */
   hiddenSections: WorkbenchSectionId[];
+  /** 被用户收纳进「更多」抽屉的左侧顶部快捷入口 */
+  hiddenNavActions: WorkbenchNavActionId[];
   /** 已置顶的会话键（`live:<taskId>` 或 `ext:<provider>:<sessionId>`），按置顶先后倒序或排在列表顶部 */
   pinnedSessionKeys: string[];
 }
@@ -166,8 +192,10 @@ function defaultState(): StoredWorkbenchState {
     rightInspectorOpen: true,
     rightInspectorWidth: DEFAULT_RIGHT_INSPECTOR_WIDTH,
     tabMultipleRows: null,
+    tabFixedWidth: false,
     sectionOrder: [...DEFAULT_SECTION_ORDER],
     hiddenSections: [],
+    hiddenNavActions: [],
     pinnedSessionKeys: [],
   };
 }
@@ -234,9 +262,13 @@ function loadStored(): StoredWorkbenchState {
         MAX_RIGHT_INSPECTOR_WIDTH,
       ),
       tabMultipleRows: typeof parsed.tabMultipleRows === "boolean" ? parsed.tabMultipleRows : null,
+      tabFixedWidth: typeof parsed.tabFixedWidth === "boolean" ? parsed.tabFixedWidth : false,
       sectionOrder: sanitizeSectionOrder(parsed.sectionOrder),
       hiddenSections: Array.isArray(parsed.hiddenSections)
         ? Array.from(new Set(parsed.hiddenSections.filter(isValidSectionId)))
+        : [],
+      hiddenNavActions: Array.isArray(parsed.hiddenNavActions)
+        ? Array.from(new Set(parsed.hiddenNavActions.filter(isValidNavActionId)))
         : [],
       pinnedSessionKeys: Array.isArray(parsed.pinnedSessionKeys)
         ? Array.from(
@@ -314,12 +346,16 @@ interface WorkbenchGroupsStore extends StoredWorkbenchState {
   setRightInspectorWidth: (width: number) => void;
   /** 设置工作台顶部标签栏是否多行显示 */
   setTabMultipleRows: (multipleRows: boolean) => void;
+  /** 设置工作台顶部标签栏是否定宽省略 */
+  setTabFixedWidth: (fixedWidth: boolean) => void;
   /** 拖拽排序左侧三大分区（文件夹 / 聊天 / 最近） */
   reorderSections: (fromId: WorkbenchSectionId, toId: WorkbenchSectionId, place: "before" | "after") => void;
   /** 设置某个左侧大类分区是否隐藏 */
   setSectionHidden: (id: WorkbenchSectionId, hidden: boolean) => void;
   /** 切换某个左侧大类分区的显示/隐藏 */
   toggleSectionHidden: (id: WorkbenchSectionId) => void;
+  /** 切换某个左侧顶部快捷入口在主栏显示或收纳到「更多」抽屉 */
+  toggleNavActionHidden: (id: WorkbenchNavActionId) => void;
   /** 置顶或取消置顶一条会话（key 格式：`live:<taskId>` 或 `ext:<provider>:<sessionId>`） */
   togglePinSession: (sessionKey: string) => void;
 }
@@ -350,8 +386,10 @@ function extractStored(s: WorkbenchGroupsStore): StoredWorkbenchState {
     rightInspectorOpen: s.rightInspectorOpen,
     rightInspectorWidth: s.rightInspectorWidth,
     tabMultipleRows: s.tabMultipleRows,
+    tabFixedWidth: s.tabFixedWidth,
     sectionOrder: s.sectionOrder,
     hiddenSections: s.hiddenSections,
+    hiddenNavActions: s.hiddenNavActions,
     pinnedSessionKeys: s.pinnedSessionKeys,
   };
 }
@@ -658,6 +696,10 @@ export const useWorkbenchGroups = create<WorkbenchGroupsStore>((set) => ({
     set((s) => persist({ ...extractStored(s), tabMultipleRows }));
   },
 
+  setTabFixedWidth: (tabFixedWidth) => {
+    set((s) => persist({ ...extractStored(s), tabFixedWidth }));
+  },
+
   reorderSections: (fromId, toId, place) => {
     if (fromId === toId) return;
     set((s) => {
@@ -684,6 +726,14 @@ export const useWorkbenchGroups = create<WorkbenchGroupsStore>((set) => ({
       const has = s.hiddenSections.includes(id);
       const hiddenSections = has ? s.hiddenSections.filter((x) => x !== id) : [...s.hiddenSections, id];
       return persist({ ...extractStored(s), hiddenSections });
+    });
+  },
+
+  toggleNavActionHidden: (id) => {
+    set((s) => {
+      const has = s.hiddenNavActions.includes(id);
+      const hiddenNavActions = has ? s.hiddenNavActions.filter((x) => x !== id) : [...s.hiddenNavActions, id];
+      return persist({ ...extractStored(s), hiddenNavActions });
     });
   },
 

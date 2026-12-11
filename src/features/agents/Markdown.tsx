@@ -24,9 +24,11 @@ import { hasMermaid, renderMermaidIn } from "@/features/viewers/markdown/mermaid
 import { disposeRichContent, disposeRichContentIn, hasRichContent, renderRichContentIn } from "./rich/richContent";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { fileHref, pathLink, symbolRef, type PathLink, type SymbolRef } from "./conversation";
+import { collabLinkTarget } from "./composerLinks";
 import { normalizeAgentFilePath } from "./model";
 import { loadImages, type MessageImages } from "./markdownImages";
 import { fileExists } from "./ReferenceChip";
+import { BARE_UUID_RE, EXACT_UUID_RE, findKnownSession, openSessionById } from "./sessionRefs";
 import { inTaskFolder, lookupSymbols, symbolTargets } from "./symbolLinks";
 import styles from "./Session.module.css";
 
@@ -155,6 +157,9 @@ function renderHtml(text: string): string {
     FORBID_TAGS: ["style", "form", "source"],
     FORBID_ATTR: ["style", "srcset"],
     ALLOW_DATA_ATTR: false,
+    // 允许 tangworks:// / codeg:// / conversation:// 会话跳转协议保留在 <a> 中
+    ALLOWED_URI_REGEXP:
+      /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|file|tangworks|codeg|conversation):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i,
     // Only the mermaid, math and rich-content placeholders written by the renderer above;
     // data attributes quoted in a reply stay out.
     ADD_ATTR: ["data-mermaid", "data-math", "data-json-render-spec", "data-plantuml", "data-graphviz"],
@@ -236,6 +241,51 @@ function markPath(element: HTMLElement, link: PathLink) {
   element.title = tx`Open ${link.path}`;
 }
 
+/** 将 Markdown 正文纯文本中出现的已知会话 UUID 包装为可点击链接（跳过 pre/code/a/button 内部）。 */
+function linkBareSessionUuids(root: HTMLElement) {
+  const doc = root.ownerDocument;
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const textNodes: Text[] = [];
+  let node = walker.nextNode();
+  while (node) {
+    const parent = node.parentElement;
+    if (
+      parent &&
+      !parent.closest("pre, code, a, button, script, style") &&
+      (node.textContent?.includes("-") ?? false)
+    ) {
+      textNodes.push(node as Text);
+    }
+    node = walker.nextNode();
+  }
+  for (const textNode of textNodes) {
+    const text = textNode.textContent ?? "";
+    const matches: { from: number; to: number; id: string; title: string; raw: string }[] = [];
+    for (const m of text.matchAll(BARE_UUID_RE)) {
+      const uuid = m[2]!;
+      const known = findKnownSession(uuid);
+      if (!known) continue;
+      const from = m.index + m[1]!.length;
+      matches.push({ from, to: from + uuid.length, id: known.id, title: known.title, raw: uuid });
+    }
+    if (!matches.length) continue;
+    const frag = doc.createDocumentFragment();
+    let cursor = 0;
+    for (const match of matches) {
+      if (match.from > cursor) frag.append(doc.createTextNode(text.slice(cursor, match.from)));
+      const a = doc.createElement("a");
+      a.href = `tangworks://session/${encodeURIComponent(match.id)}`;
+      a.dataset.sessionId = match.id;
+      a.textContent = match.raw;
+      a.title = match.title ? `${match.title} (${match.id})` : tx`Open session ${match.id}`;
+      frag.append(a);
+      cursor = match.to;
+    }
+    if (cursor < text.length) frag.append(doc.createTextNode(text.slice(cursor)));
+    textNode.replaceWith(frag);
+  }
+}
+
 /** Links `spans` of the reply in `root` to their definitions: one index lookup for all their names. */
 async function linkSymbols(root: HTMLElement, spans: HTMLElement[], cwd: string) {
   const projectRoot = useProject.getState().project?.root ?? cwd;
@@ -290,6 +340,14 @@ function enhance(root: HTMLElement, cwd: string, images: MessageImages): () => v
   const disposeImages = loadImages(root, cwd, images);
   root.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((anchor) => {
     const href = anchor.getAttribute("href")!;
+    const collab = collabLinkTarget(href);
+    if (collab?.kind === "session") {
+      const known = findKnownSession(collab.sessionId);
+      const tip = known?.title ? `${known.title} (${known.id})` : tx`Open session ${collab.sessionId}`;
+      anchor.dataset.sessionId = known?.id ?? collab.sessionId;
+      anchor.title = anchor.title && anchor.title !== tip ? `${anchor.title}\n${tip}` : tip;
+      return;
+    }
     const link = fileHref(href, cwd);
     const location =
       link?.line === undefined ? "" : `:${link.line + 1}${link.col === undefined ? "" : `:${link.col + 1}`}`;
@@ -320,6 +378,17 @@ function enhance(root: HTMLElement, cwd: string, images: MessageImages): () => v
   root.querySelectorAll<HTMLElement>("code").forEach((code) => {
     if (code.parentElement?.tagName === "PRE" || code.closest("a")) return;
     const text = code.textContent ?? "";
+    // 行内代码若直接是已知会话 UUID，标记为可点击跳转原会话
+    const trimmed = text.trim();
+    if (EXACT_UUID_RE.test(trimmed)) {
+      const known = findKnownSession(trimmed);
+      if (known) {
+        code.classList.add(styles.fileLink!);
+        code.dataset.sessionId = known.id;
+        code.title = known.title ? `${known.title} (${known.id})` : tx`Open session ${known.id}`;
+        return;
+      }
+    }
     const ref = symbolRef(text);
     if (ref) symbolRefs.set(code, ref);
     const link = pathLink(text, cwd);
@@ -330,6 +399,8 @@ function enhance(root: HTMLElement, cwd: string, images: MessageImages): () => v
       if (alive && found) markPath(code, link);
     });
   });
+  // 将正文纯文本中出现的已知会话 UUID 自动包装为可点击链接，方便直接打开原会话
+  linkBareSessionUuids(root);
   return () => {
     alive = false;
     copies.forEach((copy) => {
@@ -510,10 +581,21 @@ export function Markdown({
           openPathLink({ path: file.dataset.path!, line, col });
           return;
         }
+        const sessionEl = target.closest<HTMLElement>("[data-session-id]");
+        if (sessionEl && !window.getSelection()?.toString()) {
+          e.preventDefault();
+          openSessionById(sessionEl.dataset.sessionId!);
+          return;
+        }
         const a = target.closest("a");
         if (!a) return;
         e.preventDefault();
         const href = a.getAttribute("href") ?? "";
+        const collab = collabLinkTarget(href);
+        if (collab?.kind === "session") {
+          openSessionById(collab.sessionId);
+          return;
+        }
         if (/^https?:/i.test(href)) void openExternalUrl(href);
         else {
           const link = fileHref(href, cwd);

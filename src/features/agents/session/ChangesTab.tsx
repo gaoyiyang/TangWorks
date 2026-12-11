@@ -10,6 +10,7 @@ import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { isSameOrInside } from "@/platform/paths";
 import { basename, dirname, relativeDir, useProject } from "@/platform/project";
+import { normalizeAgentFilePath } from "../model";
 import { EmptyState, fileIconName, Icon, IconButton, showContextMenu, Spinner, T, Tabs, Tree } from "@/ui";
 import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
@@ -647,21 +648,26 @@ async function changeDiffData(
   const base = added
     ? null
     : await call(commands.agentBaseText(task.id, path, scope === "turn" ? "lastTurn" : null)).catch(() => null);
+  // 若后端未记录该会话的基线快照（如跨项目或历史会话），回退到 Git HEAD 对比，避免左侧整页空白
+  const leftSide: DiffData["left"] = added
+    ? { type: "text", text: "", label: baseLabel, absent: true }
+    : base !== null
+      ? { type: "text", text: base, label: baseLabel }
+      : { type: "rev", rev: "HEAD", label: "HEAD" };
   return {
     path,
-    left: added
-      ? { type: "text", text: "", label: baseLabel, absent: true }
-      : { type: "text", text: base ?? "", label: baseLabel },
+    left: leftSide,
     right:
       kind === "deleted"
         ? { type: "text", text: "", label: right, absent: true }
         : { type: "file", path, label: right },
-    title: `${basename(path)} (${baseLabel} ↔ ${right})`,
+    title: `${basename(path)} (${base === null && !added ? "HEAD" : baseLabel} ↔ ${right})`,
   };
 }
 
 /** Opens the diff of `path` between the task's start (or its last turn's) and now. */
-export async function openChangeDiff(task: DiffTask, path: string, scope: ChangesScope = "task") {
+export async function openChangeDiff(task: DiffTask, rawPath: string, scope: ChangesScope = "task") {
+  const path = normalizeAgentFilePath(rawPath, task.cwd);
   const { changes, turnChanges } = useAgents.getState();
   const listed = (scope === "turn" ? turnChanges : changes).get(task.id) ?? [];
   const changed = listed.map((change) => change.path);

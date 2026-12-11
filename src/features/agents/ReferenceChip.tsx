@@ -27,6 +27,7 @@ import {
   type Mention,
 } from "./composerModel";
 import { collabLinkTarget, linkInfo, linkSpans, type LinkKind } from "./composerLinks";
+import { findKnownSession, openSessionById } from "./sessionRefs";
 import { providerIcon } from "./model";
 import styles from "./ReferenceChip.module.css";
 
@@ -134,13 +135,22 @@ function linkAriaLabel(text: string, kind: LinkKind): string {
 const openLink = (url: string) => {
   const collab = collabLinkTarget(url);
   if (collab?.kind === "session") {
-    // 通知外部标签或抽屉宿主打开目标只读/关联会话
-    window.dispatchEvent(new CustomEvent("tangworks:open-session-ref", { detail: { sessionId: collab.sessionId } }));
+    // 直接跳转打开原会话（工作台切换到原会话标签页，编辑器模式回退 openTask）
+    openSessionById(collab.sessionId);
     return;
   }
   if (collab?.kind === "agent") return;
   void openExternalUrl(url);
 };
+
+function linkTooltip(url: string): string {
+  const collab = collabLinkTarget(url);
+  if (collab?.kind === "session") {
+    const known = findKnownSession(collab.sessionId);
+    return known?.title ? `${known.title} (${known.id})` : tx`Open session ${collab.sessionId}`;
+  }
+  return url;
+}
 
 /** A web link's chip as DOM, for the composer's editor: a click opens it; `onRemove` adds its × button. */
 export function linkChipElement(url: string, label: string | null, onRemove?: () => void): HTMLElement {
@@ -148,7 +158,7 @@ export function linkChipElement(url: string, label: string | null, onRemove?: ()
   const chip = document.createElement("span");
   chip.className = clsx(styles.chip, styles.link);
   chip.dataset.linkUrl = url;
-  chip.title = url;
+  chip.title = linkTooltip(url);
   chip.setAttribute("aria-label", linkAriaLabel(text, kind));
   chip.append(iconNode(linkIcon(url, kind), 14));
   const name = document.createElement("span");
@@ -171,7 +181,7 @@ export function LinkChip({ url, label }: { url: string; label: string | null }) 
       type="button"
       className={clsx(styles.chip, styles.link)}
       data-link-url={url}
-      title={url}
+      title={linkTooltip(url)}
       aria-label={linkAriaLabel(text, kind)}
       onClick={() => openLink(url)}
     >

@@ -6,6 +6,7 @@ import { StrictMode } from "react";
 import { useProject } from "@/platform/project";
 import type { SymbolMatch } from "@/platform/ipc";
 import { Markdown, markdownBlocks, markdownHtml } from "./Markdown";
+import { clearKnownSessions, registerKnownSessions } from "./sessionRefs";
 
 const { openFile, chooseDeclaration, openExternalUrl } = vi.hoisted(() => ({
   openFile: vi.fn().mockResolvedValue(undefined),
@@ -568,5 +569,33 @@ describe("symbol links", () => {
     });
     const { container } = render(<Markdown text={"Open `Config.load`."} cwd="/repo/three" />);
     await waitFor(() => expect(code(container, "Config.load").dataset.path).toBe("/repo/three/Config.load"));
+  });
+
+  it("opens the original session when clicking session links, inline code UUIDs, or bare UUIDs", () => {
+    const sid = "2a314c8e-f148-488c-ae30-94f4198a8f07";
+    registerKnownSessions([{ id: sid, title: "原会话标题" }]);
+    const opened: string[] = [];
+    const onFocus = (e: Event) => {
+      e.preventDefault();
+      const id = (e as CustomEvent<{ taskId?: string }>).detail?.taskId;
+      if (id) opened.push(id);
+    };
+    window.addEventListener("tangworks:focus-task", onFocus);
+    try {
+      const { container } = render(
+        <Markdown text={`查看 [原会话](conversation://${sid})、行内代码 \`${sid}\` 以及纯文本 ${sid}。`} cwd="/repo" />,
+      );
+      const links = [...container.querySelectorAll<HTMLAnchorElement>("a")];
+      expect(links).toHaveLength(2);
+      fireEvent.click(links[0]!);
+      fireEvent.click(links[1]!);
+      const inlineUuid = container.querySelector<HTMLElement>("code[data-session-id]");
+      expect(inlineUuid).not.toBeNull();
+      fireEvent.click(inlineUuid!);
+      expect(opened).toEqual([sid, sid, sid]);
+    } finally {
+      window.removeEventListener("tangworks:focus-task", onFocus);
+      clearKnownSessions();
+    }
   });
 });

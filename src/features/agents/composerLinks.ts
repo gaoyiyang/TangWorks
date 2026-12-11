@@ -4,6 +4,7 @@
  * other page as its host and path). The text stays as written and is what the agent gets.
  */
 import { classifyUrl, cleanMatchedUrl, parseRemoteCoordinates } from "./sessionAssetsModel";
+import { BARE_UUID_RE, findKnownSession } from "./sessionRefs";
 
 export interface LinkSpan {
   from: number;
@@ -18,31 +19,52 @@ export interface LinkSpan {
 const URL_END = "\\s<>\"'`\\u3000-\\u9fff\\uff00-\\uffef";
 // The label may hold `\]` (as `markdownLink` writes it); the URL supports web links and TangWorks agent/session mentions.
 const MARKDOWN_LINK = new RegExp(
-  `\\[((?:\\\\.|[^\\]\\\\\\n]){1,300})\\]\\(((?:https?|tangworks|codeg):\\/\\/[^${URL_END}()]+)\\)`,
+  `\\[((?:\\\\.|[^\\]\\\\\\n]){1,300})\\]\\(((?:https?|tangworks|codeg|conversation):\\/\\/[^${URL_END}()]+)\\)`,
   "g",
 );
 // Not inside a word or a path (no lookbehind: older WebKit cannot parse it).
-const BARE_URL = new RegExp(`(^|[^\\w/@.-])(https?:\\/\\/[^${URL_END}]+)`, "gi");
+const BARE_URL = new RegExp(`(^|[^\\w/@.-])((?:https?|tangworks|codeg|conversation):\\/\\/[^${URL_END}]+)`, "gi");
 
-/** The `[label](url)` links and bare `http(s)://` URLs of `text`, in order, with their positions in it. */
+/** The `[label](url)` links, bare URLs, and known raw session UUIDs of `text`, in order, with their positions in it. */
 export function linkSpans(text: string): LinkSpan[] {
-  if (!text.includes("://")) return [];
   const out: LinkSpan[] = [];
-  for (const m of text.matchAll(MARKDOWN_LINK)) {
-    const label = m[1]!.replace(/\\(.)/g, "$1").trim();
-    if (label) out.push({ from: m.index, to: m.index + m[0].length, url: m[2]!, label });
+  if (text.includes("://")) {
+    for (const m of text.matchAll(MARKDOWN_LINK)) {
+      const label = m[1]!.replace(/\\(.)/g, "$1").trim();
+      if (label) out.push({ from: m.index, to: m.index + m[0].length, url: m[2]!, label });
+    }
+    const inLink = (at: number) => out.some((s) => at >= s.from && at < s.to);
+    for (const m of text.matchAll(BARE_URL)) {
+      const from = m.index + m[1]!.length;
+      if (inLink(from)) continue;
+      const url = cleanMatchedUrl(m[2]!);
+      // Only a scheme: nothing to link to yet.
+      if (!/^(?:https?|tangworks|codeg|conversation):\/\/[^/?#]+/i.test(url)) continue;
+      // 裸 tangworks:// / codeg:// 仅匹配有效的 agent 或 session 协议目标
+      if (/^(?:tangworks|codeg):\/\//i.test(url) && !collabLinkTarget(url)) continue;
+      out.push({ from, to: from + url.length, url, label: null });
+    }
   }
-  const inLink = (at: number) => out.some((s) => at >= s.from && at < s.to);
-  const bare: LinkSpan[] = [];
-  for (const m of text.matchAll(BARE_URL)) {
-    const from = m.index + m[1]!.length;
-    if (inLink(from)) continue;
-    const url = cleanMatchedUrl(m[2]!);
-    // Only a scheme: nothing to link to yet.
-    if (!/^https?:\/\/[^/?#]+/i.test(url)) continue;
-    bare.push({ from, to: from + url.length, url, label: null });
+  // 识别直接粘贴的已知会话 UUID（原文本保持纯 UUID 给 Agent 读取，UI 渲染为可点击跳转原会话的芯片）
+  if (text.includes("-")) {
+    const overlaps = (from: number, to: number) => out.some((s) => from < s.to && to > s.from);
+    for (const m of text.matchAll(BARE_UUID_RE)) {
+      const uuid = m[2]!;
+      const from = m.index + m[1]!.length;
+      const to = from + uuid.length;
+      if (overlaps(from, to)) continue;
+      const known = findKnownSession(uuid);
+      if (!known) continue;
+      const label = known.title ? `${known.title} · ${uuid.slice(0, 8)}` : uuid.slice(0, 8);
+      out.push({
+        from,
+        to,
+        url: `tangworks://session/${encodeURIComponent(known.id)}`,
+        label,
+      });
+    }
   }
-  return [...out, ...bare].sort((a, b) => a.from - b.from);
+  return out.sort((a, b) => a.from - b.from);
 }
 
 export type LinkKind = "pr" | "issue" | "commit" | "agent" | "session" | "web";
@@ -53,14 +75,16 @@ export interface LinkInfo {
   text: string;
 }
 
-/** Parses `tangworks://agent/<provider>` or `tangworks://session/<id>` (and `codeg://` aliases). */
+/** Parses `tangworks://agent/<provider>`, `tangworks://session/<id>`, `codeg://…`, or `conversation://<id>`. */
 export function collabLinkTarget(
   url: string,
 ): { kind: "agent"; provider: string } | { kind: "session"; sessionId: string } | null {
-  const agent = /^(?:tangworks|codeg):\/\/agent\/([A-Za-z0-9_-]+)/.exec(url);
+  const agent = /^(?:tangworks|codeg):\/\/agent\/([A-Za-z0-9_-]+)/i.exec(url);
   if (agent) return { kind: "agent", provider: agent[1]! };
-  const session = /^(?:tangworks|codeg):\/\/session\/([^/?#]+)/.exec(url);
+  const session = /^(?:tangworks|codeg):\/\/session\/([^/?#]+)/i.exec(url);
   if (session) return { kind: "session", sessionId: decodeURIComponent(session[1]!) };
+  const conv = /^conversation:\/\/([^/?#]+)/i.exec(url);
+  if (conv) return { kind: "session", sessionId: decodeURIComponent(conv[1]!) };
   return null;
 }
 

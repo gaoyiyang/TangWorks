@@ -30,7 +30,81 @@ const TOOL_ICONS: Record<string, string> = {
   execute: "terminal",
   fetch: "web",
   think: "todo",
+  mcp: "plugin",
 };
+
+/**
+ * 解析 MCP 工具调用的服务器名与干净的工具名：
+ * 优先使用后端提取的 `entry.mcpServer`，同时兼容历史落盘数据中的
+ * `MCP Tool <tool>`、`MCP · <server> / <tool>`、`mcp__<server>__<tool>`、`mcp_<server>_<tool>`。
+ */
+export function parseMcpDisplay(entry: Extract<AgentEntry, { type: "tool" }>): {
+  isMcp: boolean;
+  server: string | null;
+  toolTitle: string;
+} {
+  const rawTitle = (entry.title || entry.kind).trim();
+  const explicitServer = entry.mcpServer?.trim() || null;
+
+  const stripPrefix = (s: string) => s.replace(/^MCP Tool\s+/i, "").trim();
+
+  // `MCP · <server> / <tool>`
+  const formatted = /^MCP\s*·\s*([^/\s]+)\s*\/\s*(.+)$/i.exec(rawTitle);
+  if (formatted) {
+    return {
+      isMcp: true,
+      server: explicitServer ?? formatted[1]!,
+      toolTitle: formatted[2]!.trim(),
+    };
+  }
+
+  const candidate = stripPrefix(rawTitle);
+  // `mcp__<server>__<tool>`
+  const doubleUnder = /^mcp__([^_][^]*?)__(.+)$/i.exec(candidate);
+  if (doubleUnder) {
+    return {
+      isMcp: true,
+      server: explicitServer ?? doubleUnder[1]!,
+      toolTitle: doubleUnder[2]!.trim(),
+    };
+  }
+
+  // `mcp_<server>_<tool>`（Antigravity eager MCP 工具命名）
+  const singleUnder = /^mcp_([^_]+)_(.+)$/i.exec(candidate);
+  if (singleUnder) {
+    return {
+      isMcp: true,
+      server: explicitServer ?? singleUnder[1]!,
+      toolTitle: singleUnder[2]!.trim(),
+    };
+  }
+
+  if (entry.kind === "mcp" || explicitServer || /^MCP Tool\s+/i.test(rawTitle)) {
+    return {
+      isMcp: true,
+      server: explicitServer,
+      toolTitle: candidate || rawTitle,
+    };
+  }
+
+  return { isMcp: false, server: null, toolTitle: rawTitle };
+}
+
+/** 若工具输出仅为一个 `file:///…` 路径（如 Antigravity 超大输出落盘文件），解析为可点击打开的本地路径。 */
+function parseSingleFileUriOutput(output: string | null | undefined): string | null {
+  if (!output) return null;
+  const trimmed = output.trim();
+  if (!/^file:\/\/\//i.test(trimmed) || trimmed.includes("\n")) return null;
+  try {
+    const u = new URL(trimmed);
+    let path = decodeURIComponent(u.pathname);
+    // Windows `file:///C:/...` -> `C:/...`
+    if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
+    return path || null;
+  } catch {
+    return null;
+  }
+}
 
 /** The first line of reasoning, without its Markdown emphasis: what a folded thought was about. */
 function thoughtPreview(text: string): string {
@@ -144,24 +218,30 @@ export const ToolEntry = memo(function ToolEntry({
   }
   const live = liveTool(entry);
   const took = toolDuration(entry);
-  const run = entry.kind === "execute" ? toolRun(entry) : null;
+  const mcp = parseMcpDisplay(entry);
+  const effectiveKind = mcp.isMcp ? "mcp" : entry.kind;
+  const run = effectiveKind === "execute" ? toolRun(entry) : null;
   // Commands lose the `cd <dir> &&` agents start them with; another folder shows as a tag.
   // The structured command, when the agent sent one, names what ran better than a generic title ("Run command").
-  const commandText = entry.kind === "execute" ? entry.command?.trim() || run?.command || null : null;
+  const commandText = effectiveKind === "execute" ? entry.command?.trim() || run?.command || null : null;
   // 对齐 Codeg：`rg` / `grep` 返回 exit 1 且无错误输出代表“无匹配项”，中性提示而非红色失败
   const isSearchNoMatch =
-    entry.kind === "execute" &&
+    effectiveKind === "execute" &&
     run?.exitCode === 1 &&
     !!commandText &&
     /(?:^|\s|\/)(?:rg|grep|ag|ack|findstr)\b/i.test(commandText) &&
     !(run.output && /error:|fatal:|permission denied/i.test(run.output));
+  const jsonInput = !commandText ? tryParseStructuredJson(entry.input) : undefined;
   const jsonOutput = !commandText ? tryParseStructuredJson(entry.output) : undefined;
-  const fullTitle = commandText ?? (entry.title || entry.kind);
+  const fileOutputPath = !commandText ? parseSingleFileUriOutput(entry.output) : null;
+  const fullTitle =
+    commandText ??
+    (mcp.isMcp ? (mcp.server ? `MCP · ${mcp.server} / ${mcp.toolTitle}` : mcp.toolTitle) : entry.title || entry.kind);
   const { title, dir } =
-    entry.kind === "execute"
+    effectiveKind === "execute"
       ? commandTitle(task, fullTitle)
-      : { title: shortTitle(task, entry.title || entry.kind), dir: null };
-  const locations = entry.kind === "execute" ? [] : entry.locations.slice(0, 3);
+      : { title: shortTitle(task, mcp.isMcp ? mcp.toolTitle : entry.title || entry.kind), dir: null };
+  const locations = effectiveKind === "execute" ? [] : entry.locations.slice(0, 3);
   // A title that already names a file ("Read src/pom.xml") links that name instead of repeating it.
   const named = locations.map((path) => ({ path, span: pathInTitle(title, path) }));
   const inTitle = named.find((n) => n.span);
@@ -172,7 +252,12 @@ export const ToolEntry = memo(function ToolEntry({
     });
   const head = (
     <>
-      <Icon name={TOOL_ICONS[entry.kind] ?? "run"} size={14} className={styles.toolKindIcon} />
+      <Icon name={TOOL_ICONS[effectiveKind] ?? "run"} size={14} className={styles.toolKindIcon} />
+      {mcp.isMcp && (
+        <span className={styles.mcpBadge} title={mcp.server ? `MCP: ${mcp.server}` : "MCP"}>
+          {mcp.server ? `MCP · ${mcp.server}` : "MCP"}
+        </span>
+      )}
       {dir && (
         <span className={styles.toolDir} title={dir}>
           {basename(dir)}
@@ -225,7 +310,7 @@ export const ToolEntry = memo(function ToolEntry({
           title={d.path}
           onClick={(e) => {
             e.preventDefault();
-            void openChangeDiff(task, d.path);
+            void openChangeDiff(task, normalizeAgentFilePath(d.path, task.cwd));
           }}
         >
           <span className={styles.added}>+{d.added}</span> <span className={styles.removed}>−{d.removed}</span>
@@ -256,7 +341,8 @@ export const ToolEntry = memo(function ToolEntry({
     </>
   );
   const className = clsx(styles.process, styles.toolEntry);
-  if (!entry.output)
+  const hasBody = Boolean(entry.output || entry.input);
+  if (!hasBody)
     return (
       <div className={className}>
         <div className={styles.tool}>
@@ -290,12 +376,49 @@ export const ToolEntry = memo(function ToolEntry({
               </pre>
             )}
           </div>
-        ) : jsonOutput !== undefined ? (
-          <JsonTree data={jsonOutput} raw={entry.output} />
         ) : (
-          <pre className={styles.output}>
-            <ToolOutput text={entry.output} />
-          </pre>
+          <>
+            {entry.input && (
+              <>
+                <div className={styles.toolSectionLabel}>
+                  <T>Input</T>
+                </div>
+                {jsonInput !== undefined ? (
+                  <JsonTree data={jsonInput} raw={entry.input} />
+                ) : (
+                  <pre className={styles.output}>
+                    <ToolOutput text={entry.input} />
+                  </pre>
+                )}
+              </>
+            )}
+            {entry.output && (
+              <>
+                {entry.input && (
+                  <div className={styles.toolSectionLabel}>
+                    <T>Output</T>
+                  </div>
+                )}
+                {fileOutputPath ? (
+                  <button
+                    type="button"
+                    className={styles.fileOutputLink}
+                    title={tx("Open output file")}
+                    onClick={() => openPathLink({ path: fileOutputPath })}
+                  >
+                    <Icon name="file" size={13} />
+                    <span>{fileOutputPath}</span>
+                  </button>
+                ) : jsonOutput !== undefined ? (
+                  <JsonTree data={jsonOutput} raw={entry.output} />
+                ) : (
+                  <pre className={styles.output}>
+                    <ToolOutput text={entry.output} />
+                  </pre>
+                )}
+              </>
+            )}
+          </>
         )}
       </Fold>
     </div>

@@ -1,0 +1,164 @@
+.popover {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: var(--space-2);
+  z-index: 45;
+  width: 440px;
+  max-width: calc(100vw - 32px);
+  padding: var(--space-2-5, 10px);
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.titleWrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5, 6px);
+  min-width: 0;
+}
+
+.title {
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.syncBar {
+  padding: var(--space-1-5, 6px) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+.syncToggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--fs-small);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.batchBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5, 6px);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg-subtle));
+}
+
+.batchRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5, 6px);
+}
+
+.input,
+.select {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--fg);
+  font-size: var(--fs-small);
+}
+
+.input:focus,
+.select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.memberList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5, 6px);
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.memberCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-1-5, 6px) var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.memberTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.memberIdentity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5, 6px);
+  min-width: 0;
+  flex: 1;
+}
+
+.memberAlias {
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.memberControls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 170px;
+  max-width: 210px;
+}
+
+.notice {
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.error {
+  font-size: 11px;
+  color: var(--fg-danger, var(--status-error));
+  word-break: break-word;
+}
+
+.empty {
+  padding: var(--space-3);
+  text-align: center;
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}

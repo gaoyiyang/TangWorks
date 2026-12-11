@@ -30,6 +30,7 @@ import { useChangesOptions } from "./changesOptions";
 import { auxiliaryWindow, windowLabel } from "@/platform/auxWindow";
 import { routeToWindow, taskWindowDraft, taskWindowFocused, updateTaskWindowDraft } from "./taskWindowRouting";
 import { clearAgentTaskFontZoom, resetAllAgentFontZoom } from "./fontZoom";
+import { registerSessionOpener, registerSessionStoreLookup } from "./sessionRefs";
 import { clearDismissedAssets } from "./sessionAssetsModel";
 import { useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
 import { basename, useProject } from "@/platform/project";
@@ -1341,6 +1342,28 @@ export function openTask(task: string, options: { focus?: boolean } = {}) {
   useAgents.setState({ lastTask: task, homeOpen: false, lastComposer: task });
   openTaskInEditor(task, options.focus ?? true);
 }
+
+// 注册实时 store 会话查询与编辑器兜底跳转，供消息/Markdown 中的会话 ID 点击直达原会话
+registerSessionStoreLookup((idOrPrefix) => {
+  const tasks = useAgents.getState().tasks;
+  const exact = tasks.get(idOrPrefix);
+  if (exact) return { id: exact.id, title: exact.title.trim() };
+  const lower = idOrPrefix.toLowerCase();
+  for (const t of tasks.values()) {
+    if (t.id.toLowerCase() === lower) return { id: t.id, title: t.title.trim() };
+  }
+  if (lower.length >= 8) {
+    let matched: AgentTask | null = null;
+    for (const t of tasks.values()) {
+      if (!t.id.toLowerCase().startsWith(lower)) continue;
+      if (matched) return null;
+      matched = t;
+    }
+    if (matched) return { id: matched.id, title: matched.title.trim() };
+  }
+  return null;
+});
+registerSessionOpener((taskId) => openTask(taskId, { focus: true }));
 
 function openTaskInEditor(task: string, focus = true) {
   // The title rides along so a restored tab has it before the tasks load.
