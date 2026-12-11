@@ -9,6 +9,10 @@
 </p>
 
 <p align="center">
+  <b>简体中文</b> · <a href="README.en.md">English</a> · <a href="README.tr.md">Türkçe</a>
+</p>
+
+<p align="center">
   <a href="#核心特性">核心特性</a>
   &nbsp;·&nbsp;
   <a href="#支持的智能体">支持的智能体</a>

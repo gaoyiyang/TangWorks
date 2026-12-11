@@ -19,8 +19,8 @@ import {
 } from "@codemirror/commands";
 import { foldEffect, syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
-import { executeAction, registerActions, type Action } from "@/platform/actions";
-import { getContext } from "@/platform/context";
+import { executeAction, registerActions, type Action, type ActionContext } from "@/platform/actions";
+import { getContext, type ContextKeys } from "@/platform/context";
 import { focusedCellEditor } from "@/editor/api";
 import { focusedSoftWrapSurface } from "@/workbench/softWrap";
 import { resetSurfaceFontZoom, stepFocusedSurfaceFontZoom, stepSurfaceFontZoomIn } from "@/workbench/contributions";
@@ -217,6 +217,17 @@ function withTextView(run: (view: EditorView) => unknown, editable: boolean) {
     const view = focusedDiffPane(editable);
     if (view) run(view);
   };
+}
+
+/**
+ * 当焦点位于其他 CodeMirror 输入框（如智能体输入框）而非当前代码编辑器时禁用编辑器修改动作，
+ * 避免 Send to Agent 后按 Ctrl+Enter 误触发编辑器拆行（同步自 OpenIDEA #9532）。
+ */
+function otherEditorFocused(ctx: ContextKeys): boolean {
+  if (ctx.diffEditorFocus || focusedCellEditor()) return false;
+  const el = typeof document !== "undefined" ? document.activeElement : null;
+  const field = el?.closest(".cm-editor");
+  return !!field && field !== activeSlot()?.view?.dom;
 }
 
 function withView(run: (view: EditorView, slot: EditorSlot | null) => unknown) {
@@ -910,6 +921,9 @@ export function registerEditorActions(): () => void {
       ...text(id, title, run, extra),
       when: `${TEXT_WHEN} || diffEditorFocus`,
       run: withTextView(run, editable),
+      ...(editable && {
+        enabled: (c: ActionContext) => !otherEditorFocused(c.ctx) && (extra.enabled?.(c) ?? true),
+      }),
     });
   const edit = diffText(true);
   const caret = diffText(false);

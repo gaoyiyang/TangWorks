@@ -4,22 +4,32 @@
  */
 
 /*
- * 仅工作台顶层网格读取左右侧栏宽度变量，禁用继承以避免拖拽侧栏边沿时触发整棵子树重算。
+ * 仅工作台顶层网格读取左右侧栏宽度变量，声明为 <length> 类型以原生支持平滑收起/展开动画，
+ * 并禁用继承以避免拖拽侧栏边沿时触发整棵子树重算。
  */
+@property --wb-left-rail {
+  syntax: "<length>";
+  initial-value: 8px;
+  inherits: false;
+}
 @property --wb-left {
-  syntax: "*";
+  syntax: "<length>";
+  initial-value: 300px;
   inherits: false;
 }
 @property --wb-right {
-  syntax: "*";
+  syntax: "<length>";
+  initial-value: 316px;
   inherits: false;
 }
 @property --wb-gap-left {
-  syntax: "*";
+  syntax: "<length>";
+  initial-value: 8px;
   inherits: false;
 }
 @property --wb-gap-right {
-  syntax: "*";
+  syntax: "<length>";
+  initial-value: 8px;
   inherits: false;
 }
 
@@ -30,7 +40,7 @@
   min-width: 0;
   display: grid;
   grid-template-columns:
-    calc(var(--stripe-icon-button) + var(--stripe-outer-padding, 4px) + var(--island-gap))
+    var(--wb-left-rail, var(--island-gap))
     minmax(0, var(--wb-left, 300px))
     var(--wb-gap-left, var(--island-gap))
     minmax(260px, 1fr)
@@ -38,16 +48,26 @@
     minmax(0, var(--wb-right, 316px))
     calc(var(--stripe-icon-button) + var(--stripe-outer-padding, 4px) + var(--island-gap));
   grid-template-rows: minmax(0, 1fr);
-  /* 显式命名 7 个网格区域，确保任意一侧或两侧同时收起（display: none）时中央浮岛与右侧导轨始终锚定在原列 */
+  /* 显式命名 7 个网格区域，确保任意一侧或两侧同时收起时中央浮岛与右侧导轨始终锚定在原列 */
   grid-template-areas: "left-rail left-sidebar left-gap center right-gap right-sidebar right-rail";
   /* 保持背景透明以完整透出外层 .framed 的顶部项目渐变与 --bg-frame，与原生编辑器无缝一致 */
   padding: 0 0 var(--island-gap) 0;
   background: transparent;
   color: var(--fg);
   overflow: hidden;
+  transition:
+    --wb-left-rail 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    --wb-left 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    --wb-gap-left 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    --wb-right 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    --wb-gap-right 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.island[hidden],
+/* 拖拽调宽时关闭过渡动画，保证跟手零延迟 */
+.workbench:has(.resizeGap[data-dragging]) {
+  transition: none;
+}
+
 .resizeGap[hidden] {
   display: none;
 }
@@ -55,9 +75,27 @@
 /* 使用语义类名与 data 属性直接绑定网格区域，避免 :nth-child 受条件节点或 Portal 干扰导致布局坍塌 */
 .leftRail {
   grid-area: left-rail;
+  overflow: hidden;
+  transition:
+    opacity 180ms ease,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.leftRail[data-hidden] {
+  opacity: 0;
+  transform: translateX(-8px);
+  pointer-events: none;
 }
 .leftSidebar {
   grid-area: left-sidebar;
+  transition:
+    opacity 180ms ease,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.leftSidebar[data-collapsed] {
+  opacity: 0;
+  transform: translateX(-10px);
+  pointer-events: none;
+  border-color: transparent;
 }
 .resizeGap[data-wb-resizer="left"] {
   grid-area: left-gap;
@@ -70,6 +108,15 @@
 }
 .rightSidebar {
   grid-area: right-sidebar;
+  transition:
+    opacity 180ms ease,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.rightSidebar[data-collapsed] {
+  opacity: 0;
+  transform: translateX(10px);
+  pointer-events: none;
+  border-color: transparent;
 }
 .rightRail {
   grid-area: right-rail;
@@ -109,15 +156,16 @@
   background: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
-/* OpenIDEA 原生 Islands 无边框圆角浮岛（靠 --bg-island 与 --bg-frame 的层次过渡，避免硬边框割裂） */
+/* OpenIDEA 原生 Islands 浮岛：极细低对比描边 + 轻投影，让工作区、主画布与检查器层次分明 */
 .island {
   display: flex;
   flex-direction: column;
   min-height: 0;
   min-width: 0;
   background: var(--bg-island);
-  border: none;
+  border: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
   border-radius: var(--island-radius);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--fg-strong) 4%, transparent);
   overflow: hidden;
 }
 
@@ -219,6 +267,7 @@
 }
 
 .topLevelProjectBlock {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-0-5);
@@ -415,6 +464,7 @@
 }
 
 .groupBlock {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-0-5);
@@ -460,43 +510,175 @@
   z-index: 2;
 }
 
-/* 底层会话正在进行时冒泡到父级分组 / 项目 / 工作树行的柔和脉冲高亮与动态气泡 */
-.runningBubble {
+/* 方案 D：展开态左侧流动光轨 + 折叠态左侧呼吸竖条 & 右侧计数胶囊（悬停自动让位给快捷操作按钮） */
+.activityRail {
+  position: absolute;
+  left: 9px;
+  top: 24px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.activityRailIndented {
+  left: 17px;
+}
+
+.activityRailWorktree {
+  left: 19px;
+}
+
+.activityRail_running::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent 0%, var(--accent) 50%, transparent 100%);
+  animation: tangworksRailFlow 1.6s ease-in-out infinite;
+}
+
+.activityRail_warn {
+  background: var(--warning);
+  animation: tangworksRailBreathe 1.6s ease-in-out infinite;
+}
+
+.activityRail_danger {
+  background: var(--danger);
+  opacity: 0.8;
+}
+
+.activityRail_unread {
+  background: var(--accent);
+  opacity: 0.55;
+}
+
+@keyframes tangworksRailFlow {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes tangworksRailBreathe {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+/* 折叠父行的左侧 2.5px 呼吸竖条 */
+.railCollapsed::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 5px;
+  bottom: 5px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.railCollapsed_running::before {
+  background: var(--accent);
+  animation: tangworksRailBreathe 1.4s ease-in-out infinite;
+}
+
+.railCollapsed_warn::before {
+  background: var(--warning);
+  animation: tangworksRailBreathe 1.4s ease-in-out infinite;
+}
+
+.railCollapsed_danger::before {
+  background: var(--danger);
+}
+
+.railCollapsed_unread::before {
+  background: var(--accent);
+  opacity: 0.78;
+}
+
+/* 折叠父行右侧的紧凑计数胶囊（悬停显示快捷操作按钮时平滑隐藏让位） */
+.activityPill {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: 3px;
   height: 16px;
-  /* 只保留脉冲圆点 + 旋转环，不再铺整块胶囊底色，也不显示数字 */
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.activityPill_running {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
 }
 
-.runningPulseDot {
-  position: relative;
+.activityPill_warn {
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+  color: var(--warning);
+}
+
+.activityPill_danger {
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+  color: var(--danger);
+}
+
+.activityPill_unread {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+}
+
+/* 会话行单态状态指示（运行中仅旋转环、待确认仅琥珀脉冲点、未读仅蓝点、未读失败仅红点） */
+.sessionActivity {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+}
+
+.sessionDot {
   display: inline-block;
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  flex: none;
+}
+
+.sessionDot_unread {
   background: var(--accent);
 }
 
-.runningPulseDot::after {
-  content: "";
-  position: absolute;
-  inset: -2px;
-  border-radius: 50%;
-  border: 1.5px solid var(--accent);
-  animation: tangworksRunningPulse 1.4s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+.sessionDot_warn {
+  background: var(--warning);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--warning) 45%, transparent);
+  animation: tangworksWarnPulse 1.6s ease-in-out infinite;
 }
 
-@keyframes tangworksRunningPulse {
-  0% {
-    transform: scale(0.8);
-    opacity: 0.9;
-  }
+.sessionDot_danger {
+  background: var(--danger);
+}
+
+@keyframes tangworksWarnPulse {
+  0%,
   100% {
-    transform: scale(2.1);
-    opacity: 0;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--warning) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--warning) 0%, transparent);
   }
 }
 
@@ -522,6 +704,7 @@
 }
 
 .projectBlock {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-0-5);
@@ -529,6 +712,7 @@
 }
 
 .worktreeBlock {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-0-5);
@@ -536,6 +720,7 @@
 }
 
 .treeRow {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-0-5);
@@ -1366,7 +1551,7 @@
   flex-direction: column;
   align-items: center;
   gap: var(--space-1);
-  padding: var(--space-0-5) 0;
+  padding: var(--space-1) 0;
   background: transparent;
   border: none;
   border-radius: 0;
@@ -1387,11 +1572,15 @@
   justify-content: center;
   width: var(--stripe-icon-button);
   height: var(--stripe-icon-button);
-  border: none;
+  border: 1px solid transparent;
   border-radius: var(--radius-toolbar-button);
   background: transparent;
   color: var(--fg-secondary);
   cursor: pointer;
+  transition:
+    background 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease;
 }
 
 .railBtn:hover {
@@ -1401,6 +1590,7 @@
 
 .railBtnActive {
   background: var(--bg-selected);
+  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
   color: var(--accent);
 }
 

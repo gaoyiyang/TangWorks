@@ -488,6 +488,7 @@ export function Tabs({
           return (
             <div
               key={item.id}
+              data-tab-id={item.id}
               className={clsx(
                 styles.tab,
                 selected && styles.selected,

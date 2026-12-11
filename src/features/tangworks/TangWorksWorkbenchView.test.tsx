@@ -201,19 +201,32 @@ describe("TangWorksWorkbenchView layout, Editor-style tabs, and CLI removal", ()
     const diffBtn = within(actionZone).getByRole("button", { name: "Task Diff" });
     expect(tablist.contains(diffBtn)).toBe(false);
 
-    // 3. 左侧工作区边栏可从面板头收起，并通过左侧导轨一键重新展开
+    // 3. 左侧工作区展开时不显示左侧导轨；收起后出现对称导轨并可一键重新展开
     const leftAside = screen.getByLabelText("Multi-Project Workspace Tree");
-    expect(leftAside.hasAttribute("hidden")).toBe(false);
+    const leftNav = screen.getByLabelText("Workspace navigation");
+    expect(leftAside.hasAttribute("data-collapsed")).toBe(false);
+    expect(leftNav.hasAttribute("data-hidden")).toBe(true);
 
     const hideButtons = screen.getAllByRole("button", { name: "Hide" });
     fireEvent.click(hideButtons[0]!);
     expect(useWorkbenchGroups.getState().leftSidebarOpen).toBe(false);
-    expect(leftAside.hasAttribute("hidden")).toBe(true);
+    expect(leftAside.hasAttribute("data-collapsed")).toBe(true);
+    expect(leftNav.hasAttribute("data-hidden")).toBe(false);
 
     const workspaceRailBtn = screen.getByRole("button", { name: "Workspace" });
     fireEvent.click(workspaceRailBtn);
     expect(useWorkbenchGroups.getState().leftSidebarOpen).toBe(true);
-    expect(leftAside.hasAttribute("hidden")).toBe(false);
+    expect(leftAside.hasAttribute("data-collapsed")).toBe(false);
+    expect(leftNav.hasAttribute("data-hidden")).toBe(true);
+
+    // 3b. 双击顶部 Tab 栏一键收起左右两侧，再双击恢复之前的布局
+    expect(useWorkbenchGroups.getState().rightInspectorOpen).toBe(true);
+    fireEvent.doubleClick(tablist);
+    expect(useWorkbenchGroups.getState().leftSidebarOpen).toBe(false);
+    expect(useWorkbenchGroups.getState().rightInspectorOpen).toBe(false);
+    fireEvent.doubleClick(tablist);
+    expect(useWorkbenchGroups.getState().leftSidebarOpen).toBe(true);
+    expect(useWorkbenchGroups.getState().rightInspectorOpen).toBe(true);
 
     // 4. 左右两侧拖拽分割条均支持调整宽度与双击重置
     const leftResizer = screen.getByRole("separator", { name: "Resize left sidebar" });
@@ -369,20 +382,24 @@ describe("TangWorksWorkbenchView layout, Editor-style tabs, and CLI removal", ()
   it("keeps left rail, center island, and right rail anchored when either or both sidebars collapse", () => {
     const { container } = render(<TangWorksWorkbenchView />);
     const grid = container.firstElementChild as HTMLElement;
-    const leftRail = screen.getByRole("navigation", { name: "Workspace navigation" });
+    const leftRail = screen.getByLabelText("Workspace navigation");
     const rightRail = screen.getByRole("navigation", { name: "Inspector Tabs" });
     const center = screen.getByLabelText("TangWorks Multi-Agent Workspace");
     const leftSidebar = screen.getByLabelText("Multi-Project Workspace Tree");
     const rightSidebar = screen.getByLabelText("Workbench Inspector");
 
+    // 展开时隐藏左侧导轨，以工作区整块为主体
+    expect(leftRail).toHaveAttribute("data-hidden");
+
     // 同时收起左侧工作区与右侧检查器
-    fireEvent.click(within(leftRail).getByRole("button", { name: "Workspace" }));
+    const hideButtons = screen.getAllByRole("button", { name: "Hide" });
+    fireEvent.click(hideButtons[0]!);
     fireEvent.click(within(rightRail).getByRole("button", { name: "Session Details" }));
 
-    expect(leftSidebar).toHaveAttribute("hidden");
-    expect(rightSidebar).toHaveAttribute("hidden");
-    expect(center).not.toHaveAttribute("hidden");
-    expect(leftRail).not.toHaveAttribute("hidden");
+    expect(leftSidebar).toHaveAttribute("data-collapsed");
+    expect(rightSidebar).toHaveAttribute("data-collapsed");
+    expect(center).not.toHaveAttribute("data-collapsed");
+    expect(leftRail).not.toHaveAttribute("data-hidden");
     expect(rightRail).not.toHaveAttribute("hidden");
     expect(grid.style.getPropertyValue("--wb-left")).toBe("0px");
     expect(grid.style.getPropertyValue("--wb-gap-left")).toBe("0px");

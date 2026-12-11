@@ -210,7 +210,7 @@ const PANELS: Record<string, AgentPanelSpec> = {
       "Antigravity 会静默复用缓存的账号，重新登录换不了账号。退出登录会清除凭据，并先结束正在运行的 Antigravity 会话。",
     configPathHint: "Antigravity CLI 自己的配置文件（仅供参考，TangWorks 不会改写该文件）。",
     loginCommands: [{ label: "终端登录", command: "agy acp --login" }],
-    docsUrl: "https://github.com/google-antigravity/antigravity-cli",
+    docsUrl: "https://antigravity.google",
     sections: [
       {
         title: "认证方式与模型来源",
@@ -471,9 +471,11 @@ const PANELS: Record<string, AgentPanelSpec> = {
   pi: definePanel({
     title: "Pi 配置",
     description:
-      "Pi 使用模型提供方的 API Key 鉴权（~/.pi/agent/auth.json），默认配置保存在 ~/.pi/agent/settings.json。",
+      "Pi 使用模型提供方的 API Key 鉴权（~/.pi/agent/auth.json），默认配置保存在 ~/.pi/agent/settings.json。点击上方「安装」会自动安装 pi-acp 适配器及官方 pi 运行时（>= 0.81.0）。",
     supportsRawConfig: true,
-    loginCommands: [{ label: "安装官方 pi 运行时", command: "npm install -g @earendil-works/pi-coding-agent" }],
+    loginCommands: [
+      { label: "手动安装官方 pi 运行时（可选）", command: "npm install -g @earendil-works/pi-coding-agent" },
+    ],
     docsUrl: "https://github.com/badlogic/pi-mono",
     sections: [
       {
@@ -493,11 +495,10 @@ const PANELS: Record<string, AgentPanelSpec> = {
         ],
       },
       {
-        title: "运行时与信任",
+        title: "运行时与目录",
         fields: [
-          text("PI_ACP_PI_COMMAND", "自定义 pi 命令或路径", "pi", "留空使用内置 pi-acp + PATH 上的 pi。"),
+          text("PI_ACP_PI_COMMAND", "自定义 pi 命令或路径", "pi", "留空自动使用托管或 PATH 上的 pi（>= 0.81.0）。"),
           text("PI_CODING_AGENT_SESSION_DIR", "会话目录（可选）"),
-          envToggle("PI_ACP_TRUST_WORKSPACE", "自动信任工作区", "开启后跳过工作区信任确认。"),
         ],
       },
     ],

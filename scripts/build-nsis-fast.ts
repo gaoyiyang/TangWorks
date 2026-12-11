@@ -8,6 +8,7 @@
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 const rawArgs = process.argv.slice(2);
@@ -43,15 +44,23 @@ const env: NodeJS.ProcessEnv = isRelease
       CARGO_PROFILE_RELEASE_INCREMENTAL: "true",
     };
 
-const result = spawnSync(
-  process.platform === "win32" ? "pnpm.cmd" : "pnpm",
-  ["exec", "tauri", "build", "--bundles", "nsis", ...passThroughArgs],
-  {
-    stdio: "inherit",
-    env,
-    shell: process.platform === "win32",
-  },
-);
+// 通过临时 JSON 配置文件传入版本号（避免 Windows cmd.exe 剥离内联 JSON 引号），让安装包内嵌版本也跟随分支
+const tempConfigPath = path.join(os.tmpdir(), `tangworks-nsis-version-${process.pid}.json`);
+fs.writeFileSync(tempConfigPath, JSON.stringify({ version }), "utf8");
+let result: ReturnType<typeof spawnSync>;
+try {
+  result = spawnSync(
+    process.platform === "win32" ? "pnpm.cmd" : "pnpm",
+    ["exec", "tauri", "build", "--bundles", "nsis", "--config", tempConfigPath, ...passThroughArgs],
+    {
+      stdio: "inherit",
+      env,
+      shell: process.platform === "win32",
+    },
+  );
+} finally {
+  fs.rmSync(tempConfigPath, { force: true });
+}
 
 if ((result.status ?? 1) !== 0) {
   process.exit(result.status ?? 1);
@@ -77,6 +86,7 @@ const targetName = isRelease
   ? `TangWorks_${version}_release_setup.exe`
   : `TangWorks_${version}_${formatTimestamp(new Date())}_test_setup.exe`;
 const targetExe = path.join(nsisDir, targetName);
-fs.copyFileSync(sourceExe, targetExe);
+// 直接重命名替代复制，避免残留一份多余的 Tauri 原始 `*_x64-setup.exe` 重复文件
+fs.renameSync(sourceExe, targetExe);
 const sizeMb = (fs.statSync(targetExe).size / (1024 * 1024)).toFixed(2);
 console.log(`\n[build-nsis] Output: ${targetExe} (${sizeMb} MiB)`);

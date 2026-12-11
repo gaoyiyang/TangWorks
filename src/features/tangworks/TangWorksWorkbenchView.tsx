@@ -178,7 +178,42 @@ function fallbackWorktreeSlug(): string {
   return `wt-${Date.now().toString(36)}`;
 }
 
-type TimeBucketKey = "pinned" | "inProgress" | "today" | "yesterday" | "last7Days" | "last30Days" | "older";
+type SidebarActivityKind = "warn" | "running" | "danger" | "unread";
+
+interface SidebarActivitySummary {
+  warn: number;
+  running: number;
+  failed: number;
+  unread: number;
+  primary: SidebarActivityKind | null;
+}
+
+/** 汇总一组会话的活跃与未读状态（按紧急度：等待输入 > 运行中 > 未读失败 > 未读完成），供方案 D 光轨与折叠胶囊共用 */
+function summarizeTasksActivity(tasks: readonly AgentTask[]): SidebarActivitySummary {
+  let warn = 0;
+  let running = 0;
+  let failed = 0;
+  let unread = 0;
+  for (const t of tasks) {
+    if (t.deletedMs != null || t.status === "archived") continue;
+    if (t.status === "needsInput") warn += 1;
+    else if (t.status === "running" || t.status === "starting") running += 1;
+    else if (t.status === "failed" && t.unread) failed += 1;
+    else if (t.unread) unread += 1;
+  }
+  const primary: SidebarActivityKind | null = warn
+    ? "warn"
+    : running
+      ? "running"
+      : failed
+        ? "danger"
+        : unread
+          ? "unread"
+          : null;
+  return { warn, running, failed, unread, primary };
+}
+
+type TimeBucketKey = "inProgress" | "today" | "yesterday" | "last7Days" | "last30Days" | "older";
 
 /** 参考 Codeg 将最近会话按时间段归类（进行中 / 今天 / 昨天 / 最近 7 天 / 最近 30 天 / 更早） */
 function classifyTimeBucket(updatedMs: number, busy: boolean, nowMs: number): TimeBucketKey {
@@ -249,6 +284,7 @@ function treeTaskSignature(t: AgentTask): string {
     t.branch,
     t.base,
     t.error,
+    t.unread,
   ]);
   TREE_TASK_SIGNATURE.set(t, signature);
   return signature;
@@ -484,8 +520,8 @@ export function TangWorksWorkbenchView() {
   const localTasksRef = useRef<Map<string, AgentTask>>(new Map());
   const refreshPromiseRef = useRef<Promise<WorkbenchSnapshot | null> | null>(null);
 
-  // 左侧三大折叠分区（文件夹 / 聊天 / 最近，已归档会话按开关原位展示，不再单独分区）+ 自定义分组 + 显示与归档生命周期配置
-  const [sectionsOpen, setSectionsOpen] = useState({ folders: true, chats: true, recent: true });
+  // 左侧四大折叠分区（置顶 / 文件夹 / 聊天 / 最近，已归档会话按开关原位展示）+ 自定义分组 + 显示与归档生命周期配置
+  const [sectionsOpen, setSectionsOpen] = useState({ pinned: true, folders: true, chats: true, recent: true });
   const customGroups = useWorkbenchGroups((s) => s.groups);
   const groupAssignments = useWorkbenchGroups((s) => s.assignments);
   const projectOrder = useWorkbenchGroups((s) => s.projectOrder);
@@ -535,12 +571,12 @@ export function TangWorksWorkbenchView() {
   const setRightInspectorOpen = useWorkbenchGroups((s) => s.setRightInspectorOpen);
   const setRightInspectorWidth = useWorkbenchGroups((s) => s.setRightInspectorWidth);
   const tabMultipleRows = useWorkbenchGroups((s) => s.tabMultipleRows);
-  const tabFixedWidth = useWorkbenchGroups((s) => s.tabFixedWidth);
+  const tabWidthMode = useWorkbenchGroups((s) => s.tabWidthMode);
   // The tab strip inherits the editor setting until the workbench overrides it, so the
   // toggle must flip the value actually in effect, not `null` read as false.
   const editorTabMultipleRows = useEditorPrefs().tabs.multipleRows;
   const setTabMultipleRows = useWorkbenchGroups((s) => s.setTabMultipleRows);
-  const setTabFixedWidth = useWorkbenchGroups((s) => s.setTabFixedWidth);
+  const setTabWidthMode = useWorkbenchGroups((s) => s.setTabWidthMode);
   const sectionOrder = useWorkbenchGroups((s) => s.sectionOrder);
   const hiddenSections = useWorkbenchGroups((s) => s.hiddenSections);
   const hiddenNavActions = useWorkbenchGroups((s) => s.hiddenNavActions);
@@ -592,11 +628,38 @@ export function TangWorksWorkbenchView() {
   useLayoutEffect(() => {
     const grid = gridRef.current;
     if (!grid) return;
+    // 左侧展开时去掉左侧导轨，以「工作区」浮岛整块为主体；收起后平滑过渡为与右侧导轨完全一致的图标栏
+    grid.style.setProperty(
+      "--wb-left-rail",
+      leftSidebarOpen
+        ? "var(--island-gap)"
+        : "calc(var(--stripe-icon-button) + var(--stripe-outer-padding, 4px) + var(--island-gap))",
+    );
     grid.style.setProperty("--wb-left", leftSidebarOpen ? `${leftSidebarWidth}px` : "0px");
     grid.style.setProperty("--wb-gap-left", leftSidebarOpen ? "var(--island-gap)" : "0px");
     grid.style.setProperty("--wb-right", rightInspectorOpen ? `${rightInspectorWidth}px` : "0px");
     grid.style.setProperty("--wb-gap-right", rightInspectorOpen ? "var(--island-gap)" : "0px");
   }, [leftSidebarOpen, leftSidebarWidth, rightInspectorOpen, rightInspectorWidth]);
+
+  // 记录双击 Tab 栏收起两侧前的左右边栏展开状态，再次双击时精准恢复原布局
+  const savedSidebarsRef = useRef<{ left: boolean; right: boolean } | null>(null);
+  const handleTabBarDoubleClick = useCallback(
+    (e: ReactMouseEvent<HTMLDivElement>) => {
+      const target = e.target as HTMLElement | null;
+      // 忽略关闭按钮、右侧操作图标按钮、输入框等交互控件上的快速双击
+      if (target?.closest("[data-tab-close], button[aria-haspopup], input")) return;
+      if (leftSidebarOpen || rightInspectorOpen) {
+        savedSidebarsRef.current = { left: leftSidebarOpen, right: rightInspectorOpen };
+        if (leftSidebarOpen) setLeftSidebarOpen(false);
+        if (rightInspectorOpen) setRightInspectorOpen(false);
+      } else {
+        const prev = savedSidebarsRef.current ?? { left: true, right: true };
+        setLeftSidebarOpen(prev.left);
+        setRightInspectorOpen(prev.right);
+      }
+    },
+    [leftSidebarOpen, rightInspectorOpen, setLeftSidebarOpen, setRightInspectorOpen],
+  );
 
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
@@ -621,6 +684,10 @@ export function TangWorksWorkbenchView() {
   // 联合空间（虚拟聚合项目）创建/编辑弹窗状态
   const [linkedModalOpen, setLinkedModalOpen] = useState(false);
   const [linkedModalTarget, setLinkedModalTarget] = useState<LinkedWorkspaceEditTarget | null>(null);
+  const [linkedModalPreset, setLinkedModalPreset] = useState<{
+    memberPaths?: string[];
+    groupId?: string | null;
+  } | null>(null);
   const suppressNextClickRef = useRef(false);
 
   // 会话内「切换分支 / 引入已有工作树 / 新建分支或工作树」浮层状态（对齐 Codeg BranchDropdown）
@@ -1252,8 +1319,8 @@ export function TangWorksWorkbenchView() {
     visibleProjects,
   ]);
 
-  /** Codeg「最近」分区：跨全部项目与 Worktree 最近 N 条会话（按配置决定是否包含已归档会话） */
-  const recentTimeline = useMemo(() => {
+  /** 跨全部项目与 Worktree 汇总置顶会话与最近 N 条会话（置顶单独成顶级分区，不受最近条数上限截断） */
+  const timelineData = useMemo(() => {
     const q = treeQuery.trim().toLowerCase();
     type RecentItem =
       | {
@@ -1320,17 +1387,15 @@ export function TangWorksWorkbenchView() {
         }
       }
     }
-    const sorted = items
-      .filter((it) => !q || it.title.toLowerCase().includes(q) || it.projectLabel.toLowerCase().includes(q))
-      .sort((a, b) => {
-        const ra = pinnedRankMap.get(a.key);
-        const rb = pinnedRankMap.get(b.key);
-        if (ra !== undefined && rb !== undefined) return ra - rb;
-        if (ra !== undefined) return -1;
-        if (rb !== undefined) return 1;
-        return b.updatedMs - a.updatedMs;
-      });
-    return !q && recentSessionLimit > 0 ? sorted.slice(0, recentSessionLimit) : sorted;
+    const filtered = items.filter(
+      (it) => !q || it.title.toLowerCase().includes(q) || it.projectLabel.toLowerCase().includes(q),
+    );
+    const pinned = filtered
+      .filter((it) => pinnedRankMap.has(it.key))
+      .sort((a, b) => (pinnedRankMap.get(a.key) ?? 0) - (pinnedRankMap.get(b.key) ?? 0));
+    const recentSorted = [...filtered].sort((a, b) => b.updatedMs - a.updatedMs);
+    const recent = !q && recentSessionLimit > 0 ? recentSorted.slice(0, recentSessionLimit) : recentSorted;
+    return { pinned, recent };
   }, [
     allTasks,
     archivedExtSet,
@@ -1343,20 +1408,21 @@ export function TangWorksWorkbenchView() {
     visibleProjects,
   ]);
 
-  /** 按 Codeg 时间段分组的「最近」时间线（置顶会话单独排在最上方「置顶」分组） */
+  const pinnedTimeline = timelineData.pinned;
+  const recentTimeline = timelineData.recent;
+
+  /** 按 Codeg 时间段分组的「最近」时间线（置顶已提升为独立顶级分区，不再混在最近里面） */
   const recentTimeGroups = useMemo(() => {
-    const order: TimeBucketKey[] = ["pinned", "inProgress", "today", "yesterday", "last7Days", "last30Days", "older"];
+    const order: TimeBucketKey[] = ["inProgress", "today", "yesterday", "last7Days", "last30Days", "older"];
     const map = new Map<TimeBucketKey, typeof recentTimeline>();
     for (const item of recentTimeline) {
-      const b: TimeBucketKey = pinnedRankMap.has(item.key)
-        ? "pinned"
-        : classifyTimeBucket(item.updatedMs, item.busy, nowAnchorMs);
+      const b: TimeBucketKey = classifyTimeBucket(item.updatedMs, item.busy, nowAnchorMs);
       const arr = map.get(b) ?? [];
       arr.push(item);
       map.set(b, arr);
     }
     return order.filter((k) => (map.get(k)?.length ?? 0) > 0).map((k) => ({ key: k, items: map.get(k)! }));
-  }, [nowAnchorMs, pinnedRankMap, recentTimeline]);
+  }, [nowAnchorMs, recentTimeline]);
 
   /** 当前活跃会话上下文（所属项目、所属工作树、分支） */
   const activeTaskId =
@@ -1368,6 +1434,28 @@ export function TangWorksWorkbenchView() {
     if (!activeTaskId) return null;
     return allTasks.find((t) => t.id === activeTaskId) ?? null;
   }, [activeTaskId, allTasks]);
+
+  // 当前正在查看的会话若仍带未读标记（例如刚完成回复或从跨项目快照切入），立即同步 store 与后端标为已读
+  useEffect(() => {
+    if (!activeTaskId || !activeTask?.unread) return;
+    setTasksUnread([activeTaskId], false);
+    if (isTauri()) {
+      void commands
+        .agentMarkRead?.(activeTaskId)
+        ?.then(() => {
+          setSnapshot((prev) => {
+            if (!prev || !prev.tasks.some((t) => t.id === activeTaskId && t.unread)) return prev;
+            const next: WorkbenchSnapshot = {
+              ...prev,
+              tasks: prev.tasks.map((t) => (t.id === activeTaskId ? { ...t, unread: false } : t)),
+            };
+            writeWorkbenchCache(next);
+            return next;
+          });
+        })
+        .catch(() => {});
+    }
+  }, [activeTaskId, activeTask?.unread]);
 
   // 在工作台切换到任意会话查看时，立即将其标记为已读/已审查，同步从桌宠「智能体动态」清除
   useEffect(() => {
@@ -1804,6 +1892,19 @@ export function TangWorksWorkbenchView() {
     localTasksRef.current.set(current.id, current);
     // 先把任务同步注入 OpenIDEA 原生 useAgents store，确保 SessionEditor 立即渲染完整对话历史而非空状态
     await executeAction("agents.adoptTask", { task: current });
+    if (current.unread) {
+      setTasksUnread([current.id], false);
+      if (isTauri()) void commands.agentMarkRead?.(current.id)?.catch(() => {});
+      setSnapshot((prev) => {
+        if (!prev || !prev.tasks.some((t) => t.id === current.id && t.unread)) return prev;
+        const next: WorkbenchSnapshot = {
+          ...prev,
+          tasks: prev.tasks.map((t) => (t.id === current.id ? { ...t, unread: false } : t)),
+        };
+        writeWorkbenchCache(next);
+        return next;
+      });
+    }
     if (current.cwd || current.projectRoot) {
       setTargetWorkspace(current.cwd || current.projectRoot || null, current.branch || current.base || null);
     }
@@ -2505,8 +2606,6 @@ export function TangWorksWorkbenchView() {
 
   const timeBucketTitle = (bucket: TimeBucketKey): string => {
     switch (bucket) {
-      case "pinned":
-        return tx("Pinned");
       case "inProgress":
         return tx("In progress");
       case "today":
@@ -2610,9 +2709,10 @@ export function TangWorksWorkbenchView() {
     }
   };
 
-  /** 打开「新建联合空间」弹窗 */
-  const openCreateLinkedWorkspace = () => {
+  /** 打开「新建联合空间」弹窗（支持从分组、目录或工作树右键预选成员与所属分组） */
+  const openCreateLinkedWorkspace = (preset?: { memberPaths?: string[]; groupId?: string | null }) => {
     setLinkedModalTarget(null);
+    setLinkedModalPreset(preset ?? null);
     setLinkedModalOpen(true);
   };
 
@@ -2626,6 +2726,7 @@ export function TangWorksWorkbenchView() {
       memberPaths: proj.linkedMembers.map((m) => m.sourcePath),
       customPrompt: proj.linkedPrompt ?? "",
     });
+    setLinkedModalPreset({ groupId: groupAssignments[normPath(proj.path)] ?? null });
     setLinkedModalOpen(true);
   };
 
@@ -2636,6 +2737,7 @@ export function TangWorksWorkbenchView() {
     baseDir: string | null;
     memberPaths: string[];
     customPrompt: string | null;
+    groupId: string | null;
   }) => {
     const next = payload.id
       ? await call(
@@ -2657,7 +2759,12 @@ export function TangWorksWorkbenchView() {
     );
     if (matched) {
       unhideProject(matched.path);
-      setCollapsed((prev) => ({ ...prev, [`p:${matched.path}`]: false }));
+      assignProject(matched.path, payload.groupId ?? null);
+      if (payload.groupId) {
+        setCollapsed((prev) => ({ ...prev, [`g:${payload.groupId}`]: false, [`p:${matched.path}`]: false }));
+      } else {
+        setCollapsed((prev) => ({ ...prev, [`p:${matched.path}`]: false }));
+      }
       setJustAddedPath(normPath(matched.path));
     }
     setFolderNotice(`${payload.id ? tx("Updated linked workspace") : tx("Created linked workspace")}: ${payload.name}`);
@@ -2789,7 +2896,19 @@ export function TangWorksWorkbenchView() {
                 ] satisfies MenuItem[])
               : []),
           ] satisfies MenuItem[])
-        : []),
+        : ([
+            {
+              id: "proj-new-linked-workspace",
+              label: tx("New Linked Workspace…"),
+              verbatim: true,
+              icon: "layers",
+              run: () =>
+                openCreateLinkedWorkspace({
+                  memberPaths: [proj.path],
+                  groupId: groupAssignments[pKey] ?? null,
+                }),
+            },
+          ] satisfies MenuItem[])),
       {
         id: "proj-open-tree",
         label: tx("View Project Tree"),
@@ -2872,6 +2991,17 @@ export function TangWorksWorkbenchView() {
         run: () => void openInNewEditorWindow(wt.path),
       },
       {
+        id: "wt-new-linked-workspace",
+        label: tx("New Linked Workspace…"),
+        verbatim: true,
+        icon: "layers",
+        run: () =>
+          openCreateLinkedWorkspace({
+            memberPaths: [wt.path],
+            groupId: groupAssignments[normPath(proj.path)] ?? null,
+          }),
+      },
+      {
         id: "wt-import-sessions",
         label: tx("Import Sessions from Here…"),
         verbatim: true,
@@ -2912,6 +3042,13 @@ export function TangWorksWorkbenchView() {
         verbatim: true,
         icon: "plus",
         run: () => void handleAddFolder(groupId),
+      },
+      {
+        id: "grp-new-linked-workspace",
+        label: tx("New Linked Workspace…"),
+        verbatim: true,
+        icon: "layers",
+        run: () => openCreateLinkedWorkspace({ groupId }),
       },
       { kind: "separator" },
       {
@@ -2968,6 +3105,22 @@ export function TangWorksWorkbenchView() {
   const selectAgentTab = (input: EditorInput) => {
     setActiveCanvas(input);
     lastSeenActiveKeyRef.current = input.key;
+    if (input.kind === AGENT_SESSION_KIND || input.kind === AGENT_CHANGES_KIND) {
+      const taskId = (input.data as { task?: string } | undefined)?.task;
+      if (taskId) {
+        setTasksUnread([taskId], false);
+        if (isTauri()) void commands.agentMarkRead?.(taskId)?.catch(() => {});
+        setSnapshot((prev) => {
+          if (!prev || !prev.tasks.some((t) => t.id === taskId && t.unread)) return prev;
+          const next: WorkbenchSnapshot = {
+            ...prev,
+            tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, unread: false } : t)),
+          };
+          writeWorkbenchCache(next);
+          return next;
+        });
+      }
+    }
     void maybeEditorService()?.openInput(input, { focus: true });
   };
 
@@ -3420,14 +3573,20 @@ export function TangWorksWorkbenchView() {
 
   return (
     <div ref={gridRef} className={styles.workbench} onKeyDownCapture={onWorkbenchKeyDown}>
-      {/* 最左侧垂直工具导轨（对称右侧 Stripe：一键收起/展开左侧工作区 + 快捷入口） */}
-      <nav className={styles.leftRail} aria-label={tx("Workspace navigation")}>
+      {/* 左侧折叠导轨：仅在工作区收起后显现，与最右侧工具导轨风格完全对称 */}
+      <nav
+        className={styles.leftRail}
+        data-hidden={leftSidebarOpen || undefined}
+        aria-hidden={leftSidebarOpen}
+        aria-label={tx("Workspace navigation")}
+      >
         <button
           type="button"
           className={clsx(styles.railBtn, leftSidebarOpen && styles.railBtnActive)}
           title={tx("Workspace")}
           aria-label={tx("Workspace")}
           aria-pressed={leftSidebarOpen}
+          tabIndex={leftSidebarOpen ? -1 : 0}
           onClick={() => setLeftSidebarOpen(!leftSidebarOpen)}
         >
           <Icon name="toolwindow-agents" size={18} />
@@ -3438,6 +3597,7 @@ export function TangWorksWorkbenchView() {
           className={clsx(styles.railBtn, activeCanvas.key === AGENT_HOME_KEY && styles.railBtnActive)}
           title={tx("New Conversation")}
           aria-label={tx("New Conversation")}
+          tabIndex={leftSidebarOpen ? -1 : 0}
           onClick={() => startNewSessionAt(standaloneChatRoot ?? targetProjectRoot ?? project?.root ?? null, null)}
         >
           <Icon name="plus" size={17} />
@@ -3447,6 +3607,7 @@ export function TangWorksWorkbenchView() {
           className={clsx(styles.railBtn, activeCanvas.key === AGENT_AUTOMATIONS_KEY && styles.railBtnActive)}
           title={tx("Automations")}
           aria-label={tx("Automations")}
+          tabIndex={leftSidebarOpen ? -1 : 0}
           onClick={openAutomationsCanvas}
         >
           <Icon name="history" size={17} />
@@ -3456,16 +3617,18 @@ export function TangWorksWorkbenchView() {
           className={clsx(styles.railBtn, activeCanvas.key === CODEG_AGENTS_KEY && styles.railBtnActive)}
           title={tx("Agents")}
           aria-label={tx("Agents")}
+          tabIndex={leftSidebarOpen ? -1 : 0}
           onClick={openCodegAgentsHub}
         >
           <Icon name="settings" size={17} />
         </button>
       </nav>
 
-      {/* 左浮岛：支持顶部按钮一键收起、右侧边框拖拽调宽 + 导航与项目树 */}
+      {/* 左浮岛：默认以工作区整块为主体，支持平滑收起/展开动画与右侧边框拖拽调宽 */}
       <aside
         className={clsx(styles.island, styles.leftSidebar)}
-        hidden={!leftSidebarOpen}
+        data-collapsed={!leftSidebarOpen || undefined}
+        aria-hidden={!leftSidebarOpen}
         aria-label={tx("Multi-Project Workspace Tree")}
       >
         <div className={styles.islandHeader}>
@@ -3723,7 +3886,15 @@ export function TangWorksWorkbenchView() {
                       className={clsx(styles.limitChip, visible && styles.limitChipActive)}
                       onClick={() => toggleSectionHidden(secId)}
                     >
-                      {secId === "folders" ? <T>Folders</T> : secId === "chats" ? <T>Chats</T> : <T>Recent</T>}
+                      {secId === "pinned" ? (
+                        <T>Pinned</T>
+                      ) : secId === "folders" ? (
+                        <T>Folders</T>
+                      ) : secId === "chats" ? (
+                        <T>Chats</T>
+                      ) : (
+                        <T>Recent</T>
+                      )}
                     </button>
                   );
                 })}
@@ -3732,13 +3903,18 @@ export function TangWorksWorkbenchView() {
                 <span>
                   <T>Tab width</T>
                 </span>
-                <button
-                  type="button"
-                  className={clsx(styles.limitChip, tabFixedWidth && styles.limitChipActive)}
-                  onClick={() => setTabFixedWidth(!tabFixedWidth)}
-                >
-                  {tabFixedWidth ? <T>Fixed width</T> : <T>Full name</T>}
-                </button>
+              </div>
+              <div className={styles.limitPresets}>
+                {(["maxWidth", "fixed", "full"] as const).map((mode) => (
+                  <button
+                    key={`tab-width-${mode}`}
+                    type="button"
+                    className={clsx(styles.limitChip, tabWidthMode === mode && styles.limitChipActive)}
+                    onClick={() => setTabWidthMode(mode)}
+                  >
+                    {mode === "maxWidth" ? <T>Max width</T> : mode === "fixed" ? <T>Fixed width</T> : <T>Full name</T>}
+                  </button>
+                ))}
               </div>
               <div className={styles.limitCustomRow}>
                 <span>
@@ -3868,6 +4044,156 @@ export function TangWorksWorkbenchView() {
             .filter((secId) => !hiddenSectionSet.has(secId))
             .map((secId) => {
               const secDropPlace = sectionDropTarget?.id === secId ? sectionDropTarget.place : null;
+              if (secId === "pinned") {
+                return (
+                  <div key="section-pinned">
+                    {/* 顶级分区：置顶（与文件夹 / 聊天 / 最近同级，支持拖拽排序与折叠隐藏） */}
+                    <div
+                      data-drop-section="pinned"
+                      className={clsx(
+                        styles.sectionBar,
+                        secDropPlace === "before" && styles.dropInsertBefore,
+                        secDropPlace === "after" && styles.dropInsertAfter,
+                      )}
+                      onPointerDown={(e) => startPointerDrag(e, { kind: "section", id: "pinned" }, tx("Pinned"))}
+                    >
+                      <button
+                        type="button"
+                        className={styles.sectionToggleBtn}
+                        onClick={() => {
+                          if (suppressNextClickRef.current) return;
+                          setSectionsOpen((s) => ({ ...s, pinned: !s.pinned }));
+                        }}
+                      >
+                        <Icon name="pin" size={12} />
+                        <span>
+                          <T>Pinned</T>
+                        </span>
+                        {pinnedTimeline.length > 0 && <span className={styles.miniCount}>{pinnedTimeline.length}</span>}
+                        <Icon name={sectionsOpen.pinned ? "chevron-down" : "chevron-right"} size={12} />
+                      </button>
+                      <div className={styles.headerActions}>
+                        <IconButton
+                          icon="eye"
+                          title={tx("Hide Section")}
+                          onClick={() => toggleSectionHidden("pinned")}
+                        />
+                      </div>
+                    </div>
+
+                    {sectionsOpen.pinned && (
+                      <div className={styles.flatSectionList}>
+                        {pinnedTimeline.length === 0 ? (
+                          <div className={styles.emptyGroupHint}>
+                            <T>No pinned conversations</T>
+                          </div>
+                        ) : (
+                          pinnedTimeline.map((item) => {
+                            const isImporting = item.kind === "external" && importingId === item.extKey;
+                            const isActive = item.kind === "live" && activeTaskId === item.task.id;
+                            const liveTask = item.kind === "live" ? item.task : null;
+                            return (
+                              <div
+                                key={`pinned:${item.key}`}
+                                className={clsx(
+                                  styles.sessionRowWrap,
+                                  isActive && styles.sessionRowWrapActive,
+                                  item.archived && styles.archivedMeta,
+                                  liveTask && locateFlashId === liveTask.id && styles.sessionRowLocated,
+                                )}
+                                data-session-row={liveTask ? liveTask.id : undefined}
+                              >
+                                <button
+                                  type="button"
+                                  className={clsx(styles.sessionRow, isActive && styles.sessionRowActive)}
+                                  title={`${item.title}${item.projectLabel ? ` (${item.projectLabel})` : ""}`}
+                                  onClick={() =>
+                                    item.kind === "live"
+                                      ? void openLiveTask(item.task)
+                                      : void handleImportExternal(item.ext, item.worktreeRoot)
+                                  }
+                                  onContextMenu={(e) => {
+                                    if (item.kind === "live") showLiveTaskContextMenu(e, item.task);
+                                  }}
+                                >
+                                  {isImporting ? (
+                                    <Spinner size={12} />
+                                  ) : (
+                                    <Icon name={agentBrandIcon(item.provider)} size={13} />
+                                  )}
+                                  <span className={styles.sessionTitle}>{item.title}</span>
+                                  {item.archived && <span className={styles.pill}>{tx("Archived")}</span>}
+                                  {liveTask?.status === "needsInput" ? (
+                                    <span className={styles.sessionActivity} title={tx("Waiting for your input")}>
+                                      <span className={clsx(styles.sessionDot, styles.sessionDot_warn)} />
+                                    </span>
+                                  ) : item.busy ? (
+                                    <span className={styles.sessionActivity} title={tx("Running")}>
+                                      <Spinner size={10} />
+                                    </span>
+                                  ) : liveTask?.status === "failed" && liveTask.unread ? (
+                                    <span className={styles.sessionActivity} title={tx("Failed")}>
+                                      <span className={clsx(styles.sessionDot, styles.sessionDot_danger)} />
+                                    </span>
+                                  ) : liveTask?.unread ? (
+                                    <span className={styles.sessionActivity} title={tx("Unread")}>
+                                      <span className={clsx(styles.sessionDot, styles.sessionDot_unread)} />
+                                    </span>
+                                  ) : null}
+                                  {item.projectLabel && (
+                                    <span className={styles.recentProjectTag}>{item.projectLabel}</span>
+                                  )}
+                                  <span className={styles.sessionAge}>{shortAge(item.updatedMs)}</span>
+                                </button>
+                                <div className={styles.rowHoverActions}>
+                                  <IconButton
+                                    icon="pin"
+                                    className={styles.pinActionActive}
+                                    title={tx("Unpin Conversation")}
+                                    onClick={() => togglePinSession(item.key)}
+                                  />
+                                  {item.archived ? (
+                                    <>
+                                      <IconButton
+                                        icon="undo"
+                                        title={tx("Unarchive Conversation")}
+                                        onClick={() =>
+                                          item.kind === "live"
+                                            ? void handleUnarchiveLiveTask(item.task)
+                                            : handleUnarchiveExternal(item.extKey)
+                                        }
+                                      />
+                                      <IconButton
+                                        icon="close"
+                                        title={tx("Delete Archived Conversation")}
+                                        onClick={() =>
+                                          item.kind === "live"
+                                            ? void handleDeleteArchivedLiveTask(item.task)
+                                            : handleDeleteArchivedExternal(item.extKey)
+                                        }
+                                      />
+                                    </>
+                                  ) : (
+                                    <IconButton
+                                      icon="archive"
+                                      title={tx("Archive Conversation")}
+                                      onClick={() =>
+                                        item.kind === "live"
+                                          ? void handleArchiveLiveTask(item.task)
+                                          : handleArchiveExternal(item.ext)
+                                      }
+                                    />
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
               if (secId === "folders") {
                 return (
                   <div key="section-folders">
@@ -3940,22 +4266,30 @@ export function TangWorksWorkbenchView() {
                             projectDropTarget && normPath(projectDropTarget.path) === normPath(proj.path)
                               ? projectDropTarget.place
                               : null;
-                          // 统计该项目下所有工作树中正在进行的会话数，冒泡到顶层项目行显示脉冲动画
-                          const projRunningCount = worktrees.reduce(
-                            (sum, w) =>
-                              sum +
-                              w.liveTasks.filter(
-                                (t) => t.status === "running" || t.status === "starting" || t.status === "needsInput",
-                              ).length,
-                            0,
-                          );
+                          // 方案 D：汇总该项目下所有工作树的活跃/未读状态（展开亮左侧光轨、折叠显左侧呼吸条+右侧胶囊）
+                          const projActivity = summarizeTasksActivity(worktrees.flatMap((w) => w.liveTasks));
                           return (
                             <div key={projKey} className={indented ? styles.projectBlock : styles.topLevelProjectBlock}>
+                              {!projClosed && projActivity.primary && (
+                                <span
+                                  className={clsx(
+                                    styles.activityRail,
+                                    indented && styles.activityRailIndented,
+                                    styles[`activityRail_${projActivity.primary}` as keyof typeof styles],
+                                  )}
+                                  aria-hidden="true"
+                                />
+                              )}
                               <div
                                 data-drop-project={proj.path}
                                 data-project-group={assignedGroupId}
                                 className={clsx(
                                   styles.treeRow,
+                                  projClosed &&
+                                    projActivity.primary && [
+                                      styles.railCollapsed,
+                                      styles[`railCollapsed_${projActivity.primary}` as keyof typeof styles],
+                                    ],
                                   isJustAdded && styles.justAddedRow,
                                   projDropPlace === "before" && styles.dropInsertBefore,
                                   projDropPlace === "after" && styles.dropInsertAfter,
@@ -4002,14 +4336,42 @@ export function TangWorksWorkbenchView() {
                                       {proj.linkedMembers.length}
                                     </span>
                                   )}
-                                  {projRunningCount > 0 && (
+                                  {projClosed && projActivity.primary && (
                                     <span
-                                      className={styles.runningBubble}
-                                      title={tx("Running")}
-                                      aria-label={`${projRunningCount} ${tx("Running")}`}
+                                      className={clsx(
+                                        styles.activityPill,
+                                        styles[`activityPill_${projActivity.primary}` as keyof typeof styles],
+                                      )}
+                                      title={
+                                        projActivity.primary === "warn"
+                                          ? tx("Waiting for your input")
+                                          : projActivity.primary === "running"
+                                            ? tx("Running")
+                                            : projActivity.primary === "danger"
+                                              ? tx("Failed")
+                                              : tx("Unread")
+                                      }
                                     >
-                                      <span className={styles.runningPulseDot} aria-hidden="true" />
-                                      <Spinner size={10} />
+                                      {projActivity.primary === "running" ? (
+                                        <Spinner size={9} />
+                                      ) : (
+                                        <span
+                                          className={clsx(
+                                            styles.sessionDot,
+                                            styles[`sessionDot_${projActivity.primary}` as keyof typeof styles],
+                                          )}
+                                          aria-hidden="true"
+                                        />
+                                      )}
+                                      <span>
+                                        {projActivity.primary === "warn"
+                                          ? projActivity.warn
+                                          : projActivity.primary === "running"
+                                            ? projActivity.running
+                                            : projActivity.primary === "danger"
+                                              ? projActivity.failed
+                                              : projActivity.unread}
+                                      </span>
                                     </span>
                                   )}
                                   {!proj.isLinkedWorkspace && worktrees.length > 1 && (
@@ -4063,17 +4425,29 @@ export function TangWorksWorkbenchView() {
                                       ? `${wt.name} [ root ]`
                                       : wt.name;
                                   const sessCount = liveTasks.length + extSessions.length;
-                                  const wtRunningCount = liveTasks.filter(
-                                    (t) =>
-                                      t.status === "running" || t.status === "starting" || t.status === "needsInput",
-                                  ).length;
+                                  const wtActivity = summarizeTasksActivity(liveTasks);
 
                                   return (
                                     <div key={wtKey} className={styles.worktreeBlock}>
+                                      {!hideWorktreeRow && !wtClosed && wtActivity.primary && (
+                                        <span
+                                          className={clsx(
+                                            styles.activityRail,
+                                            styles.activityRailWorktree,
+                                            styles[`activityRail_${wtActivity.primary}` as keyof typeof styles],
+                                          )}
+                                          aria-hidden="true"
+                                        />
+                                      )}
                                       {!hideWorktreeRow && (
                                         <div
                                           className={clsx(
                                             styles.treeRow,
+                                            wtClosed &&
+                                              wtActivity.primary && [
+                                                styles.railCollapsed,
+                                                styles[`railCollapsed_${wtActivity.primary}` as keyof typeof styles],
+                                              ],
                                             isSelectedTarget && styles.treeRowSelected,
                                             isWtJustAdded && styles.justAddedRow,
                                           )}
@@ -4092,10 +4466,42 @@ export function TangWorksWorkbenchView() {
                                               size={13}
                                             />
                                             <span className={styles.wtLabel}>{wtDisplay}</span>
-                                            {wtRunningCount > 0 && (
-                                              <span className={styles.runningBubble} title={tx("Running")}>
-                                                <span className={styles.runningPulseDot} aria-hidden="true" />
-                                                <Spinner size={10} />
+                                            {wtClosed && wtActivity.primary && (
+                                              <span
+                                                className={clsx(
+                                                  styles.activityPill,
+                                                  styles[`activityPill_${wtActivity.primary}` as keyof typeof styles],
+                                                )}
+                                                title={
+                                                  wtActivity.primary === "warn"
+                                                    ? tx("Waiting for your input")
+                                                    : wtActivity.primary === "running"
+                                                      ? tx("Running")
+                                                      : wtActivity.primary === "danger"
+                                                        ? tx("Failed")
+                                                        : tx("Unread")
+                                                }
+                                              >
+                                                {wtActivity.primary === "running" ? (
+                                                  <Spinner size={9} />
+                                                ) : (
+                                                  <span
+                                                    className={clsx(
+                                                      styles.sessionDot,
+                                                      styles[`sessionDot_${wtActivity.primary}` as keyof typeof styles],
+                                                    )}
+                                                    aria-hidden="true"
+                                                  />
+                                                )}
+                                                <span>
+                                                  {wtActivity.primary === "warn"
+                                                    ? wtActivity.warn
+                                                    : wtActivity.primary === "running"
+                                                      ? wtActivity.running
+                                                      : wtActivity.primary === "danger"
+                                                        ? wtActivity.failed
+                                                        : wtActivity.unread}
+                                                </span>
                                               </span>
                                             )}
                                             {sessCount > 0 && <span className={styles.miniCount}>{sessCount}</span>}
@@ -4246,13 +4652,33 @@ export function TangWorksWorkbenchView() {
                                                         {tx("Deleted")}
                                                       </span>
                                                     )}
-                                                    {/* 与分组 / 项目 / 工作树行保持统一的进行中脉冲圆点 + 旋转环 */}
-                                                    {busy && (
-                                                      <span className={styles.runningBubble} title={tx("Running")}>
-                                                        <span className={styles.runningPulseDot} aria-hidden="true" />
+                                                    {/* 方案 D：会话行单态状态指示（不再同时出现双圆点） */}
+                                                    {task.status === "needsInput" ? (
+                                                      <span
+                                                        className={styles.sessionActivity}
+                                                        title={tx("Waiting for your input")}
+                                                      >
+                                                        <span
+                                                          className={clsx(styles.sessionDot, styles.sessionDot_warn)}
+                                                        />
+                                                      </span>
+                                                    ) : busy ? (
+                                                      <span className={styles.sessionActivity} title={tx("Running")}>
                                                         <Spinner size={10} />
                                                       </span>
-                                                    )}
+                                                    ) : task.status === "failed" && task.unread ? (
+                                                      <span className={styles.sessionActivity} title={tx("Failed")}>
+                                                        <span
+                                                          className={clsx(styles.sessionDot, styles.sessionDot_danger)}
+                                                        />
+                                                      </span>
+                                                    ) : task.unread ? (
+                                                      <span className={styles.sessionActivity} title={tx("Unread")}>
+                                                        <span
+                                                          className={clsx(styles.sessionDot, styles.sessionDot_unread)}
+                                                        />
+                                                      </span>
+                                                    ) : null}
                                                     <span className={styles.sessionAge}>
                                                       {shortAge(task.updatedMs)}
                                                     </span>
@@ -4508,22 +4934,9 @@ export function TangWorksWorkbenchView() {
                                   const groupClosed = !!collapsed[groupKey];
                                   const isDropHere = dropTargetKey === groupKey;
                                   const grpColor = groupColors[bucket.id] ?? null;
-                                  // 冒泡统计该自定义分组下所有项目中正在运行的会话总数
-                                  const groupRunningCount = bucket.entries.reduce(
-                                    (total, entry) =>
-                                      total +
-                                      entry.worktrees.reduce(
-                                        (wSum, w) =>
-                                          wSum +
-                                          w.liveTasks.filter(
-                                            (t) =>
-                                              t.status === "running" ||
-                                              t.status === "starting" ||
-                                              t.status === "needsInput",
-                                          ).length,
-                                        0,
-                                      ),
-                                    0,
+                                  // 方案 D：汇总该自定义分组下所有项目的活跃/未读状态（展开亮光轨、折叠显左侧呼吸条+右侧胶囊）
+                                  const groupActivity = summarizeTasksActivity(
+                                    bucket.entries.flatMap((entry) => entry.worktrees.flatMap((w) => w.liveTasks)),
                                   );
                                   return (
                                     <div
@@ -4531,9 +4944,23 @@ export function TangWorksWorkbenchView() {
                                       data-drop-group={groupKey}
                                       className={clsx(styles.groupBlock, isDropHere && styles.dropTarget)}
                                     >
+                                      {!groupClosed && groupActivity.primary && (
+                                        <span
+                                          className={clsx(
+                                            styles.activityRail,
+                                            styles[`activityRail_${groupActivity.primary}` as keyof typeof styles],
+                                          )}
+                                          aria-hidden="true"
+                                        />
+                                      )}
                                       <div
                                         className={clsx(
                                           styles.treeRow,
+                                          groupClosed &&
+                                            groupActivity.primary && [
+                                              styles.railCollapsed,
+                                              styles[`railCollapsed_${groupActivity.primary}` as keyof typeof styles],
+                                            ],
                                           grpColor && styles[`colorRow_${grpColor}` as keyof typeof styles],
                                         )}
                                         onPointerDown={(e) =>
@@ -4560,10 +4987,44 @@ export function TangWorksWorkbenchView() {
                                           )}
                                           <WorkbenchNodeIcon kind="group" open={!groupClosed} size={14} />
                                           <span className={styles.treeLabel}>{bucket.name}</span>
-                                          {groupRunningCount > 0 && (
-                                            <span className={styles.runningBubble} title={tx("Running")}>
-                                              <span className={styles.runningPulseDot} aria-hidden="true" />
-                                              <Spinner size={10} />
+                                          {groupClosed && groupActivity.primary && (
+                                            <span
+                                              className={clsx(
+                                                styles.activityPill,
+                                                styles[`activityPill_${groupActivity.primary}` as keyof typeof styles],
+                                              )}
+                                              title={
+                                                groupActivity.primary === "warn"
+                                                  ? tx("Waiting for your input")
+                                                  : groupActivity.primary === "running"
+                                                    ? tx("Running")
+                                                    : groupActivity.primary === "danger"
+                                                      ? tx("Failed")
+                                                      : tx("Unread")
+                                              }
+                                            >
+                                              {groupActivity.primary === "running" ? (
+                                                <Spinner size={9} />
+                                              ) : (
+                                                <span
+                                                  className={clsx(
+                                                    styles.sessionDot,
+                                                    styles[
+                                                      `sessionDot_${groupActivity.primary}` as keyof typeof styles
+                                                    ],
+                                                  )}
+                                                  aria-hidden="true"
+                                                />
+                                              )}
+                                              <span>
+                                                {groupActivity.primary === "warn"
+                                                  ? groupActivity.warn
+                                                  : groupActivity.primary === "running"
+                                                    ? groupActivity.running
+                                                    : groupActivity.primary === "danger"
+                                                      ? groupActivity.failed
+                                                      : groupActivity.unread}
+                                              </span>
                                             </span>
                                           )}
                                           <span className={styles.miniCount}>{bucket.entries.length}</span>
@@ -4680,13 +5141,24 @@ export function TangWorksWorkbenchView() {
                                   <span className={styles.sessionTitle}>{task.title}</span>
                                   {isPinned && <Icon name="pin" size={11} className={styles.pinnedIcon} />}
                                   {isArchived && <span className={styles.pill}>{tx("Archived")}</span>}
-                                  {/* 与分组 / 项目 / 工作树行保持统一的进行中脉冲圆点 + 旋转环 */}
-                                  {busy && (
-                                    <span className={styles.runningBubble} title={tx("Running")}>
-                                      <span className={styles.runningPulseDot} aria-hidden="true" />
+                                  {/* 方案 D：聊天会话行单态状态指示 */}
+                                  {task.status === "needsInput" ? (
+                                    <span className={styles.sessionActivity} title={tx("Waiting for your input")}>
+                                      <span className={clsx(styles.sessionDot, styles.sessionDot_warn)} />
+                                    </span>
+                                  ) : busy ? (
+                                    <span className={styles.sessionActivity} title={tx("Running")}>
                                       <Spinner size={10} />
                                     </span>
-                                  )}
+                                  ) : task.status === "failed" && task.unread ? (
+                                    <span className={styles.sessionActivity} title={tx("Failed")}>
+                                      <span className={clsx(styles.sessionDot, styles.sessionDot_danger)} />
+                                    </span>
+                                  ) : task.unread ? (
+                                    <span className={styles.sessionActivity} title={tx("Unread")}>
+                                      <span className={clsx(styles.sessionDot, styles.sessionDot_unread)} />
+                                    </span>
+                                  ) : null}
                                   <span className={styles.sessionAge}>{shortAge(task.updatedMs)}</span>
                                 </button>
                                 <div className={styles.rowHoverActions}>
@@ -5007,7 +5479,7 @@ export function TangWorksWorkbenchView() {
         className={clsx(styles.island, styles.centerIsland)}
         aria-label={tx("TangWorks Multi-Agent Workspace")}
       >
-        <div className={styles.centerTopBar}>
+        <div className={styles.centerTopBar} onDoubleClick={handleTabBarDoubleClick}>
           <div className={styles.centerTabZone}>
             <WorkbenchTabStrip
               workbenchKinds={WORKBENCH_CANVAS_KINDS}
@@ -5043,8 +5515,8 @@ export function TangWorksWorkbenchView() {
               }}
               multipleRows={tabMultipleRows ?? undefined}
               onToggleMultipleRows={() => setTabMultipleRows(!(tabMultipleRows ?? editorTabMultipleRows))}
-              fixedTabWidth={tabFixedWidth}
-              onToggleFixedTabWidth={() => setTabFixedWidth(!tabFixedWidth)}
+              tabWidthMode={tabWidthMode}
+              onChangeTabWidthMode={setTabWidthMode}
             />
           </div>
         </div>
@@ -5594,7 +6066,8 @@ export function TangWorksWorkbenchView() {
       {/* 右浮岛：对齐 Codeg 辅助面板（会话详情 / 文件树 / Git 变更 / 提交历史）+ 内置 IDE MCP */}
       <aside
         className={clsx(styles.island, styles.rightSidebar)}
-        hidden={!rightInspectorOpen}
+        data-collapsed={!rightInspectorOpen || undefined}
+        aria-hidden={!rightInspectorOpen}
         aria-label={tx("Workbench Inspector")}
       >
         <div className={styles.islandHeader}>
@@ -5987,6 +6460,9 @@ export function TangWorksWorkbenchView() {
       <LinkedWorkspaceModal
         open={linkedModalOpen}
         target={linkedModalTarget}
+        initialMemberPaths={linkedModalPreset?.memberPaths}
+        initialGroupId={linkedModalPreset?.groupId ?? null}
+        groups={customGroups}
         availableProjects={visibleProjects}
         onClose={() => setLinkedModalOpen(false)}
         onSubmit={handleSaveLinkedWorkspace}

@@ -309,10 +309,14 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
   }, [activeLogs.length]);
 
   const appendLog = (id: string, line: string) => {
-    setInstallLogs((prev) => ({
-      ...prev,
-      [id]: [...(prev[id] ?? []), line],
-    }));
+    setInstallLogs((prev) => {
+      const list = prev[id] ?? [];
+      // 连续的下载进度行原地刷新（类似终端进度条），避免大量 [progress] 刷屏，同时实时展示下载字节/百分比
+      if (line.startsWith("[progress] ") && list.length > 0 && list[list.length - 1]!.startsWith("[progress] ")) {
+        return { ...prev, [id]: [...list.slice(0, -1), line] };
+      }
+      return { ...prev, [id]: [...list, line] };
+    });
   };
 
   /** 统一一键安装入口：内置 npm 流式安装 / ACP Registry 流式安装 */
@@ -329,7 +333,14 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     }));
 
     try {
-      if (p.cliInstallCommand || p.distribution === "binary" || p.distribution === "uvx") {
+      const guide = getCodegInstallGuide(p.id);
+      if (
+        p.cliInstallCommand ||
+        p.distribution === "binary" ||
+        p.distribution === "uvx" ||
+        p.distribution === "system" ||
+        guide?.command
+      ) {
         const onLog = new Channel<string>();
         onLog.onmessage = (line) => appendLog(p.id, line);
         const res = await call(commands.agentCliInstallStreamed(p.id, req, onLog));
@@ -602,9 +613,13 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
   const selectedInstallStatus = selected ? installStatus[selected.id] : undefined;
   const panel = selected ? agentPanel(selected.id) : null;
   const checks = selectedPreflight?.checks ?? [];
-  const hasAutoInstall =
-    Boolean(selected?.cliInstallCommand || selectedReg || selected?.distribution === "uvx") ||
-    (selected?.distribution === "binary" && selected.id !== "cursor" && selected.id !== "antigravity");
+  const hasAutoInstall = Boolean(
+    selected?.cliInstallCommand ||
+    selectedReg ||
+    selected?.distribution === "uvx" ||
+    selected?.distribution === "binary" ||
+    selectedGuide?.command,
+  );
   const canUpgrade = selectedUpdate?.status === "available" || selectedUpdate?.status === "permission";
 
   const versionSummaryText = () => {
@@ -927,35 +942,38 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                                   <T>Upgrade</T>
                                 </Button>
                               )}
-                              {!selected.installed &&
-                                (hasAutoInstall ? (
-                                  installingId === selected.id ? (
-                                    <Button size="small" onClick={handleCancelInstall}>
-                                      <T>Cancel</T>
-                                    </Button>
-                                  ) : (
+                              {!selected.installed && (
+                                <>
+                                  {hasAutoInstall &&
+                                    (installingId === selected.id ? (
+                                      <Button size="small" onClick={handleCancelInstall}>
+                                        <T>Cancel</T>
+                                      </Button>
+                                    ) : (
+                                      <Button
+                                        size="small"
+                                        variant="primary"
+                                        disabled={installingId !== null}
+                                        onClick={() => void handleStreamedInstall(selected)}
+                                      >
+                                        <Icon name="download" size={12} />
+                                        <T>Install CLI</T>
+                                      </Button>
+                                    ))}
+                                  {selectedGuide?.command && (
                                     <Button
                                       size="small"
-                                      variant="primary"
-                                      disabled={installingId !== null}
-                                      onClick={() => void handleStreamedInstall(selected)}
+                                      variant={hasAutoInstall ? "secondary" : "primary"}
+                                      onClick={() => {
+                                        void copyText(selectedGuide.command).then(() => setCopiedNotice(true));
+                                      }}
                                     >
-                                      <Icon name="download" size={12} />
-                                      <T>Install CLI</T>
+                                      <Icon name="copy" size={12} />
+                                      {copiedNotice ? <T>Copied</T> : <T>Copy Install Command</T>}
                                     </Button>
-                                  )
-                                ) : selectedGuide?.command ? (
-                                  <Button
-                                    size="small"
-                                    variant="primary"
-                                    onClick={() => {
-                                      void copyText(selectedGuide.command).then(() => setCopiedNotice(true));
-                                    }}
-                                  >
-                                    <Icon name="copy" size={12} />
-                                    {copiedNotice ? <T>Copied</T> : <T>Copy Install Command</T>}
-                                  </Button>
-                                ) : null)}
+                                  )}
+                                </>
+                              )}
                               <Button size="small" onClick={() => void handleUninstallOrRemove(selected)}>
                                 <Icon name="trash" size={12} />
                                 <T>Uninstall</T>

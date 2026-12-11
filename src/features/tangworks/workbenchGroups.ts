@@ -19,10 +19,17 @@ export type WorkbenchColorTag = "blue" | "green" | "amber" | "purple" | "rose" |
 
 export const WORKBENCH_COLOR_TAGS: readonly WorkbenchColorTag[] = ["blue", "green", "amber", "purple", "rose", "cyan"];
 
-/** 左侧三大折叠分区标识（支持拖拽排序与显示/隐藏） */
-export type WorkbenchSectionId = "folders" | "chats" | "recent";
+/** 左侧四大折叠分区标识（置顶 / 文件夹 / 聊天 / 最近，支持拖拽排序与显示/隐藏） */
+export type WorkbenchSectionId = "pinned" | "folders" | "chats" | "recent";
 
-export const DEFAULT_SECTION_ORDER: readonly WorkbenchSectionId[] = ["folders", "chats", "recent"];
+/** 工作台顶部标签栏宽度模式：maxWidth = 自适应并限制最大宽（默认）、fixed = 统一定宽、full = 展示完整名称 */
+export type WorkbenchTabWidthMode = "maxWidth" | "fixed" | "full";
+
+function isValidTabWidthMode(v: unknown): v is WorkbenchTabWidthMode {
+  return v === "maxWidth" || v === "fixed" || v === "full";
+}
+
+export const DEFAULT_SECTION_ORDER: readonly WorkbenchSectionId[] = ["pinned", "folders", "chats", "recent"];
 
 /** 左侧顶部快捷操作按钮标识（支持配置显示/隐藏，隐藏项自动收纳到「更多」抽屉） */
 export type WorkbenchNavActionId =
@@ -47,7 +54,7 @@ function isValidNavActionId(v: unknown): v is WorkbenchNavActionId {
 }
 
 function isValidSectionId(v: unknown): v is WorkbenchSectionId {
-  return v === "folders" || v === "chats" || v === "recent";
+  return v === "pinned" || v === "folders" || v === "chats" || v === "recent";
 }
 
 function sanitizeSectionOrder(raw: unknown): WorkbenchSectionId[] {
@@ -60,6 +67,11 @@ function sanitizeSectionOrder(raw: unknown): WorkbenchSectionId[] {
         out.push(item);
       }
     }
+  }
+  // 升级兼容：老配置里还没有 "pinned" 时，默认插入到最顶部（与文件夹/聊天/最近同级）
+  if (!seen.has("pinned")) {
+    seen.add("pinned");
+    out.unshift("pinned");
   }
   for (const id of DEFAULT_SECTION_ORDER) {
     if (!seen.has(id)) out.push(id);
@@ -136,8 +148,8 @@ interface StoredWorkbenchState {
   rightInspectorWidth: number;
   /** 工作台顶部标签栏是否启用多行显示（null 表示跟随编辑器设置） */
   tabMultipleRows: boolean | null;
-  /** 工作台顶部标签栏是否使用定宽省略（false = 展示完整名称，true = 定宽超出省略） */
-  tabFixedWidth: boolean;
+  /** 工作台顶部标签栏宽度模式：maxWidth（限制最大宽）/ fixed（定宽）/ full（完整名称） */
+  tabWidthMode: WorkbenchTabWidthMode;
   /** 左侧三大分区（文件夹 / 聊天 / 最近）的自定义拖拽顺序 */
   sectionOrder: WorkbenchSectionId[];
   /** 被用户隐藏的左侧大类分区 */
@@ -192,7 +204,7 @@ function defaultState(): StoredWorkbenchState {
     rightInspectorOpen: true,
     rightInspectorWidth: DEFAULT_RIGHT_INSPECTOR_WIDTH,
     tabMultipleRows: null,
-    tabFixedWidth: false,
+    tabWidthMode: "maxWidth",
     sectionOrder: [...DEFAULT_SECTION_ORDER],
     hiddenSections: [],
     hiddenNavActions: [],
@@ -262,7 +274,11 @@ function loadStored(): StoredWorkbenchState {
         MAX_RIGHT_INSPECTOR_WIDTH,
       ),
       tabMultipleRows: typeof parsed.tabMultipleRows === "boolean" ? parsed.tabMultipleRows : null,
-      tabFixedWidth: typeof parsed.tabFixedWidth === "boolean" ? parsed.tabFixedWidth : false,
+      tabWidthMode: isValidTabWidthMode(parsed.tabWidthMode)
+        ? parsed.tabWidthMode
+        : (parsed as { tabFixedWidth?: unknown }).tabFixedWidth === true
+          ? "fixed"
+          : "maxWidth",
       sectionOrder: sanitizeSectionOrder(parsed.sectionOrder),
       hiddenSections: Array.isArray(parsed.hiddenSections)
         ? Array.from(new Set(parsed.hiddenSections.filter(isValidSectionId)))
@@ -346,8 +362,8 @@ interface WorkbenchGroupsStore extends StoredWorkbenchState {
   setRightInspectorWidth: (width: number) => void;
   /** 设置工作台顶部标签栏是否多行显示 */
   setTabMultipleRows: (multipleRows: boolean) => void;
-  /** 设置工作台顶部标签栏是否定宽省略 */
-  setTabFixedWidth: (fixedWidth: boolean) => void;
+  /** 设置工作台顶部标签栏宽度模式 */
+  setTabWidthMode: (mode: WorkbenchTabWidthMode) => void;
   /** 拖拽排序左侧三大分区（文件夹 / 聊天 / 最近） */
   reorderSections: (fromId: WorkbenchSectionId, toId: WorkbenchSectionId, place: "before" | "after") => void;
   /** 设置某个左侧大类分区是否隐藏 */
@@ -386,7 +402,7 @@ function extractStored(s: WorkbenchGroupsStore): StoredWorkbenchState {
     rightInspectorOpen: s.rightInspectorOpen,
     rightInspectorWidth: s.rightInspectorWidth,
     tabMultipleRows: s.tabMultipleRows,
-    tabFixedWidth: s.tabFixedWidth,
+    tabWidthMode: s.tabWidthMode,
     sectionOrder: s.sectionOrder,
     hiddenSections: s.hiddenSections,
     hiddenNavActions: s.hiddenNavActions,
@@ -696,8 +712,8 @@ export const useWorkbenchGroups = create<WorkbenchGroupsStore>((set) => ({
     set((s) => persist({ ...extractStored(s), tabMultipleRows }));
   },
 
-  setTabFixedWidth: (tabFixedWidth) => {
-    set((s) => persist({ ...extractStored(s), tabFixedWidth }));
+  setTabWidthMode: (tabWidthMode) => {
+    set((s) => persist({ ...extractStored(s), tabWidthMode }));
   },
 
   reorderSections: (fromId, toId, place) => {

@@ -97,12 +97,21 @@ impl AgentManager {
         on_log: &(dyn Fn(&str) + Send + Sync),
     ) -> IdeResult<AgentCliInstallResult> {
         let id = crate::catalog::canonical_id(id);
+        // 优先检查官方一键安装脚本/包（如 antigravity / cursor / kiro / trae / minimax-code / goose）
+        if let Some(res) = vendor_install_streamed(&self.shared.paths, id, cancel, on_log)? {
+            return Ok(res);
+        }
         if let Some(agent) = crate::catalog::agent(id)
             && matches!(agent.distribution, crate::catalog::Distribution::Binary | crate::catalog::Distribution::Uvx)
         {
-            return match crate::binary_cache::install(&self.shared.paths, id, cancel, &|event| {
-                if let ide_tools::InstallEvent::Line { text } = event {
-                    on_log(&text);
+            return match crate::binary_cache::install(&self.shared.paths, id, cancel, &|event| match event {
+                ide_tools::InstallEvent::Line { text } => on_log(&text),
+                ide_tools::InstallEvent::Progress { message, fraction } => {
+                    if let Some(f) = fraction {
+                        on_log(&format!("[progress] {:.0}% · {message}", (f * 100.0).clamp(0.0, 100.0)));
+                    } else {
+                        on_log(&format!("[progress] {message}"));
+                    }
                 }
             }) {
                 Ok(_) => Ok(AgentCliInstallResult::Installed),
@@ -111,6 +120,82 @@ impl AgentManager {
         }
         install_streamed(&self.shared.paths, id, cancel, on_log)
     }
+}
+
+/// Codeg 对齐的官方 Pi 运行时包名（由 `pi-acp` 在运行期调用 `pi --mode rpc`）与最低版本要求。
+pub(crate) const PI_RUNTIME_PKG: &str = "@earendil-works/pi-coding-agent";
+pub(crate) const PI_MIN_RUNTIME_VERSION: &str = "0.81.0";
+const PI_RUNTIME_PREFIX_DIR: &str = "pi-runtime";
+
+/// 查找 TangWorks 托管安装的官方 `pi` 运行时可执行文件；找到后顺便注册其 bin 目录到运行期 PATH。
+pub(crate) fn managed_pi_runtime(paths: &crate::AgentPaths) -> Option<PathBuf> {
+    let prefix = paths.cli_dir.join(PI_RUNTIME_PREFIX_DIR);
+    let exe = managed_cli(&prefix, PI_RUNTIME_PKG, "pi")?;
+    if let Some(bin_dir) = exe.parent() {
+        ide_core::tool_path::register_extra_bin_dir(bin_dir.to_path_buf());
+    }
+    Some(exe)
+}
+
+/// 当安装 `pi` 智能体时，若系统 PATH 与托管目录均未安装 `pi` 运行时，则自动流式安装 `@earendil-works/pi-coding-agent`。
+fn ensure_pi_runtime_streamed(
+    paths: &crate::AgentPaths,
+    spec_env: &[(String, String)],
+    cancel: &CancellationToken,
+    on_log: &(dyn Fn(&str) + Send + Sync),
+) -> IdeResult<AgentCliInstallResult> {
+    use AgentCliInstallResult::*;
+    let custom_cmd =
+        spec_env.iter().find(|(k, _)| k == "PI_ACP_PI_COMMAND").map(|(_, v)| v.trim()).filter(|v| !v.is_empty());
+    if let Some(cmd) = custom_cmd
+        && provider::installed_with_env(cmd, spec_env)
+    {
+        on_log(&format!("Custom Pi runtime `{cmd}` is already available."));
+        return Ok(Installed);
+    }
+    if managed_pi_runtime(paths).is_some() || provider::installed_with_env("pi", spec_env) {
+        on_log("Official `pi` runtime is already installed.");
+        return Ok(Installed);
+    }
+    on_log(&format!("Installing official Pi runtime ({PI_RUNTIME_PKG})…"));
+    let min_node = crate::catalog::agent("pi").and_then(|a| a.node_required);
+    let Some((npm, extra_path)) = resolve_or_install_npm(paths, min_node, cancel, on_log)? else {
+        on_log("Node.js / npm could not be resolved for Pi runtime.");
+        return Ok(NodeRequired);
+    };
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let prefix = paths.cli_dir.join(PI_RUNTIME_PREFIX_DIR);
+    let _lock = lock_prefix(&prefix)?;
+    if managed_pi_runtime(paths).is_some() {
+        on_log("Managed Pi runtime is already installed.");
+        return Ok(Installed);
+    }
+    let marker = prefix.join(INSTALLED_MARKER);
+    if marker.exists() {
+        let _ = fs::remove_file(&marker);
+    }
+    let prefix_str = prefix.to_string_lossy().into_owned();
+    let args = install_args(&prefix_str, PI_RUNTIME_PKG);
+    on_log(&format!("> {} {}", npm.display(), args.join(" ")));
+    match run_npm_streamed(&npm, &args, extra_path.as_deref(), cancel, on_log) {
+        Err(error) if error.kind == ErrorKind::Unavailable => {
+            on_log(&format!("[error] {}", error.message));
+            return Ok(Error { code: error.message });
+        }
+        result => result?,
+    };
+    let Some(exe) = managed_cli(&prefix, PI_RUNTIME_PKG, "pi") else {
+        on_log("[error] npm finished, but the installed `pi` binary could not be verified.");
+        return Err(IdeError::invalid("Pi runtime npm installation verification failed"));
+    };
+    if let Some(bin_dir) = exe.parent() {
+        ide_core::tool_path::register_extra_bin_dir(bin_dir.to_path_buf());
+    }
+    fs::write(marker, [])?;
+    on_log("Official `pi` runtime installed and verified.");
+    Ok(Installed)
 }
 
 /// The install half of [`AgentManager::cli_install_streamed`], usable from a task's launch
@@ -132,6 +217,10 @@ pub(crate) fn install_streamed(
     }
     let prefix = paths.cli_dir.join(id);
     if provider::installed_with_env(spec.executable(), &spec.env) {
+        if id == "pi" {
+            on_log("ACP adapter `pi-acp` is already installed; checking official `pi` runtime…");
+            return ensure_pi_runtime_streamed(paths, &spec.env, cancel, on_log);
+        }
         on_log("CLI is already installed and ready.");
         return Ok(Installed);
     }
@@ -179,6 +268,10 @@ pub(crate) fn install_streamed(
     if let Some(bin_dir) = installation.link.parent() {
         ide_core::tool_path::register_extra_bin_dir(bin_dir.to_path_buf());
     }
+    if id == "pi" {
+        on_log("ACP adapter `pi-acp` installed; ensuring official `pi` runtime…");
+        return ensure_pi_runtime_streamed(paths, &spec.env, cancel, on_log);
+    }
     on_log("Installation completed and verified.");
     Ok(Installed)
 }
@@ -194,6 +287,14 @@ impl AgentManager {
         if npm_prefix.exists() {
             fs::remove_dir_all(&npm_prefix)?;
             removed = true;
+        }
+        // Pi 卸载时同步清理托管的 `pi-runtime` 目录
+        if id == "pi" {
+            let pi_runtime = self.shared.paths.cli_dir.join(PI_RUNTIME_PREFIX_DIR);
+            if pi_runtime.exists() {
+                fs::remove_dir_all(&pi_runtime)?;
+                removed = true;
+            }
         }
 
         if let Some(bin_dir) = self.shared.paths.binaries_dir().map(|d| d.join(id))
@@ -569,7 +670,13 @@ fn resolve_or_install_npm(
     };
     let bin_dir = ide_tools::node::ensure_managed_node(&tools_root, cancel, &|ev| match ev {
         ide_tools::InstallEvent::Line { text } => on_log(&text),
-        ide_tools::InstallEvent::Progress { message, .. } => on_log(&message),
+        ide_tools::InstallEvent::Progress { message, fraction } => {
+            if let Some(f) = fraction {
+                on_log(&format!("[progress] {:.0}% · {message}", (f * 100.0).clamp(0.0, 100.0)));
+            } else {
+                on_log(&format!("[progress] {message}"));
+            }
+        }
     })?;
     let Some((_node, npm)) = ide_tools::node::managed_node_executables(&tools_root) else {
         return Ok(None);
@@ -587,6 +694,131 @@ fn node_version_meets(node: &Path, required: &str) -> bool {
     }
     let current = String::from_utf8_lossy(&out.stdout);
     ide_core::tool_path::version_key(current.trim()) >= ide_core::tool_path::version_key(required)
+}
+
+/// 支持直接一键执行的官方安装器定义（对应前端可复制的安装命令，点「安装 CLI」即可直接流式执行）。
+enum VendorInstaller {
+    /// 官方一键 Shell/PowerShell 脚本（Windows 使用 PowerShell，macOS/Linux 使用 bash）
+    Shell { windows: &'static str, unix: &'static str },
+    /// 官方 npm 全局包（复用托管 Node.js/npm 流式安装并自动注入 PATH）
+    Npm { package: &'static str, bin: &'static str },
+}
+
+fn vendor_installer(id: &str) -> Option<VendorInstaller> {
+    match id {
+        "cursor" => Some(VendorInstaller::Shell {
+            windows: "irm 'https://cursor.com/install?win32=true' | iex",
+            unix: "curl https://cursor.com/install -fsS | bash",
+        }),
+        "kiro" => Some(VendorInstaller::Shell {
+            windows: "curl -fsSL https://cli.kiro.dev/install | bash",
+            unix: "curl -fsSL https://cli.kiro.dev/install | bash",
+        }),
+        "goose" => Some(VendorInstaller::Shell {
+            windows: "irm https://github.com/block/goose/releases/download/stable/download_cli.ps1 | iex",
+            unix: "curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | bash",
+        }),
+        "trae" => Some(VendorInstaller::Npm { package: "@trae-ai/trae-cli", bin: "traecli" }),
+        "minimax-code" => Some(VendorInstaller::Npm { package: "@minimax-ai/code", bin: "mcode" }),
+        _ => None,
+    }
+}
+
+/// 将官方安装脚本常见的用户级 bin 目录注册到进程兜底 PATH，安装完成后无需重启即可立即识别。
+fn register_common_vendor_bin_dirs(paths: &crate::AgentPaths) {
+    let Some(home) = paths.home_dir.as_deref() else {
+        return;
+    };
+    let candidates = [
+        home.join(".local").join("bin"),
+        home.join(".antigravity").join("bin"),
+        home.join(".cursor").join("bin"),
+        home.join("AppData").join("Local").join("agy").join("bin"),
+        home.join("AppData").join("Local").join("cursor-agent"),
+        home.join("AppData").join("Local").join("Programs").join("antigravity"),
+    ];
+    for dir in candidates {
+        if dir.is_dir() {
+            ide_core::tool_path::register_extra_bin_dir(dir);
+        }
+    }
+}
+
+/// 对带官方安装命令的智能体执行一键流式安装（若不属于该集合则返回 `Ok(None)` 交由默认渠道处理）。
+fn vendor_install_streamed(
+    paths: &crate::AgentPaths,
+    id: &str,
+    cancel: &CancellationToken,
+    on_log: &(dyn Fn(&str) + Send + Sync),
+) -> IdeResult<Option<AgentCliInstallResult>> {
+    let Some(installer) = vendor_installer(id) else {
+        return Ok(None);
+    };
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    match installer {
+        VendorInstaller::Npm { package: pkg, bin } => {
+            let prefix = paths.cli_dir.join(id);
+            let Some((npm, extra_path)) = resolve_or_install_npm(paths, None, cancel, on_log)? else {
+                on_log("Node.js / npm could not be resolved.");
+                return Ok(Some(AgentCliInstallResult::NodeRequired));
+            };
+            let _lock = lock_prefix(&prefix)?;
+            let prefix_str = prefix.to_string_lossy().into_owned();
+            let args = install_args(&prefix_str, pkg);
+            on_log(&format!("> {} {}", npm.display(), args.join(" ")));
+            match run_npm_streamed(&npm, &args, extra_path.as_deref(), cancel, on_log) {
+                Err(error) if error.kind == ErrorKind::Unavailable => {
+                    on_log(&format!("[error] {}", error.message));
+                    return Ok(Some(AgentCliInstallResult::Error { code: error.message }));
+                }
+                result => {
+                    result?;
+                }
+            }
+            if let Some(exe) = managed_cli(&prefix, pkg, bin)
+                && let Some(dir) = exe.parent()
+            {
+                ide_core::tool_path::register_extra_bin_dir(dir.to_path_buf());
+            }
+            let _ = fs::write(prefix.join(INSTALLED_MARKER), format!("{pkg}\n"));
+            Ok(Some(AgentCliInstallResult::Installed))
+        }
+        VendorInstaller::Shell { windows, unix } => {
+            #[cfg(windows)]
+            let (script, cmd) = {
+                let mut c = Command::new("powershell.exe");
+                c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", windows]);
+                (windows, c)
+            };
+            #[cfg(not(windows))]
+            let (script, cmd) = {
+                let mut c = Command::new("bash");
+                c.args(["-lc", unix]);
+                (unix, c)
+            };
+            #[cfg(windows)]
+            let _ = unix;
+            #[cfg(not(windows))]
+            let _ = windows;
+            on_log(&format!("> {script}"));
+            match ide_tools::run_streamed(cmd, cancel, &|ev| match ev {
+                ide_tools::InstallEvent::Line { text } => on_log(&text),
+                ide_tools::InstallEvent::Progress { message, .. } => on_log(&message),
+            }) {
+                Ok(_) => {
+                    register_common_vendor_bin_dirs(paths);
+                    Ok(Some(AgentCliInstallResult::Installed))
+                }
+                Err(e) if e.kind == ErrorKind::Cancelled => Err(e),
+                Err(e) => {
+                    on_log(&format!("[error] {}", e.message));
+                    Ok(Some(AgentCliInstallResult::Error { code: e.message }))
+                }
+            }
+        }
+    }
 }
 
 fn run_npm_streamed(

@@ -184,6 +184,10 @@ fn open_fix(label: impl Into<String>, url: &str) -> FixAction {
     FixAction { label: label.into(), kind: FixActionKind::OpenUrl, payload: url.into() }
 }
 
+fn copy_fix(label: impl Into<String>, command: &str) -> FixAction {
+    FixAction { label: label.into(), kind: FixActionKind::CopyCommand, payload: command.into() }
+}
+
 fn search_path() -> std::ffi::OsString {
     ide_core::tool_path::search_path()
 }
@@ -276,6 +280,7 @@ fn adapter_info(id: &str, spec: &provider::ProviderSpec) -> Option<AdapterInfo> 
             ("claude", "Claude Code CLI", "~/.claude", "https://github.com/agentclientprotocol/claude-agent-acp", false)
         }
         "codex-acp" => ("codex", "Codex CLI", "~/.codex", "https://github.com/agentclientprotocol/codex-acp", false),
+        "pi" => ("pi", "Pi Runtime", "~/.pi/agent", "https://github.com/badlogic/pi-mono", true),
         "zcode" => ("zcode", "ZCode CLI", "~/.zcode", "https://github.com/zai-org/ZCode", true),
         _ => return None,
     };
@@ -411,6 +416,59 @@ pub fn run(paths: &AgentPaths, id: &str) -> PreflightResult {
                 installed,
                 vec![install_fix("Install")],
             ));
+
+            // Pi 需要额外的 `pi` 运行时（@earendil-works/pi-coding-agent >= 0.81.0），对齐 Codeg 预检逻辑
+            if id == "pi" {
+                let custom_cmd = spec
+                    .env
+                    .iter()
+                    .find(|(k, _)| k == "PI_ACP_PI_COMMAND")
+                    .map(|(_, v)| v.trim())
+                    .filter(|v| !v.is_empty());
+                let pi_bin = custom_cmd
+                    .and_then(which)
+                    .or_else(|| crate::cli_update::managed_pi_runtime(paths))
+                    .or_else(|| which("pi"));
+                let pi_check = match pi_bin {
+                    Some(path) => {
+                        let ver = version_output(&path);
+                        let min_ver = crate::cli_update::PI_MIN_RUNTIME_VERSION;
+                        let too_old =
+                            ver.as_deref().and_then(|v| version_cmp(v, min_ver)) == Some(std::cmp::Ordering::Less);
+                        if too_old {
+                            let mut c = warn(
+                                "pi_runtime",
+                                "Pi runtime",
+                                format!("{} is older than required {min_ver}", ver.as_deref().unwrap_or("unknown")),
+                            );
+                            c.detail = Some(path.display().to_string());
+                            c.fixes = vec![
+                                install_fix("Install"),
+                                copy_fix("Copy command", "npm install -g @earendil-works/pi-coding-agent"),
+                            ];
+                            c
+                        } else {
+                            let mut c = pass("pi_runtime", "Pi runtime", path.display().to_string());
+                            c.detail = ver;
+                            c
+                        }
+                    }
+                    None => fail(
+                        "pi_runtime",
+                        "Pi runtime",
+                        format!(
+                            "Official `pi` binary not found (requires {} >= {})",
+                            crate::cli_update::PI_RUNTIME_PKG,
+                            crate::cli_update::PI_MIN_RUNTIME_VERSION
+                        ),
+                        vec![
+                            install_fix("Install"),
+                            copy_fix("Copy command", "npm install -g @earendil-works/pi-coding-agent"),
+                        ],
+                    ),
+                };
+                checks.push(pi_check);
+            }
 
             let node = which("node");
             let node_version = node.as_deref().and_then(version_output);

@@ -421,6 +421,8 @@ function PaneView({ paneId }: { paneId: string }) {
   };
   const onBlur = (e: FocusEvent) => {
     if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("editorFocus", false);
+    // 失焦时重新发布编辑器上下文，防止右键菜单关闭瞬间焦点切到智能体输入框后残留 editorTextFocus（OpenIDEA #9532）。
+    ctrl.publishContext();
   };
 
   const hidden = tabPrefs.placement === "none" || distractionFree;
@@ -776,6 +778,8 @@ export function WorkbenchEditorTabView({ inputKey }: { inputKey: string }) {
   };
   const onBlur = (e: FocusEvent) => {
     if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("editorFocus", false);
+    // 失焦时重新发布编辑器上下文，防止右键菜单关闭瞬间焦点切到智能体输入框后残留 editorTextFocus（OpenIDEA #9532）。
+    ctrl.publishContext();
   };
 
   return (
@@ -837,8 +841,8 @@ export function WorkbenchTabStrip({
   buildTaskMenu,
   multipleRows,
   onToggleMultipleRows,
-  fixedTabWidth,
-  onToggleFixedTabWidth,
+  tabWidthMode = "maxWidth",
+  onChangeTabWidthMode,
 }: {
   workbenchKinds: ReadonlySet<string>;
   workbenchFileKeys: ReadonlySet<string>;
@@ -855,8 +859,8 @@ export function WorkbenchTabStrip({
   buildTaskMenu?: (taskId: string) => MenuItem[];
   multipleRows?: boolean;
   onToggleMultipleRows?: () => void;
-  fixedTabWidth?: boolean;
-  onToggleFixedTabWidth?: () => void;
+  tabWidthMode?: "maxWidth" | "fixed" | "full";
+  onChangeTabWidthMode?: (mode: "maxWidth" | "fixed" | "full") => void;
 }) {
   const ctrl = editorController();
   const tabPrefs = useEditorPrefs().tabs;
@@ -971,7 +975,7 @@ export function WorkbenchTabStrip({
         });
       }
     }
-    if (onToggleMultipleRows || onToggleFixedTabWidth) {
+    if (onToggleMultipleRows || onChangeTabWidthMode) {
       menu.push({ kind: "separator" });
       if (onToggleMultipleRows) {
         menu.push({
@@ -981,12 +985,27 @@ export function WorkbenchTabStrip({
           run: onToggleMultipleRows,
         });
       }
-      if (onToggleFixedTabWidth) {
+      if (onChangeTabWidthMode) {
         menu.push({
-          label: "Fixed Tab Width",
+          label: "Tab width",
           icon: "layout",
-          checked: !!fixedTabWidth,
-          run: onToggleFixedTabWidth,
+          submenu: [
+            {
+              label: "Max width",
+              checked: tabWidthMode === "maxWidth",
+              run: () => onChangeTabWidthMode("maxWidth"),
+            },
+            {
+              label: "Fixed width",
+              checked: tabWidthMode === "fixed",
+              run: () => onChangeTabWidthMode("fixed"),
+            },
+            {
+              label: "Full name",
+              checked: tabWidthMode === "full",
+              run: () => onChangeTabWidthMode("full"),
+            },
+          ],
         });
       }
     }
@@ -997,7 +1016,13 @@ export function WorkbenchTabStrip({
 
   return (
     <Tabs
-      className={clsx(styles.tabs, styles.workbenchTabs, fixedTabWidth && styles.workbenchTabsFixed)}
+      className={clsx(
+        styles.tabs,
+        styles.workbenchTabs,
+        tabWidthMode === "maxWidth" && styles.workbenchTabsMaxWidth,
+        tabWidthMode === "fixed" && styles.workbenchTabsFixed,
+        tabWidthMode === "full" && styles.workbenchTabsFull,
+      )}
       variant="editor"
       aria-label="Agent Conversations"
       items={items}

@@ -713,6 +713,31 @@ fn command_path(cmd: &str) -> IdeResult<Vec<String>> {
     Ok(parts)
 }
 
+/// 直接通过指定的平台压缩包直链（及可选 SHA-256 校验值）下载解压托管二进制，
+/// 用于与 Codeg 官方二进制分发渠道对齐（例如 Antigravity `agy` / OpenCode）。
+pub(crate) fn install_direct_binary(
+    archive: &str,
+    cmd: &str,
+    sha256: Option<&str>,
+    target: &Path,
+    cancel: &CancellationToken,
+    emit: Emit,
+) -> IdeResult<PathBuf> {
+    if target.exists() {
+        fs::remove_dir_all(target)?;
+    }
+    fs::create_dir_all(target)?;
+    let spec = Binary {
+        archive: archive.to_owned(),
+        cmd: cmd.to_owned(),
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        sha256: sha256.map(str::to_owned),
+        sha256_url: None,
+    };
+    install_binary(&spec, target, cancel, emit)
+}
+
 fn install_binary(b: &Binary, dir: &Path, cancel: &CancellationToken, emit: Emit) -> IdeResult<PathBuf> {
     let segments = command_path(&b.cmd)?;
     check_url(&b.archive)?;

@@ -10,7 +10,7 @@ import { useTx } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
 import { basename } from "@/platform/project";
 import { Button, Checkbox, Dialog, Icon, IconButton, T } from "@/ui";
-import { normWorkbenchPath } from "./workbenchGroups";
+import { normWorkbenchPath, type WorkbenchCustomGroup } from "./workbenchGroups";
 import { WorkbenchNodeIcon } from "./WorkbenchNodeIcon";
 import styles from "./LinkedWorkspaceModal.module.css";
 
@@ -25,6 +25,12 @@ export interface LinkedWorkspaceEditTarget {
 interface LinkedWorkspaceModalProps {
   open: boolean;
   target: LinkedWorkspaceEditTarget | null;
+  /** 新建时预选的成员目录/工作树路径（例如从目录或工作树右键新建联合空间） */
+  initialMemberPaths?: readonly string[];
+  /** 预选或当前所属分组 ID（例如从分组右键新建，或编辑已有联合空间） */
+  initialGroupId?: string | null;
+  /** 可选自定义分组列表 */
+  groups?: readonly WorkbenchCustomGroup[];
   availableProjects: readonly WorkbenchProject[];
   onClose: () => void;
   onSubmit: (payload: {
@@ -33,6 +39,7 @@ interface LinkedWorkspaceModalProps {
     baseDir: string | null;
     memberPaths: string[];
     customPrompt: string | null;
+    groupId: string | null;
   }) => Promise<void>;
   onReinject?: (id: string) => Promise<void>;
   onDelete?: (id: string) => Promise<void>;
@@ -56,14 +63,17 @@ interface TreeProjectGroup {
 export function LinkedWorkspaceModal(props: LinkedWorkspaceModalProps) {
   if (!props.open) return null;
   const formKey = props.target
-    ? `edit:${props.target.id}:${props.target.memberPaths.join("|")}:${props.target.customPrompt}`
-    : "create";
+    ? `edit:${props.target.id}:${props.target.memberPaths.join("|")}:${props.target.customPrompt}:${props.initialGroupId ?? ""}`
+    : `create:${(props.initialMemberPaths ?? []).join("|")}:${props.initialGroupId ?? ""}`;
   return <LinkedWorkspaceModalInner key={formKey} {...props} />;
 }
 
 function LinkedWorkspaceModalInner({
   open,
   target,
+  initialMemberPaths,
+  initialGroupId,
+  groups,
   availableProjects,
   onClose,
   onSubmit,
@@ -74,7 +84,10 @@ function LinkedWorkspaceModalInner({
   const isEdit = target !== null;
   const [name, setName] = useState(() => target?.name ?? "");
   const [baseDir, setBaseDir] = useState<string | null>(null);
-  const [selectedPaths, setSelectedPaths] = useState<string[]>(() => target?.memberPaths ?? []);
+  const [groupId, setGroupId] = useState<string>(() => initialGroupId ?? "");
+  const [selectedPaths, setSelectedPaths] = useState<string[]>(() =>
+    target ? target.memberPaths : [...(initialMemberPaths ?? [])],
+  );
   const [customPrompt, setCustomPrompt] = useState(() => target?.customPrompt ?? "");
   const [extraDirs, setExtraDirs] = useState<string[]>([]);
   const [query, setQuery] = useState("");
@@ -119,7 +132,7 @@ function LinkedWorkspaceModalInner({
     }
 
     const extras: Array<{ path: string; name: string }> = [];
-    for (const p of [...(target?.memberPaths ?? []), ...extraDirs]) {
+    for (const p of [...(target?.memberPaths ?? initialMemberPaths ?? []), ...extraDirs]) {
       const k = normWorkbenchPath(p);
       if (!k || knownPaths.has(k)) continue;
       knownPaths.add(k);
@@ -127,7 +140,7 @@ function LinkedWorkspaceModalInner({
     }
 
     return { projectGroups: groups, standaloneExtras: extras };
-  }, [availableProjects, extraDirs, target]);
+  }, [availableProjects, extraDirs, initialMemberPaths, target]);
 
   // 按搜索关键字过滤项目树与外部目录（命中任一子工作树时保留其父项目并自动展开）
   const normalizedQuery = query.trim().toLowerCase();
@@ -222,6 +235,7 @@ function LinkedWorkspaceModalInner({
         baseDir: isEdit ? null : baseDir,
         memberPaths: selectedPaths,
         customPrompt: customPrompt.trim() ? customPrompt.trim() : "",
+        groupId: groupId || null,
       });
       onClose();
     } catch (e) {
@@ -320,6 +334,27 @@ function LinkedWorkspaceModalInner({
             }}
           />
         </label>
+
+        {groups && groups.length > 0 && (
+          <label className={styles.field}>
+            <span className={styles.label}>
+              <T>Group</T>
+            </span>
+            <select
+              className={styles.input}
+              value={groupId}
+              disabled={busy}
+              onChange={(e) => setGroupId(e.target.value)}
+            >
+              <option value="">{tx("Ungrouped")}</option>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
 
         {!isEdit && (
           <div className={styles.field}>

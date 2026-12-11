@@ -628,9 +628,30 @@
   background: var(--tab-selected-bg);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
-/* 定宽省略模式：统一标签宽度，超出部分以省略号截断 */
+/* 完整名称模式：解除 Tabs 基础样式默认 260px 的 max-width 限制，展示完整标题 */
+.workbenchTabsFull [data-tab-id] > [role="tab"] > span {
+  max-width: none;
+}
+/* 限制最大宽模式（默认）：短标题紧凑自适应，长标题在 180px 处以省略号截断 */
+.workbenchTabsMaxWidth [data-tab-id] {
+  max-width: 180px;
+  overflow: hidden;
+}
+.workbenchTabsMaxWidth [data-tab-id] > [role="tab"] {
+  min-width: 0;
+  overflow: hidden;
+}
+.workbenchTabsMaxWidth [data-tab-id] > [role="tab"] > span {
+  min-width: 0;
+  max-width: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 定宽省略模式：统一标签宽度（156px），超出部分以省略号截断 */
 .workbenchTabsFixed [data-tab-id] {
   width: 156px;
+  min-width: 156px;
   max-width: 156px;
   overflow: hidden;
 }
@@ -640,7 +661,9 @@
   overflow: hidden;
 }
 .workbenchTabsFixed [data-tab-id] > [role="tab"] > span {
+  flex: 1 1 0%;
   min-width: 0;
+  max-width: none;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

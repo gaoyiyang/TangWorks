@@ -57,9 +57,9 @@ export interface CodegInstallGuide {
 /** 独立二进制 / 官方安装器渠道的安装指引（完全对齐 Codeg `src-tauri/src/acp/registry.rs`） */
 const CODEG_INSTALL_GUIDES: Record<string, CodegInstallGuide> = {
   antigravity: {
-    windowsCommand: "irm https://antigravity.google/install.ps1 | iex",
-    unixCommand: "curl -fsSL https://antigravity.google/install.sh | bash",
-    url: "https://github.com/google-antigravity/antigravity-cli/releases",
+    windowsCommand: "irm https://antigravity.google/cli/install.ps1 | iex",
+    unixCommand: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    url: "https://antigravity.google",
   },
   "deepseek-harness": {
     windowsCommand: "npm install -g deepseek-acp",

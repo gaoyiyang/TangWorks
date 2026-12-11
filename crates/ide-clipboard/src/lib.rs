@@ -195,11 +195,12 @@ pub fn request_files(done: impl FnOnce(Vec<PathBuf>) + 'static) {
 }
 
 /// `DROPFILES` for `paths`, in the wide form so names outside the ANSI code
-/// page survive. Empty paths are skipped.
+/// page survive. Empty paths are skipped. Windows `CF_HDROP` entries require
+/// backslash separators so strict Win32 paste targets accept them (OpenIDEA #9542).
 pub fn encode(paths: &[PathBuf]) -> Vec<u8> {
     let mut units: Vec<u16> = Vec::new();
     for path in paths {
-        let path = path.to_string_lossy();
+        let path = path.to_string_lossy().replace('/', "\\");
         if path.is_empty() {
             continue;
         }

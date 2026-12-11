@@ -165,10 +165,109 @@ pub fn ensure_managed_node(tools_root: &Path, cancel: &CancellationToken, emit: 
     let _ = fs::write(target.join(VERSION_MARKER), MANAGED_NODE_VERSION.as_bytes());
     let bin_dir = managed_node_bin_dir(tools_root, platform);
     ide_core::tool_path::register_extra_bin_dir(bin_dir.clone());
+    // 系统原本缺少 Node.js 时，将托管 Node.js/npm 目录一并注册到用户全局 PATH，方便外部终端直接使用 node / npm
+    register_node_in_user_global_path(&bin_dir, emit);
     emit(InstallEvent::Line {
         text: format!("Managed Node.js v{MANAGED_NODE_VERSION} installed at {}", target.display()),
     });
     Ok(bin_dir)
+}
+
+/// 将 `dir` 去重追加到以 `sep` 分隔的 PATH 字符串中；若已存在则返回 `None`。
+fn append_user_path_entry(current: &str, dir: &str, sep: char, case_insensitive: bool) -> Option<String> {
+    let normalize = |s: &str| {
+        let trimmed = s.trim().trim_end_matches(['\\', '/']);
+        if case_insensitive { trimmed.to_ascii_lowercase() } else { trimmed.to_owned() }
+    };
+    let target_norm = normalize(dir);
+    if target_norm.is_empty() {
+        return None;
+    }
+    let exists = current.split(sep).any(|entry| normalize(entry) == target_norm);
+    if exists {
+        return None;
+    }
+    let trimmed = current.trim_end_matches(sep);
+    if trimmed.is_empty() { Some(dir.to_owned()) } else { Some(format!("{trimmed}{sep}{dir}")) }
+}
+
+/// 将托管 Node.js / npm 目录注册到用户级全局 PATH（尽力而为，不阻断安装主流程）。
+fn register_node_in_user_global_path(bin_dir: &Path, emit: Emit) {
+    let dir_str = bin_dir.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    {
+        // 通过 .NET Environment API 写入 HKCU\Environment\Path（不受 setx 1024 字符截断限制，自动广播 WM_SETTINGCHANGE）
+        let escaped = dir_str.replace('\'', "''");
+        let ps = format!(
+            "$dir = '{escaped}'; \
+             $cur = [Environment]::GetEnvironmentVariable('Path', 'User'); \
+             if ($null -eq $cur) {{ $cur = '' }}; \
+             $norm = $dir.TrimEnd('\\', '/').ToLowerInvariant(); \
+             $parts = $cur -split ';' | Where-Object {{ $_ -and $_.Trim() -ne '' }}; \
+             $has = $false; \
+             foreach ($p in $parts) {{ if ($p.Trim().TrimEnd('\\', '/').ToLowerInvariant() -eq $norm) {{ $has = $true; break }} }}; \
+             if (-not $has) {{ \
+               $next = if ($parts.Count -gt 0) {{ ($parts -join ';') + ';' + $dir }} else {{ $dir }}; \
+               [Environment]::SetEnvironmentVariable('Path', $next, 'User'); \
+               Write-Output 'ADDED' \
+             }} else {{ \
+               Write-Output 'EXISTS' \
+             }}"
+        );
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps]);
+        ide_core::process::prepare(&mut cmd);
+        if let Ok(out) = cmd.output()
+            && out.status.success()
+            && String::from_utf8_lossy(&out.stdout).contains("ADDED")
+        {
+            emit(InstallEvent::Line {
+                text: format!("Registered {dir_str} to user global PATH (node / npm available globally)."),
+            });
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Write;
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+            return;
+        };
+        let export_line = format!("export PATH=\"$PATH:{dir_str}\" # TangWorks managed Node.js");
+        let mut updated = false;
+        for rc_name in [".zshrc", ".bashrc", ".profile"] {
+            let rc_path = home.join(rc_name);
+            if !rc_path.is_file() && rc_name != ".profile" {
+                continue;
+            }
+            let content = fs::read_to_string(&rc_path).unwrap_or_default();
+            if content.contains(&dir_str) {
+                continue;
+            }
+            if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&rc_path) {
+                let prefix = if content.is_empty() || content.ends_with('\n') { "" } else { "\n" };
+                if writeln!(file, "{prefix}{export_line}").is_ok() {
+                    updated = true;
+                }
+            }
+        }
+        // 若 ~/.local/bin 存在且尚无 node/npm，顺手创建软链以便非交互式终端直接可用
+        let local_bin = home.join(".local").join("bin");
+        if local_bin.is_dir() {
+            for tool in ["node", "npm", "npx"] {
+                let src = bin_dir.join(tool);
+                let dst = local_bin.join(tool);
+                if src.is_file() && !dst.exists() {
+                    let _ = std::os::unix::fs::symlink(&src, &dst);
+                }
+            }
+        }
+        if updated {
+            emit(InstallEvent::Line {
+                text: format!("Registered {dir_str} to shell profile PATH (node / npm available globally)."),
+            });
+        }
+    }
+    let _ = append_user_path_entry;
 }
 
 /// 若解压目录下仅有一个子目录（典型归档布局），返回该子目录路径。
@@ -213,5 +312,29 @@ mod tests {
         let (node, npm) = managed_node_executables_for(dir.path(), platform).unwrap();
         assert_eq!(node, bin.join(node_name));
         assert_eq!(npm, bin.join(npm_name));
+    }
+
+    #[test]
+    fn append_user_path_entry_deduplicates_cleanly() {
+        let added = append_user_path_entry(
+            r"C:\Windows\System32;C:\Tools\",
+            r"C:\Program Files\TangWorks\tools\node\current",
+            ';',
+            true,
+        );
+        assert_eq!(
+            added.as_deref(),
+            Some(r"C:\Windows\System32;C:\Tools\;C:\Program Files\TangWorks\tools\node\current")
+        );
+        // 大小写和末尾斜杠差异应识别为已存在，不重复追加
+        assert_eq!(
+            append_user_path_entry(
+                r"C:\Windows\System32;c:\program files\tangworks\tools\node\current\",
+                r"C:\Program Files\TangWorks\tools\node\current",
+                ';',
+                true,
+            ),
+            None
+        );
     }
 }
