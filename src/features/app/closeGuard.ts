@@ -13,7 +13,12 @@
  * `general.closeTabsWithWindow` is on, that close drops the saved editor tabs.
  */
 import { createElement } from "react";
-import { useTangWorksMode } from "@/workbench/tangworksMode";
+import {
+  getCloseWindowBehavior,
+  getRememberedStartupMode,
+  setCloseWindowBehavior,
+  useTangWorksMode,
+} from "@/workbench/tangworksMode";
 import {
   call,
   IpcError,
@@ -375,9 +380,42 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
     }
     if (ctx.hasDocumentWindows !== false && !(await closeDocumentWindows())) return await cancel();
     const s = useProject.getState();
-    // 锐唐阁工作台模式下点击关闭按钮直接关闭窗口，不再截获回退到 Welcome 页（否则工作台会重新挂载导致窗口永远关不掉）
+    // 仅当用户显式将「编辑器」设为默认启动模式时，关闭最后一个编辑器窗口才保留 OpenIDEA 回退到项目选择页的行为；
+    // 其余情况（工作台模式或未将编辑器设为默认启动）直接关闭窗口，不再进入原版项目选择页。
     const inTangWorksWorkbench = useTangWorksMode.getState().mode === "workbench";
-    const welcome = !inTangWorksWorkbench && returnsToWelcome(quitting, ctx.windows, hasSession(s), s.settings);
+    const editorDefaultStartup = getRememberedStartupMode() === "editor";
+    const welcome =
+      !inTangWorksWorkbench &&
+      editorDefaultStartup &&
+      returnsToWelcome(quitting, ctx.windows, hasSession(s), s.settings);
+    // 关闭最后一个主窗口且系统托盘可用时，参考 Codeg 弹出「最小化到托盘 / 直接关闭」提醒（支持记住选择）
+    if (!quitting && ctx.windows <= 1 && !welcome && ctx.trayAvailable) {
+      const behavior = getCloseWindowBehavior();
+      let action: "minimize" | "exit" = behavior === "ask" ? "exit" : behavior;
+      if (behavior === "ask") {
+        const r = await deps.ask({
+          title: tx("Close Window"),
+          body: tx("Minimize TangWorks to the system tray to keep running in the background, or close the window?"),
+          checkbox: tx("Remember my choice"),
+          buttons: [
+            { id: "minimize", label: tx("Minimize to Tray"), primary: true },
+            { id: "exit", label: tx("Close Window") },
+            { id: "cancel", label: tx("Cancel") },
+          ],
+        });
+        if (r.button !== "minimize" && r.button !== "exit") return await cancel();
+        action = r.button;
+        if (r.checked) setCloseWindowBehavior(action);
+      }
+      if (action === "minimize") {
+        await commands.windowGroupCancelClose().catch(() => {});
+        const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        await getCurrentWindow()
+          .hide()
+          .catch(() => {});
+        return false;
+      }
+    }
     const remote = useRemote.getState();
     let stop = false;
     if (remote.session && !remote.lost) {

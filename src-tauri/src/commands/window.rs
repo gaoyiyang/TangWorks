@@ -418,6 +418,8 @@ pub struct CloseContext {
     pub has_document_windows: bool,
     /// Whether this close runs alongside other windows or on a background tab (prompts serialize and raise).
     pub batch: bool,
+    /// 系统托盘是否可用（支持关闭最后窗口时提醒并最小化到托盘）。
+    pub tray_available: bool,
 }
 
 #[desktop_command(trust = always)]
@@ -439,7 +441,8 @@ pub fn window_close_context(app: AppHandle, window: Window, windows: State<'_, W
     // AppKit can deliver the selected tab's close before its siblings have registered theirs.
     let grouped = windows.groups.lock().group(window.label()).is_some();
     let batch = quitting || pending.len() > 1 || windows.in_tab_close_batch(window.label()) || grouped;
-    CloseContext { quitting, windows: count as u32, has_document_windows, batch }
+    let tray_available = crate::tray::can_hide_to_tray();
+    CloseContext { quitting, windows: count as u32, has_document_windows, batch, tray_available }
 }
 
 /// Acquires the interactive prompt turn for a batch close and brings this window forward.

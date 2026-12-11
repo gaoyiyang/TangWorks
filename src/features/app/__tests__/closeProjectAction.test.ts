@@ -5,6 +5,7 @@ import * as ipc from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import * as services from "@/workbench/contributions";
 import { registerShellActions } from "@/workbench/shellActions";
+import { setRememberedStartupMode } from "@/workbench/tangworksMode";
 import { installCloseGuard, type CloseDeps } from "../closeGuard";
 
 const native = vi.hoisted(() => ({
@@ -45,10 +46,12 @@ function context(windows: number) {
     windows,
     hasDocumentWindows: false,
     batch: false,
+    trayAvailable: false,
   });
 }
 
 beforeEach(async () => {
+  setRememberedStartupMode("editor");
   vi.spyOn(ipc, "isTauri").mockReturnValue(true);
   vi.spyOn(ipc, "onIdeEvent").mockReturnValue(() => {});
   vi.spyOn(ipc.commands, "windowBeginPrompt").mockResolvedValue(true);
@@ -83,6 +86,7 @@ afterEach(() => {
   native.closed = false;
   dirty = [];
   useProject.setState(initialProject, true);
+  setRememberedStartupMode(null);
   vi.restoreAllMocks();
 });
 
@@ -99,6 +103,14 @@ it("shows Welcome when this is the only window", async () => {
   context(1);
   await closeProjectAction();
   expect(native.closed).toBe(false);
+  expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
+});
+
+it("closes the only window instead of showing Welcome when startup mode is workbench", async () => {
+  setRememberedStartupMode("workbench");
+  context(1);
+  await closeProjectAction();
+  expect(native.closed).toBe(true);
   expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
 });
 

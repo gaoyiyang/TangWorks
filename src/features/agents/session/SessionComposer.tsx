@@ -796,9 +796,8 @@ function RunningWorkPill({
       openDrawer({ kind: "file", path: item.logPath });
       return;
     }
-    if (item.output) {
-      setExpandedKey((prev) => (prev === item.key ? null : item.key));
-    }
+    // 无独立日志文件或子会话抽屉时，始终支持原地展开状态/输出详情，避免点击无响应
+    setExpandedKey((prev) => (prev === item.key ? null : item.key));
   };
 
   const renderStatusIcon = (item: SessionWorkItem) => {
@@ -876,7 +875,12 @@ function RunningWorkPill({
                     </span>
                     <Icon name="chevron-right" size={11} />
                   </button>
-                  {expanded && item.output && <pre className={styles.workItemPreview}>{item.output}</pre>}
+                  {expanded && (
+                    <pre className={styles.workItemPreview}>
+                      {item.output?.trim() ||
+                        `${item.title}${item.subtitle ? ` (${item.subtitle})` : ""} — ${item.status}`}
+                    </pre>
+                  )}
                 </div>
               );
             })}

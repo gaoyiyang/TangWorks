@@ -3091,6 +3091,10 @@ export const commands = {
 	 *  不自动拆分子仓库或强制生成分组，完全对齐 Codeg 文件夹交互）
 	 */
 	workbenchAddFolder: (path: string) => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_add_folder", { path })),
+	/**  创建一个新的「联合空间」：自建聚合目录并将指定的项目或工作树软链到该目录下，供 Agent 跨仓感知文件 */
+	workbenchCreateLinkedWorkspace: (name: string, baseDir: string | null, memberPaths: string[]) => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_create_linked_workspace", { name, baseDir, memberPaths })),
+	/**  删除一个「联合空间」（安全解除所有成员软链，绝不删除源项目任何文件） */
+	workbenchDeleteLinkedWorkspace: (id: string) => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_delete_linked_workspace", { id })),
 	/**  查询工作台任意目录的 Git 仓库状态与全部分支（本地 + 远程），供跨项目新任务栏与顶部切换器使用 */
 	workbenchGitBranches: (path: string) => typedError<WorkbenchGitBranches, IdeError>(__TAURI_INVOKE("workbench_git_branches", { path })),
 	/**  在工作台任意目录切换已有分支，或基于指定 `base` 分支新建并切换分支 */
@@ -3122,6 +3126,8 @@ export const commands = {
 	workbenchSetSessionDeleted: (provider: string, sessionId: string, deleted: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("workbench_set_session_deleted", { provider, sessionId, deleted })),
 	/**  获取多项目协同工作台的完整快照（毫秒级从本地 SQLite 读取历史会话，秒开侧边栏） */
 	workbenchSnapshot: () => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_snapshot")),
+	/**  更新已有的「联合空间」名称或软链成员（增删成员仅操作软链，绝不触碰源项目文件） */
+	workbenchUpdateLinkedWorkspace: (id: string, name: string | null, memberPaths: string[]) => typedError<WorkbenchSnapshot_Serialize, IdeError>(__TAURI_INVOKE("workbench_update_linked_workspace", { id, name, memberPaths })),
 	workspaceAttach: (path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("workspace_attach", { path })),
 	workspaceCreate: (path: string, name: string, projects: string[]) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("workspace_create", { path, name, projects })),
 	workspaceDiscoverProjects: (request: RequestId, folders: string[]) => typedError<ProjectDiscovery, IdeError>(__TAURI_INVOKE("workspace_discover_projects", { request, folders })),
@@ -6863,6 +6869,8 @@ export type CloseContext = {
 	hasDocumentWindows: boolean,
 	/**  Whether this close runs alongside other windows or on a background tab (prompts serialize and raise). */
 	batch: boolean,
+	/**  系统托盘是否可用（支持关闭最后窗口时提醒并最小化到托盘）。 */
+	trayAvailable: boolean,
 };
 
 export type CodeAction = {
@@ -19180,6 +19188,14 @@ export type WorkbenchGitBranches = {
 	branches: Branch[],
 };
 
+/**  联合空间中软链的单个成员项目/工作树 */
+export type WorkbenchLinkedMember = {
+	/**  聚合目录下的软链子目录名（别名，自动消解同名冲突） */
+	alias: string,
+	/**  源项目或工作树的绝对路径 */
+	sourcePath: IpcPath,
+};
+
 /**  工作台纳管的单个项目（按父目录 `group` 分组展示，含全量 Worktrees） */
 export type WorkbenchProject = {
 	path: IpcPath,
@@ -19188,6 +19204,12 @@ export type WorkbenchProject = {
 	isGit: boolean,
 	branch: string | null,
 	worktrees: WorkbenchWorktree[],
+	/**  是否为「联合空间」（自建聚合目录 + 软链多个项目/工作树；侧栏不展开工作树子层） */
+	isLinkedWorkspace: boolean,
+	/**  联合空间唯一 ID（普通项目为 None） */
+	linkedWorkspaceId: string | null,
+	/**  联合空间已软链的成员列表（普通项目为空） */
+	linkedMembers: WorkbenchLinkedMember[],
 };
 
 /**  多项目工作台完整快照：包含所有项目、全部 Worktree、磁盘外部会话、当前窗口实时会话与无项目纯聊天目录 */

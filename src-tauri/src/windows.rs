@@ -846,9 +846,16 @@ pub fn close_auxiliary_windows(app: &AppHandle, parent: &str) {
     }
 }
 
-/// Project windows, excluding auxiliary windows, for counting and cycling.
+/// Project and workbench windows, excluding auxiliary windows and the floating desktop pet window.
+/// 排除辅助弹窗与全局悬浮桌宠窗口，确保关闭最后一个主窗口时不会误将桌宠计入项目窗口数量，
+/// 同时桌宠独立窗口仍存在时 Tauri 不会退出进程。
 pub fn project_window_labels(app: &AppHandle) -> Vec<String> {
-    sorted_labels(app.webview_windows().keys().map(String::as_str).filter(|l| auxiliary_parent(l).is_none()))
+    sorted_labels(
+        app.webview_windows()
+            .keys()
+            .map(String::as_str)
+            .filter(|l| auxiliary_parent(l).is_none() && *l != TANGWORKS_PET_LABEL),
+    )
 }
 
 /// Sort key: `main` first, then `project-<n>` by n, then anything else.

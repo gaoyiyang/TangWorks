@@ -17,11 +17,36 @@ use std::path::{Path, PathBuf};
 const REGISTRY_FILE: &str = "tangworks-workbench.json";
 /// 无项目纯聊天（自由聊天）的专用工作目录名，位于 `<config_dir>/tangworks-chats`
 const STANDALONE_CHAT_DIR: &str = "tangworks-chats";
+/// 联合空间（虚拟聚合项目）默认根目录名，位于 `<config_dir>/tangworks-workspaces`
+const LINKED_WORKSPACES_DIR: &str = "tangworks-workspaces";
+
+/// 联合空间中软链的单个成员项目/工作树
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchLinkedMember {
+    /// 聚合目录下的软链子目录名（别名，自动消解同名冲突）
+    pub alias: String,
+    /// 源项目或工作树的绝对路径
+    pub source_path: IpcPath,
+}
+
+/// 联合空间（将多个项目或工作树软链到同一个自建目录下，供 Agent 跨仓感知文件，侧栏不展示工作树子层）
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchLinkedWorkspace {
+    pub id: String,
+    pub name: String,
+    pub path: IpcPath,
+    #[serde(default)]
+    pub members: Vec<WorkbenchLinkedMember>,
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct RegistryFile {
     #[serde(default)]
     projects: Vec<PathBuf>,
+    #[serde(default)]
+    linked_workspaces: Vec<WorkbenchLinkedWorkspace>,
 }
 
 /// 单个 Git Worktree 及其下属磁盘历史会话（对齐 Codeg 左侧树节点结构）
@@ -46,6 +71,12 @@ pub struct WorkbenchProject {
     pub is_git: bool,
     pub branch: Option<String>,
     pub worktrees: Vec<WorkbenchWorktree>,
+    /// 是否为「联合空间」（自建聚合目录 + 软链多个项目/工作树；侧栏不展开工作树子层）
+    pub is_linked_workspace: bool,
+    /// 联合空间唯一 ID（普通项目为 None）
+    pub linked_workspace_id: Option<String>,
+    /// 联合空间已软链的成员列表（普通项目为空）
+    pub linked_members: Vec<WorkbenchLinkedMember>,
 }
 
 /// 多项目工作台完整快照：包含所有项目、全部 Worktree、磁盘外部会话、当前窗口实时会话与无项目纯聊天目录
@@ -128,20 +159,31 @@ fn registry_path(config_dir: &Path) -> PathBuf {
     config_dir.join(REGISTRY_FILE)
 }
 
-fn load_saved_paths(config_dir: &Path) -> Vec<PathBuf> {
+fn load_registry(config_dir: &Path) -> RegistryFile {
     let path = registry_path(config_dir);
     let Ok(raw) = std::fs::read_to_string(&path) else {
-        return Vec::new();
+        return RegistryFile::default();
     };
-    serde_json::from_str::<RegistryFile>(&raw).map(|f| f.projects).unwrap_or_default()
+    serde_json::from_str::<RegistryFile>(&raw).unwrap_or_default()
 }
 
-fn save_paths(config_dir: &Path, paths: &[PathBuf]) -> IdeResult<()> {
+fn save_registry(config_dir: &Path, registry: &RegistryFile) -> IdeResult<()> {
     let _ = std::fs::create_dir_all(config_dir);
-    let data = serde_json::to_string_pretty(&RegistryFile { projects: paths.to_vec() })
+    let data = serde_json::to_string_pretty(registry)
         .map_err(|e| IdeError::internal(format!("serialize workbench registry: {e}")))?;
     std::fs::write(registry_path(config_dir), data)
         .map_err(|e| IdeError::internal(format!("write workbench registry: {e}")))
+}
+
+fn load_saved_paths(config_dir: &Path) -> Vec<PathBuf> {
+    load_registry(config_dir).projects
+}
+
+fn save_paths(config_dir: &Path, paths: &[PathBuf]) -> IdeResult<()> {
+    // 保留已配置的联合空间列表，不因增删普通项目而覆盖
+    let mut registry = load_registry(config_dir);
+    registry.projects = paths.to_vec();
+    save_registry(config_dir, &registry)
 }
 
 /// 规范化路径（消除 Windows `\\?\` 前缀并统一用于去重比对）
@@ -152,7 +194,8 @@ fn canon(path: &Path) -> PathBuf {
 fn path_key(path: &Path) -> String {
     let s = canon(path).to_string_lossy().replace('\\', "/");
     let trimmed = s.trim_end_matches('/');
-    if cfg!(windows) { trimmed.to_lowercase() } else { trimmed.to_owned() }
+    // Windows 与 macOS 默认文件系统均大小写不敏感，统一小写与前端 normWorkbenchPath 对齐
+    if cfg!(any(windows, target_os = "macos")) { trimmed.to_lowercase() } else { trimmed.to_owned() }
 }
 
 /// 判断目录是否已纳入工作台项目列表（或属于其中某个项目的 Git Worktree），
@@ -162,7 +205,12 @@ pub(crate) fn is_workbench_root(config_dir: &Path, candidate: &Path) -> bool {
     if is_standalone_chat_root(config_dir, candidate) {
         return true;
     }
-    is_saved_or_worktree(&load_saved_paths(config_dir), candidate)
+    let registry = load_registry(config_dir);
+    let target_key = path_key(candidate);
+    if registry.linked_workspaces.iter().any(|ws| ws.path.0.is_dir() && path_key(&ws.path.0) == target_key) {
+        return true;
+    }
+    is_saved_or_worktree(&registry.projects, candidate)
 }
 
 /// Whether `candidate` is one of `saved` or a Git worktree grouped under one of them.
@@ -218,7 +266,16 @@ fn collect_project_roots(config_dir: &Path, current_root: Option<&Path>) -> Vec<
 pub(crate) fn saved_workbench_roots(config_dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for proj in load_saved_paths(config_dir) {
+    let registry = load_registry(config_dir);
+    for ws in registry.linked_workspaces {
+        if ws.path.0.is_dir() {
+            let c = canon(&ws.path.0);
+            if seen.insert(path_key(&c)) {
+                out.push(c);
+            }
+        }
+    }
+    for proj in registry.projects {
         if !proj.is_dir() {
             continue;
         }
@@ -291,16 +348,58 @@ fn discover_project_worktrees(path: &Path) -> WorkbenchProject {
         });
     }
 
-    WorkbenchProject { path: IpcPath(path.to_path_buf()), name, group, is_git, branch: main_branch, worktrees }
+    WorkbenchProject {
+        path: IpcPath(path.to_path_buf()),
+        name,
+        group,
+        is_git,
+        branch: main_branch,
+        worktrees,
+        is_linked_workspace: false,
+        linked_workspace_id: None,
+        linked_members: Vec::new(),
+    }
 }
 
 fn build_projects_and_roots(config_dir: &Path, current_root: Option<&Path>) -> (Vec<WorkbenchProject>, Vec<PathBuf>) {
-    let roots = collect_project_roots(config_dir, current_root);
+    let registry = load_registry(config_dir);
+    let linked_keys: HashSet<String> = registry.linked_workspaces.iter().map(|ws| path_key(&ws.path.0)).collect();
+    let roots: Vec<PathBuf> = collect_project_roots(config_dir, current_root)
+        .into_iter()
+        // 联合空间单独以 is_linked_workspace = true 构造，避免重复出现在普通项目中
+        .filter(|r| !linked_keys.contains(&path_key(r)))
+        .collect();
     // 并发发现各项目的 Git Worktree 元数据，不串行阻塞
     let mut projects: Vec<WorkbenchProject> = std::thread::scope(|s| {
         let handles: Vec<_> = roots.iter().map(|r| s.spawn(move || discover_project_worktrees(r))).collect();
         handles.into_iter().filter_map(|h| h.join().ok()).collect()
     });
+    // 追加已配置的联合空间（不扫描 Git Worktrees，仅挂接单一根路径供会话匹配与 Agent 感知）
+    for ws in registry.linked_workspaces {
+        if !ws.path.0.is_dir() {
+            let _ = std::fs::create_dir_all(&ws.path.0);
+        }
+        let ws_path = canon(&ws.path.0);
+        let single_wt = WorkbenchWorktree {
+            path: IpcPath(ws_path.clone()),
+            name: ws.name.clone(),
+            branch: None,
+            head: None,
+            main: true,
+            external_sessions: Vec::new(),
+        };
+        projects.push(WorkbenchProject {
+            path: IpcPath(ws_path),
+            name: ws.name,
+            group: "Linked Workspaces".to_owned(),
+            is_git: false,
+            branch: None,
+            worktrees: vec![single_wt],
+            is_linked_workspace: true,
+            linked_workspace_id: Some(ws.id),
+            linked_members: ws.members,
+        });
+    }
     // 按文件夹分组名 + 项目名稳定排序，贴合 Codeg 左侧多项目文件夹树
     projects.sort_by(|a, b| {
         a.group.to_lowercase().cmp(&b.group.to_lowercase()).then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
@@ -455,9 +554,13 @@ pub async fn workbench_remove_project(host: &Host, window: &str, path: PathBuf) 
     let cfg_clone = config_dir.clone();
     host.blocking(move || {
         let remove_key = path_key(&path);
-        let saved: Vec<PathBuf> =
-            load_saved_paths(&cfg_clone).into_iter().filter(|p| path_key(p) != remove_key).collect();
-        save_paths(&cfg_clone, &saved)
+        let mut registry = load_registry(&cfg_clone);
+        registry.projects.retain(|p| path_key(p) != remove_key);
+        if let Some(pos) = registry.linked_workspaces.iter().position(|ws| path_key(&ws.path.0) == remove_key) {
+            let removed = registry.linked_workspaces.remove(pos);
+            cleanup_linked_workspace_dir(&removed);
+        }
+        save_registry(&cfg_clone, &registry)
     })
     .await?;
 
@@ -633,56 +736,64 @@ pub async fn workbench_import_selected_sessions(
     let current_root = project.root.clone();
     let agents = project.agents.clone();
 
-    host.blocking(move || {
-        let mut saved = collect_project_roots(&config_dir, Some(&current_root));
-        let mut seen_folders: HashSet<String> = saved.iter().map(|p| path_key(p)).collect();
-        let mut created_folders = 0u32;
-        let mut imported = 0u32;
-        let mut skipped = 0u32;
-        let mut failed = 0u32;
-        let mut errors: Vec<String> = Vec::new();
+    let (res, saved) = host
+        .blocking(move || {
+            let mut saved = collect_project_roots(&config_dir, Some(&current_root));
+            let mut seen_folders: HashSet<String> = saved.iter().map(|p| path_key(p)).collect();
+            let mut created_folders = 0u32;
+            let mut imported = 0u32;
+            let mut skipped = 0u32;
+            let mut failed = 0u32;
+            let mut errors: Vec<String> = Vec::new();
 
-        for item in selections {
-            let target = canon(&item.folder_path);
-            let fk = path_key(&target);
-            match agents.import_session_for_root(&item.provider, &item.session_id, &target) {
-                Ok(_) => {
-                    imported += 1;
-                    if target.is_dir()
-                        && seen_folders.insert(fk)
-                        && !is_standalone_chat_root(&config_dir, &target)
-                        && !is_saved_or_worktree(&saved, &target)
-                    {
-                        saved.push(target);
-                        created_folders += 1;
+            for item in selections {
+                let target = canon(&item.folder_path);
+                let fk = path_key(&target);
+                match agents.import_session_for_root(&item.provider, &item.session_id, &target) {
+                    Ok(_) => {
+                        imported += 1;
+                        if target.is_dir()
+                            && seen_folders.insert(fk)
+                            && !is_standalone_chat_root(&config_dir, &target)
+                            && !is_saved_or_worktree(&saved, &target)
+                        {
+                            saved.push(target);
+                            created_folders += 1;
+                        }
                     }
-                }
-                Err(e) if e.message.contains("already a task") => {
-                    skipped += 1;
-                    if target.is_dir()
-                        && seen_folders.insert(fk)
-                        && !is_standalone_chat_root(&config_dir, &target)
-                        && !is_saved_or_worktree(&saved, &target)
-                    {
-                        saved.push(target);
-                        created_folders += 1;
+                    Err(e) if e.message.contains("already a task") => {
+                        skipped += 1;
+                        if target.is_dir()
+                            && seen_folders.insert(fk)
+                            && !is_standalone_chat_root(&config_dir, &target)
+                            && !is_saved_or_worktree(&saved, &target)
+                        {
+                            saved.push(target);
+                            created_folders += 1;
+                        }
                     }
-                }
-                Err(e) => {
-                    failed += 1;
-                    if errors.len() < 10 {
-                        errors.push(format!("{}/{}: {}", item.provider, item.session_id, e.message));
+                    Err(e) => {
+                        failed += 1;
+                        if errors.len() < 10 {
+                            errors.push(format!("{}/{}: {}", item.provider, item.session_id, e.message));
+                        }
                     }
                 }
             }
+            // 仅当本次确实新增了工作台项目目录时再写回 tangworks-workbench.json
+            if created_folders > 0 {
+                let _ = save_paths(&config_dir, &saved);
+            }
+            Ok((ImportSelectedResult { imported, skipped, created_folders, failed, errors }, saved))
+        })
+        .await?;
+    // 同步持久化信任新导入的项目目录，避免 macOS/Windows 导入后立即使用时触发 Restricted Mode
+    if res.created_folders > 0 {
+        for dir in &saved {
+            let _ = host.trust.decide(dir, true, true);
         }
-        // 仅当本次确实新增了工作台项目目录时再写回 tangworks-workbench.json
-        if created_folders > 0 {
-            let _ = save_paths(&config_dir, &saved);
-        }
-        Ok(ImportSelectedResult { imported, skipped, created_folders, failed, errors })
-    })
-    .await
+    }
+    Ok(res)
 }
 
 /// 查询工作台任意目录的 Git 仓库状态与全部分支（本地 + 远程），供跨项目新任务栏与顶部切换器使用
@@ -781,6 +892,289 @@ pub async fn workbench_set_session_deleted(
         .map_err(IdeError::internal)
 }
 
+/// 生成跨平台安全的目录名（过滤 Windows/macOS/Linux 非法路径字符）
+fn sanitize_dir_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            c if c.is_control() => '-',
+            c => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|c: char| c == '.' || c == ' ' || c == '-');
+    if trimmed.is_empty() { "workspace".to_owned() } else { trimmed.to_owned() }
+}
+
+/// 判断路径是否为符号链接或 Windows NTFS 目录联接（Junction / Reparse Point），
+/// 用于安全卸载软链，确保绝不误删源项目中的真实文件。
+fn is_link_or_junction(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT (0x0400) 覆盖 NTFS Junction 与目录符号链接
+        (meta.file_attributes() & 0x0400) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// 安全移除单个目录软链/联接（绝不递归删除源项目目录）
+fn remove_dir_link(link: &Path) -> IdeResult<()> {
+    if !is_link_or_junction(link) {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    let res = std::fs::remove_dir(link).or_else(|_| std::fs::remove_file(link));
+    #[cfg(not(windows))]
+    let res = std::fs::remove_file(link);
+    res.map_err(|e| IdeError::internal(format!("unlink {}: {e}", link.display())))
+}
+
+/// 创建跨平台目录软链：Unix 使用 symlink；Windows 优先 symlink_dir，无管理员/开发者模式权限时自动回退 NTFS Junction (`mklink /J`)
+fn create_dir_link(target: &Path, link: &Path) -> IdeResult<()> {
+    if is_link_or_junction(link) {
+        remove_dir_link(link)?;
+    } else if link.exists() {
+        return Err(IdeError::invalid(format!("target path already exists and is not a link: {}", link.display())));
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+            .map_err(|e| IdeError::internal(format!("symlink {} -> {}: {e}", link.display(), target.display())))
+    }
+    #[cfg(windows)]
+    {
+        if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+            return Ok(());
+        }
+        // 非管理员且未开启开发者模式时，回退使用 NTFS 目录联接（mklink /J），无需提权且所有 CLI/Agent 透明可读。
+        // 注意：Windows `mklink` 会将正斜杠 `/` 误解析为命令行开关，必须统一转为反斜杠 `\` 并用 raw_arg 精确加引号兼容带空格路径。
+        use std::os::windows::process::CommandExt;
+        let link_win = link.to_string_lossy().replace('/', "\\");
+        let target_win = target.to_string_lossy().replace('/', "\\");
+        let mut cmd = std::process::Command::new("cmd");
+        ide_core::process::prepare(&mut cmd);
+        let output = cmd
+            .args(["/D", "/S", "/C"])
+            .raw_arg(format!("\"mklink /J \"{link_win}\" \"{target_win}\"\""))
+            .output()
+            .map_err(|e| IdeError::internal(format!("run mklink /J: {e}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(IdeError::internal(format!(
+                "create junction {} -> {} failed: {} {}",
+                link_win,
+                target_win,
+                stderr.trim(),
+                stdout.trim()
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// 为一组源项目/工作树路径分配唯一且稳定的软链子目录别名（同名自动追加 `-2`, `-3`）
+fn build_linked_members(member_paths: &[PathBuf]) -> IdeResult<Vec<WorkbenchLinkedMember>> {
+    let mut members = Vec::new();
+    let mut seen_sources = HashSet::new();
+    let mut used_aliases = HashSet::new();
+
+    for raw in member_paths {
+        if !raw.is_dir() {
+            return Err(IdeError::not_found(format!("folder does not exist: {}", raw.display())));
+        }
+        let target = canon(raw);
+        let src_key = path_key(&target);
+        if !seen_sources.insert(src_key) {
+            continue;
+        }
+        let base_name =
+            target.file_name().map(|n| sanitize_dir_name(&n.to_string_lossy())).unwrap_or_else(|| "project".to_owned());
+        let mut alias = base_name.clone();
+        let mut idx = 2usize;
+        while !used_aliases.insert(alias.to_lowercase()) {
+            alias = format!("{base_name}-{idx}");
+            idx += 1;
+        }
+        members.push(WorkbenchLinkedMember { alias, source_path: IpcPath(target) });
+    }
+    Ok(members)
+}
+
+/// 将联合空间磁盘目录中的软链同步到目标 `members`（仅操作软链/联接，绝不删除非软链的用户文件）
+fn sync_workspace_links(ws_dir: &Path, members: &[WorkbenchLinkedMember]) -> IdeResult<()> {
+    std::fs::create_dir_all(ws_dir)
+        .map_err(|e| IdeError::internal(format!("create workspace dir {}: {e}", ws_dir.display())))?;
+
+    let desired_aliases: HashSet<String> = members.iter().map(|m| m.alias.to_lowercase()).collect();
+    if let Ok(entries) = std::fs::read_dir(ws_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if is_link_or_junction(&p) {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                if !desired_aliases.contains(&name) {
+                    remove_dir_link(&p)?;
+                }
+            }
+        }
+    }
+
+    for member in members {
+        let link_path = ws_dir.join(&member.alias);
+        // 若已有指向其他目标的软链，先移除再重建
+        if is_link_or_junction(&link_path) {
+            remove_dir_link(&link_path)?;
+        }
+        create_dir_link(&member.source_path.0, &link_path)?;
+    }
+    Ok(())
+}
+
+/// 安全清理联合空间目录：仅解除其中的软链/联接，然后仅当目录为空时移除目录本身，绝不伤及源项目文件
+fn cleanup_linked_workspace_dir(ws: &WorkbenchLinkedWorkspace) {
+    let ws_dir = &ws.path.0;
+    if let Ok(entries) = std::fs::read_dir(ws_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if is_link_or_junction(&p) {
+                let _ = remove_dir_link(&p);
+            }
+        }
+    }
+    // 仅在目录为空时移除空目录，若用户在其中手动放了真实文件则保留不误删
+    let _ = std::fs::remove_dir(ws_dir);
+}
+
+/// 创建一个新的「联合空间」：自建聚合目录并将指定的项目或工作树软链到该目录下，供 Agent 跨仓感知文件
+#[command(trust = always)]
+pub async fn workbench_create_linked_workspace(
+    host: &Host,
+    window: &str,
+    name: String,
+    base_dir: Option<PathBuf>,
+    member_paths: Vec<PathBuf>,
+) -> IdeResult<WorkbenchSnapshot> {
+    let trimmed_name = name.trim().to_owned();
+    if trimmed_name.is_empty() {
+        return Err(IdeError::invalid("workspace name cannot be empty"));
+    }
+    let config_dir = host.config_dir.clone();
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let current_root = project.as_ref().map(|p| p.root.clone());
+    let agents = project.map(|p| p.agents.clone());
+
+    let cfg_clone = config_dir.clone();
+    let created_path = host
+        .blocking(move || {
+            let members = build_linked_members(&member_paths)?;
+            let parent =
+                base_dir.filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| cfg_clone.join(LINKED_WORKSPACES_DIR));
+            std::fs::create_dir_all(&parent)
+                .map_err(|e| IdeError::internal(format!("create workspaces base dir {}: {e}", parent.display())))?;
+
+            let slug = sanitize_dir_name(&trimmed_name);
+            let mut ws_dir = parent.join(&slug);
+            let mut suffix = 2usize;
+            while ws_dir.exists() {
+                ws_dir = parent.join(format!("{slug}-{suffix}"));
+                suffix += 1;
+            }
+            sync_workspace_links(&ws_dir, &members)?;
+            let ws_canon = canon(&ws_dir);
+            let id = format!(
+                "ws-{}-{}",
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0),
+                slug
+            );
+            let mut registry = load_registry(&cfg_clone);
+            registry.linked_workspaces.push(WorkbenchLinkedWorkspace {
+                id,
+                name: trimmed_name,
+                path: IpcPath(ws_canon.clone()),
+                members,
+            });
+            save_registry(&cfg_clone, &registry)?;
+            Ok(ws_canon)
+        })
+        .await?;
+
+    // 持久化信任新创建的联合空间目录，确保 Agent 立即拥有文件读写权限
+    let _ = host.trust.decide(&created_path, true, true);
+    build_fast_snapshot(host, config_dir, current_root, agents).await
+}
+
+/// 更新已有的「联合空间」名称或软链成员（增删成员仅操作软链，绝不触碰源项目文件）
+#[command(trust = always)]
+pub async fn workbench_update_linked_workspace(
+    host: &Host,
+    window: &str,
+    id: String,
+    name: Option<String>,
+    member_paths: Vec<PathBuf>,
+) -> IdeResult<WorkbenchSnapshot> {
+    let config_dir = host.config_dir.clone();
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let current_root = project.as_ref().map(|p| p.root.clone());
+    let agents = project.map(|p| p.agents.clone());
+
+    let cfg_clone = config_dir.clone();
+    host.blocking(move || {
+        let mut registry = load_registry(&cfg_clone);
+        let ws = registry
+            .linked_workspaces
+            .iter_mut()
+            .find(|w| w.id == id)
+            .ok_or_else(|| IdeError::not_found(format!("linked workspace {id} not found")))?;
+        if let Some(new_name) = name {
+            let trimmed = new_name.trim();
+            if !trimmed.is_empty() {
+                ws.name = trimmed.to_owned();
+            }
+        }
+        let members = build_linked_members(&member_paths)?;
+        sync_workspace_links(&ws.path.0, &members)?;
+        ws.members = members;
+        save_registry(&cfg_clone, &registry)
+    })
+    .await?;
+
+    build_fast_snapshot(host, config_dir, current_root, agents).await
+}
+
+/// 删除一个「联合空间」（安全解除所有成员软链，绝不删除源项目任何文件）
+#[command(trust = always)]
+pub async fn workbench_delete_linked_workspace(host: &Host, window: &str, id: String) -> IdeResult<WorkbenchSnapshot> {
+    let config_dir = host.config_dir.clone();
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let current_root = project.as_ref().map(|p| p.root.clone());
+    let agents = project.map(|p| p.agents.clone());
+
+    let cfg_clone = config_dir.clone();
+    host.blocking(move || {
+        let mut registry = load_registry(&cfg_clone);
+        if let Some(pos) = registry.linked_workspaces.iter().position(|w| w.id == id) {
+            let removed = registry.linked_workspaces.remove(pos);
+            cleanup_linked_workspace_dir(&removed);
+            save_registry(&cfg_clone, &registry)?;
+        }
+        Ok(())
+    })
+    .await?;
+
+    build_fast_snapshot(host, config_dir, current_root, agents).await
+}
+
 ide_command::domain!(
     workbench:
     workbench_snapshot,
@@ -788,6 +1182,9 @@ ide_command::domain!(
     workbench_scan_all_sessions,
     workbench_add_folder,
     workbench_remove_project,
+    workbench_create_linked_workspace,
+    workbench_update_linked_workspace,
+    workbench_delete_linked_workspace,
     workbench_import_session,
     workbench_import_selected_sessions,
     workbench_set_session_deleted,
@@ -954,5 +1351,64 @@ mod tests {
         for path in ["D:/work/project/TangWorks", "C:/Users/me/orca/workspaces/proj"] {
             assert!(!is_ignored_import_folder(Path::new(path), Some(home), &roots), "{path} should be kept");
         }
+    }
+
+    #[tokio::test]
+    async fn linked_workspace_creates_symlinks_and_deletes_safely_without_touching_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let src_a = base.join("proj-a");
+        let src_b = base.join("nested").join("proj-a"); // 同名目录测试别名消解
+        std::fs::create_dir_all(&src_a).unwrap();
+        std::fs::create_dir_all(&src_b).unwrap();
+        std::fs::write(src_a.join("hello.txt"), "from-a").unwrap();
+        std::fs::write(src_b.join("world.txt"), "from-b").unwrap();
+
+        let host = test_host(base);
+        let snap = workbench_create_linked_workspace(
+            &host,
+            "main",
+            "全栈联调".into(),
+            None,
+            vec![src_a.clone(), src_b.clone()],
+        )
+        .await
+        .unwrap();
+
+        let ws = snap.projects.iter().find(|p| p.is_linked_workspace).expect("linked workspace in snapshot");
+        assert_eq!(ws.name, "全栈联调");
+        assert_eq!(ws.linked_members.len(), 2);
+        assert_eq!(ws.linked_members[0].alias, "proj-a");
+        assert_eq!(ws.linked_members[1].alias, "proj-a-2");
+
+        // 通过软链可以读取到两个源项目的文件
+        assert_eq!(std::fs::read_to_string(ws.path.0.join("proj-a").join("hello.txt")).unwrap(), "from-a");
+        assert_eq!(std::fs::read_to_string(ws.path.0.join("proj-a-2").join("world.txt")).unwrap(), "from-b");
+
+        let ws_id = ws.linked_workspace_id.clone().unwrap();
+        let ws_dir = ws.path.0.clone();
+
+        // 更新成员：移除 src_b，确认 src_b 原文件毫发无损
+        let snap2 = workbench_update_linked_workspace(
+            &host,
+            "main",
+            ws_id.clone(),
+            Some("后端联调".into()),
+            vec![src_a.clone()],
+        )
+        .await
+        .unwrap();
+        let ws2 = snap2.projects.iter().find(|p| p.linked_workspace_id.as_deref() == Some(&ws_id)).unwrap();
+        assert_eq!(ws2.name, "后端联调");
+        assert_eq!(ws2.linked_members.len(), 1);
+        assert!(!ws_dir.join("proj-a-2").exists());
+        assert_eq!(std::fs::read_to_string(src_b.join("world.txt")).unwrap(), "from-b");
+
+        // 删除联合空间：解除所有软链，源项目文件完好无损
+        let snap3 = workbench_delete_linked_workspace(&host, "main", ws_id).await.unwrap();
+        assert!(snap3.projects.iter().all(|p| !p.is_linked_workspace));
+        assert!(!ws_dir.exists());
+        assert_eq!(std::fs::read_to_string(src_a.join("hello.txt")).unwrap(), "from-a");
+        assert_eq!(std::fs::read_to_string(src_b.join("world.txt")).unwrap(), "from-b");
     }
 }

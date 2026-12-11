@@ -52,13 +52,14 @@ const windowsPath = (path: string) => /^[A-Za-z]:[\\/]/.test(path) || path.start
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
 
-/** Matches `dir` followed by a separator; on Windows either separator and any letter case. */
+/** Matches `dir` followed by a separator; on Windows either separator, optional leading `/`, and any letter case. */
 function folderPrefix(dir: string): RegExp | null {
   const trimmed = dir.replace(/[\\/]+$/, "");
   if (!trimmed) return null;
   if (!windowsPath(trimmed)) return new RegExp(`${escape(trimmed)}/`, "g");
   const parts = trimmed.split(/[\\/]+/).map((part) => escape(part));
-  return new RegExp(`${parts.join("[\\\\/]+")}[\\\\/]`, "gi");
+  // 兼容工具日志中带前导斜杠的 Windows 路径（例如 `/D:/work/project/...`）
+  return new RegExp(`/?${parts.join("[\\\\/]+")}[\\\\/]`, "gi");
 }
 
 /** Whether `a` and `b` name the same folder (Windows: either separator, any letter case). */

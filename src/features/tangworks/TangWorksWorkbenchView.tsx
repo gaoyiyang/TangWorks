@@ -95,9 +95,11 @@ import { CodegAgentsPanel } from "./CodegAgentsPanel";
 import { CodegImportSessionsPanel } from "./CodegImportSessionsPanel";
 import { SessionDetailsPanel } from "./SessionDetailsPanel";
 import { WorkbenchProjectTreePanel } from "./WorkbenchProjectTreePanel";
+import { LinkedWorkspaceModal, type LinkedWorkspaceEditTarget } from "./LinkedWorkspaceModal";
 import {
   DEFAULT_LEFT_SIDEBAR_WIDTH,
   DEFAULT_RIGHT_INSPECTOR_WIDTH,
+  DEFAULT_SECTION_ORDER,
   MAX_LEFT_SIDEBAR_WIDTH,
   MAX_RIGHT_INSPECTOR_WIDTH,
   MIN_LEFT_SIDEBAR_WIDTH,
@@ -106,6 +108,7 @@ import {
   normWorkbenchPath,
   useWorkbenchGroups,
   type WorkbenchColorTag,
+  type WorkbenchSectionId,
 } from "./workbenchGroups";
 import styles from "./TangWorksWorkbench.module.css";
 
@@ -164,7 +167,11 @@ const AUTO_ARCHIVE_DAY_PRESETS = [0, 7, 14, 30] as const;
 const AUTO_DELETE_DAY_PRESETS = [0, 7, 30, 90] as const;
 const DAY_MS = 86_400_000;
 
-type TimeBucketKey = "inProgress" | "today" | "yesterday" | "last7Days" | "last30Days" | "older";
+function fallbackWorktreeSlug(): string {
+  return `wt-${Date.now().toString(36)}`;
+}
+
+type TimeBucketKey = "pinned" | "inProgress" | "today" | "yesterday" | "last7Days" | "last30Days" | "older";
 
 /** 参考 Codeg 将最近会话按时间段归类（进行中 / 今天 / 昨天 / 最近 7 天 / 最近 30 天 / 更早） */
 function classifyTimeBucket(updatedMs: number, busy: boolean, nowMs: number): TimeBucketKey {
@@ -278,7 +285,10 @@ const BOTTOM_TERMINAL_HEIGHT_KEY = "tangworks.workbench.bottomTerminalHeight";
 const DEFAULT_BOTTOM_TERMINAL_HEIGHT = 240;
 const MIN_BOTTOM_TERMINAL_HEIGHT = 140;
 const MAX_BOTTOM_TERMINAL_HEIGHT = 640;
-type DragPayload = { kind: "project"; path: string } | { kind: "group"; id: string };
+type DragPayload =
+  | { kind: "project"; path: string }
+  | { kind: "group"; id: string }
+  | { kind: "section"; id: WorkbenchSectionId };
 
 function isPathInsideOrEqual(target: string | null | undefined, root: string | null | undefined): boolean {
   const t = normPath(target);
@@ -522,6 +532,18 @@ export function TangWorksWorkbenchView() {
   // toggle must flip the value actually in effect, not `null` read as false.
   const editorTabMultipleRows = useEditorPrefs().tabs.multipleRows;
   const setTabMultipleRows = useWorkbenchGroups((s) => s.setTabMultipleRows);
+  const sectionOrder = useWorkbenchGroups((s) => s.sectionOrder);
+  const hiddenSections = useWorkbenchGroups((s) => s.hiddenSections);
+  const pinnedSessionKeys = useWorkbenchGroups((s) => s.pinnedSessionKeys);
+  const reorderSections = useWorkbenchGroups((s) => s.reorderSections);
+  const toggleSectionHidden = useWorkbenchGroups((s) => s.toggleSectionHidden);
+  const togglePinSession = useWorkbenchGroups((s) => s.togglePinSession);
+  const hiddenSectionSet = useMemo(() => new Set<WorkbenchSectionId>(hiddenSections), [hiddenSections]);
+  const pinnedRankMap = useMemo(() => {
+    const map = new Map<string, number>();
+    pinnedSessionKeys.forEach((k, idx) => map.set(k, idx));
+    return map;
+  }, [pinnedSessionKeys]);
   const gridRef = useRef<HTMLDivElement>(null);
   const centerRef = useRef<HTMLElement>(null);
 
@@ -543,9 +565,20 @@ export function TangWorksWorkbenchView() {
     place: "before" | "after";
     groupId: string | null;
   } | null>(null);
-  const [dragGhost, setDragGhost] = useState<{ label: string; kind: "project" | "group"; x: number; y: number } | null>(
-    null,
-  );
+  // 拖拽左侧大类分区（文件夹 / 聊天 / 最近）排序时的目标分区与插入位置
+  const [sectionDropTarget, setSectionDropTarget] = useState<{
+    id: WorkbenchSectionId;
+    place: "before" | "after";
+  } | null>(null);
+  const [dragGhost, setDragGhost] = useState<{
+    label: string;
+    kind: "project" | "group" | "section";
+    x: number;
+    y: number;
+  } | null>(null);
+  // 联合空间（虚拟聚合项目）创建/编辑弹窗状态
+  const [linkedModalOpen, setLinkedModalOpen] = useState(false);
+  const [linkedModalTarget, setLinkedModalTarget] = useState<LinkedWorkspaceEditTarget | null>(null);
   const suppressNextClickRef = useRef(false);
 
   // 会话内「切换分支 / 引入已有工作树 / 新建分支或工作树」浮层状态（对齐 Codeg BranchDropdown）
@@ -680,6 +713,9 @@ export function TangWorksWorkbenchView() {
             isGit: pWts.length > 0,
             branch: pBranch,
             worktrees: pWts,
+            isLinkedWorkspace: false,
+            linkedWorkspaceId: null,
+            linkedMembers: [],
           });
         };
         if (curr?.root) {
@@ -1153,9 +1189,24 @@ export function TangWorksWorkbenchView() {
         return !projectKeys.has(cwdKey) && (!rootKey || !projectKeys.has(rootKey));
       })
       .filter((t) => !q || t.title.toLowerCase().includes(q) || t.provider.toLowerCase().includes(q))
-      .sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
+      .sort((a, b) => {
+        const ra = pinnedRankMap.get(`live:${a.id}`);
+        const rb = pinnedRankMap.get(`live:${b.id}`);
+        if (ra !== undefined && rb !== undefined) return ra - rb;
+        if (ra !== undefined) return -1;
+        if (rb !== undefined) return 1;
+        return (b.updatedMs ?? 0) - (a.updatedMs ?? 0);
+      });
     return !q && recentSessionLimit > 0 ? list.slice(0, recentSessionLimit) : list;
-  }, [allTasks, recentSessionLimit, showArchivedSessions, showDeletedSessions, treeQuery, visibleProjects]);
+  }, [
+    allTasks,
+    pinnedRankMap,
+    recentSessionLimit,
+    showArchivedSessions,
+    showDeletedSessions,
+    treeQuery,
+    visibleProjects,
+  ]);
 
   /** Codeg「最近」分区：跨全部项目与 Worktree 最近 N 条会话（按配置决定是否包含已归档会话） */
   const recentTimeline = useMemo(() => {
@@ -1227,12 +1278,20 @@ export function TangWorksWorkbenchView() {
     }
     const sorted = items
       .filter((it) => !q || it.title.toLowerCase().includes(q) || it.projectLabel.toLowerCase().includes(q))
-      .sort((a, b) => b.updatedMs - a.updatedMs);
+      .sort((a, b) => {
+        const ra = pinnedRankMap.get(a.key);
+        const rb = pinnedRankMap.get(b.key);
+        if (ra !== undefined && rb !== undefined) return ra - rb;
+        if (ra !== undefined) return -1;
+        if (rb !== undefined) return 1;
+        return b.updatedMs - a.updatedMs;
+      });
     return !q && recentSessionLimit > 0 ? sorted.slice(0, recentSessionLimit) : sorted;
   }, [
     allTasks,
     archivedExtSet,
     deletedExtSet,
+    pinnedRankMap,
     recentSessionLimit,
     showArchivedSessions,
     showDeletedSessions,
@@ -1240,18 +1299,20 @@ export function TangWorksWorkbenchView() {
     visibleProjects,
   ]);
 
-  /** 按 Codeg 时间段分组的「最近」时间线 */
+  /** 按 Codeg 时间段分组的「最近」时间线（置顶会话单独排在最上方「置顶」分组） */
   const recentTimeGroups = useMemo(() => {
-    const order: TimeBucketKey[] = ["inProgress", "today", "yesterday", "last7Days", "last30Days", "older"];
+    const order: TimeBucketKey[] = ["pinned", "inProgress", "today", "yesterday", "last7Days", "last30Days", "older"];
     const map = new Map<TimeBucketKey, typeof recentTimeline>();
     for (const item of recentTimeline) {
-      const b = classifyTimeBucket(item.updatedMs, item.busy, nowAnchorMs);
+      const b: TimeBucketKey = pinnedRankMap.has(item.key)
+        ? "pinned"
+        : classifyTimeBucket(item.updatedMs, item.busy, nowAnchorMs);
       const arr = map.get(b) ?? [];
       arr.push(item);
       map.set(b, arr);
     }
     return order.filter((k) => (map.get(k)?.length ?? 0) > 0).map((k) => ({ key: k, items: map.get(k)! }));
-  }, [nowAnchorMs, recentTimeline]);
+  }, [nowAnchorMs, pinnedRankMap, recentTimeline]);
 
   /** 当前活跃会话上下文（所属项目、所属工作树、分支） */
   const activeTaskId =
@@ -1603,6 +1664,44 @@ export function TangWorksWorkbenchView() {
     }
   };
 
+  /** 直接通过 Git Worktree 打开已有分支（不新建分支；若已有工作树检出该分支则直接切换并引入侧栏） */
+  const handleOpenBranchInWorktree = async (branch: { name: string; remote: boolean }) => {
+    if (!activeOwnerProject) return;
+    const targetPath = activeWorkspacePath || activeOwnerProject.path;
+    const localName = localBranchName(branch.name, branch.remote);
+    const existing = worktreeHoldingBranch([activeOwnerProject], targetPath, localName);
+    if (existing) {
+      switchToExistingWorktree(activeOwnerProject, existing);
+      return;
+    }
+    setSwitchingBranchName(branch.name);
+    setWtError(null);
+    try {
+      const parent = dirname(activeOwnerProject.path);
+      const slug = slugBranch(localName) || fallbackWorktreeSlug();
+      const sep = activeOwnerProject.path.includes("\\") ? "\\" : "/";
+      const targetDir = `${parent}${sep}${activeOwnerProject.name}-${slug}`;
+      const hasLocalBranch = projectBranches.some((b) => !b.remote && b.name === localName);
+      // 本地已有该分支时直接 `git worktree add <dir> <localName>`（不建新分支）；仅远程分支且本地尚无同名分支时创建同名跟踪分支
+      const commitish = hasLocalBranch ? localName : branch.name;
+      const newBranch = branch.remote && !hasLocalBranch ? localName : null;
+      const next = await call(
+        commands.workbenchGitCreateWorktree(activeOwnerProject.path, targetDir, commitish, newBranch),
+      );
+      writeWorkbenchCache(next);
+      setSnapshot(next);
+      pinWorktree(activeOwnerProject.path, targetDir);
+      setTargetWorkspace(targetDir, localName);
+      bumpWorkbenchRevision();
+      setWtMenuOpen(false);
+      setWtMenuQuery("");
+    } catch (e) {
+      setWtError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSwitchingBranchName(null);
+    }
+  };
+
   /** 从某个分支快速预填「基于此分支新建分支 / 新建工作树」 */
   const prefillCreateFromBranch = (branchName: string, mode: "branch" | "worktree") => {
     setWtCreateMode(mode);
@@ -1611,11 +1710,11 @@ export function TangWorksWorkbenchView() {
     queueMicrotask(() => newWtInputRef.current?.focus());
   };
 
-  /** 在会话面包屑里「基于指定分支新建并切换分支」或「基于指定分支新建 Git Worktree 并引入左侧」 */
+  /** 在会话面包屑里「基于指定分支新建并切换分支」或「新建/直接打开 Git Worktree 并引入左侧」 */
   const handleCreateBranchOrWorktree = async () => {
     if (!activeOwnerProject) return;
     const branch = newWtBranch.trim();
-    if (!branch) return;
+    if (wtCreateMode === "branch" && !branch) return;
     setCreatingWt(true);
     setWtError(null);
     const base = newWtBase.trim() || activeWorkspaceBranch || "HEAD";
@@ -1629,9 +1728,13 @@ export function TangWorksWorkbenchView() {
         bumpWorkbenchRevision();
         setNewWtBranch("");
         setWtMenuOpen(false);
+      } else if (!branch) {
+        // 留空新分支名时，直接通过工作树打开所选基准分支（不额外创建新分支）
+        const matchedBranch = projectBranches.find((b) => b.name === base);
+        await handleOpenBranchInWorktree(matchedBranch ?? { name: base, remote: false });
       } else {
         const parent = dirname(activeOwnerProject.path);
-        const slug = slugBranch(branch) || `wt-${Date.now().toString(36)}`;
+        const slug = slugBranch(branch) || fallbackWorktreeSlug();
         const sep = activeOwnerProject.path.includes("\\") ? "\\" : "/";
         const targetDir = `${parent}${sep}${activeOwnerProject.name}-${slug}`;
         const next = await call(commands.workbenchGitCreateWorktree(activeOwnerProject.path, targetDir, base, branch));
@@ -2097,6 +2200,8 @@ export function TangWorksWorkbenchView() {
 
   const buildLiveTaskContextMenu = (task: AgentTask, opts?: { fromTab?: boolean }): MenuItem[] => {
     const isArchived = task.status === "archived";
+    const pinKey = `live:${task.id}`;
+    const isPinned = pinnedRankMap.has(pinKey);
     const items: MenuItem[] = [];
     if (!opts?.fromTab) {
       items.push(
@@ -2104,6 +2209,11 @@ export function TangWorksWorkbenchView() {
           label: "New Conversation",
           icon: "plus",
           run: () => startNewSessionAt(task.cwd || task.projectRoot || null, null),
+        },
+        {
+          label: isPinned ? "Unpin Conversation" : "Pin Conversation",
+          icon: "pin",
+          run: () => togglePinSession(pinKey),
         },
         { kind: "separator" },
       );
@@ -2336,6 +2446,8 @@ export function TangWorksWorkbenchView() {
 
   const timeBucketTitle = (bucket: TimeBucketKey): string => {
     switch (bucket) {
+      case "pinned":
+        return tx("Pinned");
       case "inProgress":
         return tx("In progress");
       case "today":
@@ -2412,6 +2524,55 @@ export function TangWorksWorkbenchView() {
     } catch {
       // 即使处于旧版降级模式，hideProject 也已立即从左侧隐藏
     }
+  };
+
+  /** 打开「新建联合空间」弹窗 */
+  const openCreateLinkedWorkspace = () => {
+    setLinkedModalTarget(null);
+    setLinkedModalOpen(true);
+  };
+
+  /** 打开「管理联合空间」弹窗 */
+  const openEditLinkedWorkspace = (proj: WorkbenchProject) => {
+    if (!proj.isLinkedWorkspace || !proj.linkedWorkspaceId) return;
+    setLinkedModalTarget({
+      id: proj.linkedWorkspaceId,
+      name: proj.name,
+      path: proj.path,
+      memberPaths: proj.linkedMembers.map((m) => m.sourcePath),
+    });
+    setLinkedModalOpen(true);
+  };
+
+  /** 提交新建或更新联合空间（后端创建聚合目录并软链各源项目/工作树） */
+  const handleSaveLinkedWorkspace = async (payload: {
+    id?: string;
+    name: string;
+    baseDir: string | null;
+    memberPaths: string[];
+  }) => {
+    const next = payload.id
+      ? await call(commands.workbenchUpdateLinkedWorkspace(payload.id, payload.name, payload.memberPaths))
+      : await call(commands.workbenchCreateLinkedWorkspace(payload.name, payload.baseDir, payload.memberPaths));
+    writeWorkbenchCache(next);
+    setSnapshot(next);
+    setSectionsOpen((s) => ({ ...s, folders: true }));
+    const matched = next.projects.find(
+      (p) => p.isLinkedWorkspace && (payload.id ? p.linkedWorkspaceId === payload.id : p.name === payload.name),
+    );
+    if (matched) {
+      unhideProject(matched.path);
+      setCollapsed((prev) => ({ ...prev, [`p:${matched.path}`]: false }));
+      setJustAddedPath(normPath(matched.path));
+    }
+    setFolderNotice(`${payload.id ? tx("Updated linked workspace") : tx("Created linked workspace")}: ${payload.name}`);
+  };
+
+  /** 删除联合空间（后端仅安全解除软链，绝不触碰源项目文件） */
+  const handleDeleteLinkedWorkspace = async (id: string) => {
+    const next = await call(commands.workbenchDeleteLinkedWorkspace(id));
+    writeWorkbenchCache(next);
+    setSnapshot(next);
   };
 
   const openInNewEditorWindow = async (path: string, files: string[] = []) => {
@@ -2502,6 +2663,17 @@ export function TangWorksWorkbenchView() {
         icon: "plus",
         run: () => startNewSessionAt(proj.path, proj.branch, proj.path),
       },
+      ...(proj.isLinkedWorkspace
+        ? ([
+            {
+              id: "proj-manage-linked",
+              label: tx("Manage Linked Workspace…"),
+              verbatim: true,
+              icon: "edit",
+              run: () => openEditLinkedWorkspace(proj),
+            },
+          ] satisfies MenuItem[])
+        : []),
       {
         id: "proj-open-tree",
         label: tx("View Project Tree"),
@@ -2886,14 +3058,28 @@ export function TangWorksWorkbenchView() {
    */
   const startPointerDrag = (e: ReactPointerEvent, payload: DragPayload, label: string) => {
     if (e.button !== 0) return;
-    // 忽略点击右侧操作图标按钮（+ / ↗ / ×）时的按下事件
-    if ((e.target as HTMLElement | null)?.closest(`.${styles.rowHoverActions}`)) return;
+    // 忽略点击右侧操作图标按钮（+ / ↗ / × / 隐藏）时的按下事件
+    if ((e.target as HTMLElement | null)?.closest(`.${styles.rowHoverActions}, .${styles.headerActions}`)) return;
 
     const startX = e.clientX;
     const startY = e.clientY;
     let dragging = false;
     let activeDropKey: string | null = null;
     let activeProjectDrop: { path: string; place: "before" | "after"; groupId: string | null } | null = null;
+    let activeSectionDrop: { id: WorkbenchSectionId; place: "before" | "after" } | null = null;
+
+    const resolveSectionDrop = (
+      clientX: number,
+      clientY: number,
+    ): { id: WorkbenchSectionId; place: "before" | "after" } | null => {
+      if (payload.kind !== "section") return null;
+      const el = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>("[data-drop-section]");
+      const targetId = el?.dataset.dropSection as WorkbenchSectionId | undefined;
+      if (!targetId || targetId === payload.id) return null;
+      const rect = el!.getBoundingClientRect();
+      const place: "before" | "after" = clientY < rect.top + rect.height / 2 ? "before" : "after";
+      return { id: targetId, place };
+    };
 
     const resolveProjectDrop = (
       clientX: number,
@@ -2926,6 +3112,7 @@ export function TangWorksWorkbenchView() {
       setDragGhost(null);
       setDropTargetKey(null);
       setProjectDropTarget(null);
+      setSectionDropTarget(null);
       if (dragging) {
         window.setTimeout(() => {
           suppressNextClickRef.current = false;
@@ -2941,6 +3128,14 @@ export function TangWorksWorkbenchView() {
       }
       ev.preventDefault();
       setDragGhost({ label, kind: payload.kind, x: ev.clientX, y: ev.clientY });
+      if (payload.kind === "section") {
+        const nextSec = resolveSectionDrop(ev.clientX, ev.clientY);
+        if (activeSectionDrop?.id !== nextSec?.id || activeSectionDrop?.place !== nextSec?.place) {
+          activeSectionDrop = nextSec;
+          setSectionDropTarget(nextSec);
+        }
+        return;
+      }
       const nextProj = resolveProjectDrop(ev.clientX, ev.clientY);
       if (nextProj) {
         if (
@@ -2970,6 +3165,14 @@ export function TangWorksWorkbenchView() {
 
     const onUp = (ev: PointerEvent) => {
       if (dragging) {
+        if (payload.kind === "section") {
+          const finalSec = resolveSectionDrop(ev.clientX, ev.clientY) ?? activeSectionDrop;
+          if (finalSec) {
+            reorderSections(payload.id, finalSec.id, finalSec.place);
+          }
+          cleanup();
+          return;
+        }
         const finalProj = resolveProjectDrop(ev.clientX, ev.clientY) ?? activeProjectDrop;
         if (payload.kind === "project" && finalProj) {
           // 拖到其他分组内的项目行上时，同步归入该分组并落到目标位置
@@ -3167,6 +3370,10 @@ export function TangWorksWorkbenchView() {
             {addingFolder ? <Spinner size={14} /> : <Icon name="folder" size={14} />}
             {addingFolder ? <T>Adding folder…</T> : <T>Add Folder / Project…</T>}
           </button>
+          <button type="button" className={styles.navActionBtn} onClick={openCreateLinkedWorkspace}>
+            <Icon name="layers" size={14} />
+            <T>New Linked Workspace…</T>
+          </button>
           <button
             type="button"
             className={clsx(styles.navActionBtn, activeCanvas.key === IMPORT_SESSIONS_KEY && styles.navActionActive)}
@@ -3245,6 +3452,26 @@ export function TangWorksWorkbenchView() {
               >
                 {recentGroupedByTime ? <T>Enabled</T> : <T>Disabled</T>}
               </button>
+            </div>
+            <div className={styles.limitCustomRow}>
+              <span>
+                <T>Visible sections</T>
+              </span>
+            </div>
+            <div className={styles.limitPresets}>
+              {DEFAULT_SECTION_ORDER.map((secId) => {
+                const visible = !hiddenSectionSet.has(secId);
+                return (
+                  <button
+                    key={`sec-${secId}`}
+                    type="button"
+                    className={clsx(styles.limitChip, visible && styles.limitChipActive)}
+                    onClick={() => toggleSectionHidden(secId)}
+                  >
+                    {secId === "folders" ? <T>Folders</T> : secId === "chats" ? <T>Chats</T> : <T>Recent</T>}
+                  </button>
+                );
+              })}
             </div>
             <div className={styles.limitCustomRow}>
               <span>
@@ -3368,880 +3595,1115 @@ export function TangWorksWorkbenchView() {
             </div>
           )}
 
-          {/* 分区 1：文件夹（平铺显示所选文件夹；支持用户手动建分组、拖拽归组/取消分组、按需引入工作树与移除） */}
-          <div
-            data-drop-group="ungrouped"
-            className={clsx(styles.sectionBar, dropTargetKey === "ungrouped" && styles.dropTarget)}
-          >
-            <button
-              type="button"
-              className={styles.sectionToggleBtn}
-              onClick={() => setSectionsOpen((s) => ({ ...s, folders: !s.folders }))}
-            >
-              <span>
-                <T>Folders</T>
-              </span>
-              <Icon name={sectionsOpen.folders ? "chevron-down" : "chevron-right"} size={12} />
-            </button>
-            <div className={styles.headerActions}>
-              {loadingTree && <Spinner size={12} />}
-              <IconButton
-                icon="plus"
-                title={tx("Create Folder Group")}
-                onClick={() => {
-                  setSectionsOpen((s) => ({ ...s, folders: true }));
-                  setCreatingGroup((v) => !v);
-                }}
-              />
-            </div>
-          </div>
-
-          {sectionsOpen.folders &&
-            (() => {
-              const renderProjectNode = (
-                {
-                  project: proj,
-                  worktrees,
-                }: {
-                  project: WorkbenchProject;
-                  totalWorktrees: number;
-                  worktrees: Array<{ wt: WorkbenchWorktree; liveTasks: AgentTask[]; extSessions: ExternalSession[] }>;
-                },
-                indented: boolean,
-              ) => {
-                const projKey = `p:${proj.path}`;
-                const projClosed = !!collapsed[projKey];
-                const isJustAdded = justAddedPath === normPath(proj.path);
-                const projColor = projectColors[normPath(proj.path)] ?? null;
-                const assignedGroupId = groupAssignments[normPath(proj.path)] ?? "";
-                const projDropPlace =
-                  projectDropTarget && normPath(projectDropTarget.path) === normPath(proj.path)
-                    ? projectDropTarget.place
-                    : null;
-                // 统计该项目下所有工作树中正在进行的会话数，冒泡到顶层项目行显示脉冲动画
-                const projRunningCount = worktrees.reduce(
-                  (sum, w) =>
-                    sum +
-                    w.liveTasks.filter(
-                      (t) => t.status === "running" || t.status === "starting" || t.status === "needsInput",
-                    ).length,
-                  0,
-                );
+          {/* 左侧三大折叠分区：支持拖拽排序（文件夹 / 聊天 / 最近）与隐藏/恢复 */}
+          {sectionOrder
+            .filter((secId) => !hiddenSectionSet.has(secId))
+            .map((secId) => {
+              const secDropPlace = sectionDropTarget?.id === secId ? sectionDropTarget.place : null;
+              if (secId === "folders") {
                 return (
-                  <div key={projKey} className={indented ? styles.projectBlock : styles.topLevelProjectBlock}>
+                  <div key="section-folders">
+                    {/* 分区 1：文件夹（平铺显示所选文件夹与联合空间；支持自定义分组、拖拽归组/排序、隐藏分区） */}
                     <div
-                      data-drop-project={proj.path}
-                      data-project-group={assignedGroupId}
+                      data-drop-group="ungrouped"
+                      data-drop-section="folders"
                       className={clsx(
-                        styles.treeRow,
-                        isJustAdded && styles.justAddedRow,
-                        projDropPlace === "before" && styles.dropInsertBefore,
-                        projDropPlace === "after" && styles.dropInsertAfter,
-                        projColor && styles[`colorRow_${projColor}` as keyof typeof styles],
+                        styles.sectionBar,
+                        dropTargetKey === "ungrouped" && styles.dropTarget,
+                        secDropPlace === "before" && styles.dropInsertBefore,
+                        secDropPlace === "after" && styles.dropInsertAfter,
                       )}
-                      onPointerDown={(e) => startPointerDrag(e, { kind: "project", path: proj.path }, proj.name)}
-                      onContextMenu={(e) => openProjectContextMenu(e, proj)}
+                      onPointerDown={(e) => startPointerDrag(e, { kind: "section", id: "folders" }, tx("Folders"))}
                     >
                       <button
                         type="button"
-                        className={styles.treeRowMain}
-                        title={proj.path}
+                        className={styles.sectionToggleBtn}
                         onClick={() => {
                           if (suppressNextClickRef.current) return;
-                          toggleCollapse(projKey);
+                          setSectionsOpen((s) => ({ ...s, folders: !s.folders }));
                         }}
                       >
-                        <Icon name={projClosed ? "chevron-right" : "chevron-down"} size={12} />
-                        <Icon
-                          name={themedFolderIconName(proj.name, !projClosed, false, proj.path) ?? "folder"}
-                          size={14}
-                        />
-                        {projColor && (
-                          <span
-                            className={clsx(styles.colorDot, styles[`colorDot_${projColor}` as keyof typeof styles])}
-                          />
-                        )}
-                        <span className={styles.projectName}>{proj.name}</span>
-                        {projRunningCount > 0 && (
-                          <span
-                            className={styles.runningBubble}
-                            title={tx("Running")}
-                            aria-label={`${projRunningCount} ${tx("Running")}`}
-                          >
-                            <span className={styles.runningPulseDot} aria-hidden="true" />
-                            <Spinner size={10} />
-                          </span>
-                        )}
-                        {worktrees.length > 1 && <span className={styles.miniCount}>{worktrees.length}</span>}
+                        <span>
+                          <T>Folders</T>
+                        </span>
+                        <Icon name={sectionsOpen.folders ? "chevron-down" : "chevron-right"} size={12} />
                       </button>
-                      <div className={styles.rowHoverActions}>
-                        <IconButton
-                          icon="toolwindow-project"
-                          title={tx("View Project Tree")}
-                          onClick={() => openProjectTreeAt(proj.path)}
-                        />
+                      <div className={styles.headerActions}>
+                        {loadingTree && <Spinner size={12} />}
                         <IconButton
                           icon="plus"
-                          title={tx("New Conversation Here")}
-                          onClick={() => startNewSessionAt(proj.path, proj.branch, proj.path)}
+                          title={tx("Create Folder Group")}
+                          onClick={() => {
+                            setSectionsOpen((s) => ({ ...s, folders: true }));
+                            setCreatingGroup((v) => !v);
+                          }}
                         />
                         <IconButton
-                          icon="external-link"
-                          title={tx("Open in Editor Window")}
-                          onClick={() => void openInNewEditorWindow(proj.path)}
-                        />
-                        <IconButton
-                          icon="close"
-                          title={tx("Remove from Workbench")}
-                          onClick={() => void handleRemoveProject(proj.path)}
+                          icon="hide"
+                          title={tx("Hide Section")}
+                          onClick={() => toggleSectionHidden("folders")}
                         />
                       </div>
                     </div>
 
-                    {!projClosed &&
-                      worktrees.map(({ wt, liveTasks, extSessions }) => {
-                        const wtKey = `w:${wt.path}`;
-                        const wtClosed = !!collapsed[wtKey];
-                        const isSelectedTarget =
-                          activeCanvas.key === AGENT_HOME_KEY && normPath(targetProjectRoot) === normPath(wt.path);
-                        const isWtJustAdded = justAddedPath === normPath(wt.path);
-                        const wtDisplay = wt.branch
-                          ? `${wt.branch} [ ${wt.main ? "root" : wt.name} ]`
-                          : wt.main
-                            ? `${wt.name} [ root ]`
-                            : wt.name;
-                        const sessCount = liveTasks.length + extSessions.length;
-                        const wtRunningCount = liveTasks.filter(
-                          (t) => t.status === "running" || t.status === "starting" || t.status === "needsInput",
-                        ).length;
-
-                        return (
-                          <div key={wtKey} className={styles.worktreeBlock}>
-                            <div
-                              className={clsx(
-                                styles.treeRow,
-                                isSelectedTarget && styles.treeRowSelected,
-                                isWtJustAdded && styles.justAddedRow,
-                              )}
-                              onContextMenu={(e) => openWorktreeContextMenu(e, proj, wt)}
-                            >
-                              <button
-                                type="button"
-                                className={styles.treeRowMain}
-                                title={wt.path}
-                                onClick={() => toggleCollapse(wtKey)}
-                              >
-                                <Icon name={wtClosed ? "chevron-right" : "chevron-down"} size={11} />
-                                <Icon name={proj.isGit ? "branch" : "folder"} size={12} />
-                                <span className={styles.wtLabel}>{wtDisplay}</span>
-                                {wtRunningCount > 0 && (
-                                  <span className={styles.runningBubble} title={tx("Running")}>
-                                    <span className={styles.runningPulseDot} aria-hidden="true" />
-                                    <Spinner size={10} />
-                                  </span>
+                    {sectionsOpen.folders &&
+                      (() => {
+                        const renderProjectNode = (
+                          {
+                            project: proj,
+                            worktrees,
+                          }: {
+                            project: WorkbenchProject;
+                            totalWorktrees: number;
+                            worktrees: Array<{
+                              wt: WorkbenchWorktree;
+                              liveTasks: AgentTask[];
+                              extSessions: ExternalSession[];
+                            }>;
+                          },
+                          indented: boolean,
+                        ) => {
+                          const projKey = `p:${proj.path}`;
+                          const projClosed = !!collapsed[projKey];
+                          const isJustAdded = justAddedPath === normPath(proj.path);
+                          const projColor = projectColors[normPath(proj.path)] ?? null;
+                          const assignedGroupId = groupAssignments[normPath(proj.path)] ?? "";
+                          const projDropPlace =
+                            projectDropTarget && normPath(projectDropTarget.path) === normPath(proj.path)
+                              ? projectDropTarget.place
+                              : null;
+                          // 统计该项目下所有工作树中正在进行的会话数，冒泡到顶层项目行显示脉冲动画
+                          const projRunningCount = worktrees.reduce(
+                            (sum, w) =>
+                              sum +
+                              w.liveTasks.filter(
+                                (t) => t.status === "running" || t.status === "starting" || t.status === "needsInput",
+                              ).length,
+                            0,
+                          );
+                          return (
+                            <div key={projKey} className={indented ? styles.projectBlock : styles.topLevelProjectBlock}>
+                              <div
+                                data-drop-project={proj.path}
+                                data-project-group={assignedGroupId}
+                                className={clsx(
+                                  styles.treeRow,
+                                  isJustAdded && styles.justAddedRow,
+                                  projDropPlace === "before" && styles.dropInsertBefore,
+                                  projDropPlace === "after" && styles.dropInsertAfter,
+                                  projColor && styles[`colorRow_${projColor}` as keyof typeof styles],
                                 )}
-                                {sessCount > 0 && <span className={styles.miniCount}>{sessCount}</span>}
-                              </button>
-                              <div className={styles.rowHoverActions}>
-                                <IconButton
-                                  icon="toolwindow-project"
-                                  title={tx("View Project Tree")}
-                                  onClick={() => openProjectTreeAt(wt.path)}
-                                />
-                                <IconButton
-                                  icon="plus"
-                                  title={tx("New Conversation in Worktree")}
-                                  onClick={() => startNewSessionAt(wt.path, wt.branch, proj.path)}
-                                />
-                                <IconButton
-                                  icon="external-link"
-                                  title={tx("Open in Editor Window")}
-                                  onClick={() => void openInNewEditorWindow(wt.path)}
-                                />
-                                {!wt.main && (
+                                onPointerDown={(e) =>
+                                  startPointerDrag(e, { kind: "project", path: proj.path }, proj.name)
+                                }
+                                onContextMenu={(e) => openProjectContextMenu(e, proj)}
+                              >
+                                <button
+                                  type="button"
+                                  className={styles.treeRowMain}
+                                  title={proj.path}
+                                  onClick={() => {
+                                    if (suppressNextClickRef.current) return;
+                                    toggleCollapse(projKey);
+                                  }}
+                                >
+                                  <Icon name={projClosed ? "chevron-right" : "chevron-down"} size={12} />
+                                  <Icon
+                                    name={
+                                      proj.isLinkedWorkspace
+                                        ? "layers"
+                                        : (themedFolderIconName(proj.name, !projClosed, false, proj.path) ?? "folder")
+                                    }
+                                    size={14}
+                                  />
+                                  {projColor && (
+                                    <span
+                                      className={clsx(
+                                        styles.colorDot,
+                                        styles[`colorDot_${projColor}` as keyof typeof styles],
+                                      )}
+                                    />
+                                  )}
+                                  <span className={styles.projectName}>{proj.name}</span>
+                                  {proj.isLinkedWorkspace && (
+                                    <span
+                                      className={styles.linkedBadge}
+                                      title={
+                                        proj.linkedMembers.length > 0
+                                          ? proj.linkedMembers.map((m) => `${m.alias} → ${m.sourcePath}`).join("\n")
+                                          : tx("Linked Workspace")
+                                      }
+                                    >
+                                      {proj.linkedMembers.length}
+                                    </span>
+                                  )}
+                                  {projRunningCount > 0 && (
+                                    <span
+                                      className={styles.runningBubble}
+                                      title={tx("Running")}
+                                      aria-label={`${projRunningCount} ${tx("Running")}`}
+                                    >
+                                      <span className={styles.runningPulseDot} aria-hidden="true" />
+                                      <Spinner size={10} />
+                                    </span>
+                                  )}
+                                  {!proj.isLinkedWorkspace && worktrees.length > 1 && (
+                                    <span className={styles.miniCount}>{worktrees.length}</span>
+                                  )}
+                                </button>
+                                <div className={styles.rowHoverActions}>
+                                  {proj.isLinkedWorkspace && (
+                                    <IconButton
+                                      icon="edit"
+                                      title={tx("Manage Linked Workspace")}
+                                      onClick={() => openEditLinkedWorkspace(proj)}
+                                    />
+                                  )}
+                                  <IconButton
+                                    icon="toolwindow-project"
+                                    title={tx("View Project Tree")}
+                                    onClick={() => openProjectTreeAt(proj.path)}
+                                  />
+                                  <IconButton
+                                    icon="plus"
+                                    title={tx("New Conversation Here")}
+                                    onClick={() => startNewSessionAt(proj.path, proj.branch, proj.path)}
+                                  />
+                                  <IconButton
+                                    icon="external-link"
+                                    title={tx("Open in Editor Window")}
+                                    onClick={() => void openInNewEditorWindow(proj.path)}
+                                  />
                                   <IconButton
                                     icon="close"
-                                    title={tx("Remove Worktree from Sidebar")}
-                                    onClick={() => removeWorktree(proj.path, wt.path)}
+                                    title={tx("Remove from Workbench")}
+                                    onClick={() => void handleRemoveProject(proj.path)}
                                   />
-                                )}
+                                </div>
                               </div>
-                            </div>
 
-                            {!wtClosed &&
-                              (() => {
-                                const liveById = new Map(liveTasks.map((t) => [t.id, t]));
-                                const childrenByParent = new Map<string, AgentTask[]>();
-                                const topLiveTasks: AgentTask[] = [];
-                                for (const t of liveTasks) {
-                                  if (
-                                    t.parentTaskId &&
-                                    (t.relation === "delegation" || t.relation === "ask") &&
-                                    liveById.has(t.parentTaskId)
-                                  ) {
-                                    const list = childrenByParent.get(t.parentTaskId) ?? [];
-                                    list.push(t);
-                                    childrenByParent.set(t.parentTaskId, list);
-                                  } else {
-                                    topLiveTasks.push(t);
-                                  }
-                                }
-                                const merged: Array<
-                                  | { kind: "live"; updatedMs: number; task: AgentTask }
-                                  | { kind: "ext"; updatedMs: number; ext: ExternalSession }
-                                > = [
-                                  ...topLiveTasks.map((task) => ({
-                                    kind: "live" as const,
-                                    updatedMs: task.updatedMs ?? task.createdMs ?? 0,
-                                    task,
-                                  })),
-                                  ...extSessions.map((ext) => ({
-                                    kind: "ext" as const,
-                                    updatedMs: ext.updatedMs ?? 0,
-                                    ext,
-                                  })),
-                                ].sort((a, b) => b.updatedMs - a.updatedMs);
+                              {!projClosed &&
+                                worktrees.map(({ wt, liveTasks, extSessions }) => {
+                                  const wtKey = `w:${wt.path}`;
+                                  // 联合空间不展示工作树子层，直接平铺展示其下属会话
+                                  const wtClosed = proj.isLinkedWorkspace ? false : !!collapsed[wtKey];
+                                  const isSelectedTarget =
+                                    activeCanvas.key === AGENT_HOME_KEY &&
+                                    normPath(targetProjectRoot) === normPath(wt.path);
+                                  const isWtJustAdded = justAddedPath === normPath(wt.path);
+                                  const wtDisplay = wt.branch
+                                    ? `${wt.branch} [ ${wt.main ? "root" : wt.name} ]`
+                                    : wt.main
+                                      ? `${wt.name} [ root ]`
+                                      : wt.name;
+                                  const sessCount = liveTasks.length + extSessions.length;
+                                  const wtRunningCount = liveTasks.filter(
+                                    (t) =>
+                                      t.status === "running" || t.status === "starting" || t.status === "needsInput",
+                                  ).length;
 
-                                const isExpanded = !!expandedWorktrees[wtKey] || !!treeQuery.trim();
-                                const cap = !isExpanded && recentSessionLimit > 0 ? recentSessionLimit : merged.length;
-                                const visibleEntries = merged.slice(0, cap);
-                                const hiddenCount = merged.length - visibleEntries.length;
-
-                                const renderLiveTaskRow = (task: AgentTask, nestedChild = false) => {
-                                  const isActive = activeTaskId === task.id;
-                                  const isArchived = task.status === "archived";
-                                  const isDeleted = task.deletedMs != null;
-                                  const busy =
-                                    task.status === "running" ||
-                                    task.status === "starting" ||
-                                    task.status === "needsInput";
-                                  const children = nestedChild ? [] : (childrenByParent.get(task.id) ?? []);
-                                  const hasChildren = children.length > 0;
-                                  const childrenOpen =
-                                    !!expandedParents[task.id] ||
-                                    !!treeQuery.trim() ||
-                                    children.some((c) => c.id === activeTaskId);
                                   return (
-                                    <div key={task.id}>
+                                    <div key={wtKey} className={styles.worktreeBlock}>
+                                      {!proj.isLinkedWorkspace && (
+                                        <div
+                                          className={clsx(
+                                            styles.treeRow,
+                                            isSelectedTarget && styles.treeRowSelected,
+                                            isWtJustAdded && styles.justAddedRow,
+                                          )}
+                                          onContextMenu={(e) => openWorktreeContextMenu(e, proj, wt)}
+                                        >
+                                          <button
+                                            type="button"
+                                            className={styles.treeRowMain}
+                                            title={wt.path}
+                                            onClick={() => toggleCollapse(wtKey)}
+                                          >
+                                            <Icon name={wtClosed ? "chevron-right" : "chevron-down"} size={11} />
+                                            <Icon name={proj.isGit ? "branch" : "folder"} size={12} />
+                                            <span className={styles.wtLabel}>{wtDisplay}</span>
+                                            {wtRunningCount > 0 && (
+                                              <span className={styles.runningBubble} title={tx("Running")}>
+                                                <span className={styles.runningPulseDot} aria-hidden="true" />
+                                                <Spinner size={10} />
+                                              </span>
+                                            )}
+                                            {sessCount > 0 && <span className={styles.miniCount}>{sessCount}</span>}
+                                          </button>
+                                          <div className={styles.rowHoverActions}>
+                                            <IconButton
+                                              icon="toolwindow-project"
+                                              title={tx("View Project Tree")}
+                                              onClick={() => openProjectTreeAt(wt.path)}
+                                            />
+                                            <IconButton
+                                              icon="plus"
+                                              title={tx("New Conversation in Worktree")}
+                                              onClick={() => startNewSessionAt(wt.path, wt.branch, proj.path)}
+                                            />
+                                            <IconButton
+                                              icon="external-link"
+                                              title={tx("Open in Editor Window")}
+                                              onClick={() => void openInNewEditorWindow(wt.path)}
+                                            />
+                                            {!wt.main && (
+                                              <IconButton
+                                                icon="close"
+                                                title={tx("Remove Worktree from Sidebar")}
+                                                onClick={() => removeWorktree(proj.path, wt.path)}
+                                              />
+                                            )}
+                                          </div>
+                                        </div>
+                                      )}
+
+                                      {!wtClosed &&
+                                        (() => {
+                                          const liveById = new Map(liveTasks.map((t) => [t.id, t]));
+                                          const childrenByParent = new Map<string, AgentTask[]>();
+                                          const topLiveTasks: AgentTask[] = [];
+                                          for (const t of liveTasks) {
+                                            if (
+                                              t.parentTaskId &&
+                                              (t.relation === "delegation" || t.relation === "ask") &&
+                                              liveById.has(t.parentTaskId)
+                                            ) {
+                                              const list = childrenByParent.get(t.parentTaskId) ?? [];
+                                              list.push(t);
+                                              childrenByParent.set(t.parentTaskId, list);
+                                            } else {
+                                              topLiveTasks.push(t);
+                                            }
+                                          }
+                                          const merged: Array<
+                                            | { kind: "live"; key: string; updatedMs: number; task: AgentTask }
+                                            | { kind: "ext"; key: string; updatedMs: number; ext: ExternalSession }
+                                          > = [
+                                            ...topLiveTasks.map((task) => ({
+                                              kind: "live" as const,
+                                              key: `live:${task.id}`,
+                                              updatedMs: task.updatedMs ?? task.createdMs ?? 0,
+                                              task,
+                                            })),
+                                            ...extSessions.map((ext) => ({
+                                              kind: "ext" as const,
+                                              key: `ext:${ext.provider}:${ext.sessionId}`,
+                                              updatedMs: ext.updatedMs ?? 0,
+                                              ext,
+                                            })),
+                                          ].sort((a, b) => {
+                                            const ra = pinnedRankMap.get(a.key);
+                                            const rb = pinnedRankMap.get(b.key);
+                                            if (ra !== undefined && rb !== undefined) return ra - rb;
+                                            if (ra !== undefined) return -1;
+                                            if (rb !== undefined) return 1;
+                                            return b.updatedMs - a.updatedMs;
+                                          });
+
+                                          const isExpanded = !!expandedWorktrees[wtKey] || !!treeQuery.trim();
+                                          const cap =
+                                            !isExpanded && recentSessionLimit > 0 ? recentSessionLimit : merged.length;
+                                          const visibleEntries = merged.slice(0, cap);
+                                          const hiddenCount = merged.length - visibleEntries.length;
+
+                                          const renderLiveTaskRow = (task: AgentTask, nestedChild = false) => {
+                                            const isActive = activeTaskId === task.id;
+                                            const isArchived = task.status === "archived";
+                                            const isDeleted = task.deletedMs != null;
+                                            const pinKey = `live:${task.id}`;
+                                            const isPinned = pinnedRankMap.has(pinKey);
+                                            const busy =
+                                              task.status === "running" ||
+                                              task.status === "starting" ||
+                                              task.status === "needsInput";
+                                            const children = nestedChild ? [] : (childrenByParent.get(task.id) ?? []);
+                                            const hasChildren = children.length > 0;
+                                            const childrenOpen =
+                                              !!expandedParents[task.id] ||
+                                              !!treeQuery.trim() ||
+                                              children.some((c) => c.id === activeTaskId);
+                                            return (
+                                              <div key={task.id}>
+                                                <div
+                                                  className={clsx(
+                                                    styles.sessionRowWrap,
+                                                    isActive && styles.sessionRowWrapActive,
+                                                    isArchived && styles.archivedMeta,
+                                                    isDeleted && styles.deletedMeta,
+                                                    locateFlashId === task.id && styles.sessionRowLocated,
+                                                  )}
+                                                  data-session-row={task.id}
+                                                  onContextMenu={(e) => showLiveTaskContextMenu(e, task)}
+                                                >
+                                                  <button
+                                                    type="button"
+                                                    className={clsx(
+                                                      styles.sessionRow,
+                                                      isActive && styles.sessionRowActive,
+                                                    )}
+                                                    title={task.title}
+                                                    onClick={() => void openLiveTaskRow(task)}
+                                                  >
+                                                    <Icon
+                                                      name={
+                                                        nestedChild
+                                                          ? task.relation === "ask"
+                                                            ? "help"
+                                                            : "branch"
+                                                          : agentBrandIcon(task.provider)
+                                                      }
+                                                      size={13}
+                                                    />
+                                                    <span className={styles.sessionTitle}>{task.title}</span>
+                                                    {isPinned && (
+                                                      <Icon name="pin" size={11} className={styles.pinnedIcon} />
+                                                    )}
+                                                    {(task.tags ?? []).map((tag) => {
+                                                      const dot = SESSION_TAG_DOT[tag as WorkbenchColorTag];
+                                                      return dot ? (
+                                                        <span
+                                                          key={tag}
+                                                          className={clsx(styles.sessionTagDot, dot)}
+                                                          title={tag}
+                                                        />
+                                                      ) : null;
+                                                    })}
+                                                    {isArchived && (
+                                                      <span className={styles.pill}>{tx("Archived")}</span>
+                                                    )}
+                                                    {isDeleted && (
+                                                      <span className={clsx(styles.pill, styles.pillDeleted)}>
+                                                        {tx("Deleted")}
+                                                      </span>
+                                                    )}
+                                                    {/* 与分组 / 项目 / 工作树行保持统一的进行中脉冲圆点 + 旋转环 */}
+                                                    {busy && (
+                                                      <span className={styles.runningBubble} title={tx("Running")}>
+                                                        <span className={styles.runningPulseDot} aria-hidden="true" />
+                                                        <Spinner size={10} />
+                                                      </span>
+                                                    )}
+                                                    <span className={styles.sessionAge}>
+                                                      {shortAge(task.updatedMs)}
+                                                    </span>
+                                                  </button>
+                                                  {hasChildren && (
+                                                    <button
+                                                      type="button"
+                                                      className={styles.childToggle}
+                                                      title={tx("Sub-sessions")}
+                                                      aria-expanded={childrenOpen}
+                                                      onClick={() =>
+                                                        setExpandedParents((prev) => ({
+                                                          ...prev,
+                                                          [task.id]: !childrenOpen,
+                                                        }))
+                                                      }
+                                                    >
+                                                      <Icon
+                                                        name={childrenOpen ? "chevron-down" : "chevron-right"}
+                                                        size={11}
+                                                      />
+                                                      <span>{children.length}</span>
+                                                    </button>
+                                                  )}
+                                                  <div className={styles.rowHoverActions}>
+                                                    {!nestedChild && !isDeleted && (
+                                                      <IconButton
+                                                        icon="pin"
+                                                        className={isPinned ? styles.pinActionActive : undefined}
+                                                        title={
+                                                          isPinned ? tx("Unpin Conversation") : tx("Pin Conversation")
+                                                        }
+                                                        onClick={() => togglePinSession(pinKey)}
+                                                      />
+                                                    )}
+                                                    {isDeleted ? (
+                                                      <IconButton
+                                                        icon="undo"
+                                                        title={tx("Restore Conversation")}
+                                                        onClick={() => void handleRestoreDeletedTask(task)}
+                                                      />
+                                                    ) : isArchived ? (
+                                                      <>
+                                                        <IconButton
+                                                          icon="undo"
+                                                          title={tx("Unarchive Conversation")}
+                                                          onClick={() => void handleUnarchiveLiveTask(task)}
+                                                        />
+                                                        <IconButton
+                                                          icon="close"
+                                                          title={tx("Delete Archived Conversation")}
+                                                          onClick={() => void handleDeleteArchivedLiveTask(task)}
+                                                        />
+                                                      </>
+                                                    ) : (
+                                                      <IconButton
+                                                        icon="archive"
+                                                        title={tx("Archive Conversation")}
+                                                        onClick={() => void handleArchiveLiveTask(task)}
+                                                      />
+                                                    )}
+                                                  </div>
+                                                </div>
+                                                {hasChildren && childrenOpen && (
+                                                  <div className={styles.childSessionList}>
+                                                    {children.map((child) => renderLiveTaskRow(child, true))}
+                                                  </div>
+                                                )}
+                                              </div>
+                                            );
+                                          };
+
+                                          return (
+                                            <div className={styles.sessionList}>
+                                              {visibleEntries.map((entry) => {
+                                                if (entry.kind === "live") {
+                                                  return renderLiveTaskRow(entry.task);
+                                                }
+                                                const { ext } = entry;
+                                                const extKey = `${ext.provider}:${ext.sessionId}`;
+                                                const extPinKey = `ext:${extKey}`;
+                                                const isExtPinned = pinnedRankMap.has(extPinKey);
+                                                const isArchived = archivedExtSet.has(extKey);
+                                                const isDeleted = deletedExtSet.has(extKey);
+                                                const busy = importingId === extKey;
+                                                return (
+                                                  <div
+                                                    key={extKey}
+                                                    className={clsx(
+                                                      styles.sessionRowWrap,
+                                                      isArchived && styles.archivedMeta,
+                                                      isDeleted && styles.deletedMeta,
+                                                    )}
+                                                  >
+                                                    <button
+                                                      type="button"
+                                                      className={styles.sessionRow}
+                                                      title={`${ext.provider} · ${ext.title}`}
+                                                      disabled={busy}
+                                                      onClick={() => {
+                                                        // 已删除的外部会话：先恢复再导入，避免导入后又从列表消失
+                                                        if (isDeleted) restoreDeletedExternal(extKey);
+                                                        void handleImportExternal(ext, wt.path);
+                                                      }}
+                                                    >
+                                                      {busy ? (
+                                                        <Spinner size={12} />
+                                                      ) : (
+                                                        <Icon name={agentBrandIcon(ext.provider)} size={13} />
+                                                      )}
+                                                      <span className={styles.sessionTitle}>{ext.title}</span>
+                                                      {isExtPinned && (
+                                                        <Icon name="pin" size={11} className={styles.pinnedIcon} />
+                                                      )}
+                                                      {isArchived && (
+                                                        <span className={styles.pill}>{tx("Archived")}</span>
+                                                      )}
+                                                      {isDeleted && (
+                                                        <span className={clsx(styles.pill, styles.pillDeleted)}>
+                                                          {tx("Deleted")}
+                                                        </span>
+                                                      )}
+                                                      <span className={styles.sessionAge}>
+                                                        {shortAge(ext.updatedMs)}
+                                                      </span>
+                                                    </button>
+                                                    <div className={styles.rowHoverActions}>
+                                                      {!isDeleted && (
+                                                        <IconButton
+                                                          icon="pin"
+                                                          className={isExtPinned ? styles.pinActionActive : undefined}
+                                                          title={
+                                                            isExtPinned
+                                                              ? tx("Unpin Conversation")
+                                                              : tx("Pin Conversation")
+                                                          }
+                                                          onClick={() => togglePinSession(extPinKey)}
+                                                        />
+                                                      )}
+                                                      {isDeleted ? (
+                                                        <IconButton
+                                                          icon="undo"
+                                                          title={tx("Restore Conversation")}
+                                                          onClick={() => restoreDeletedExternal(extKey)}
+                                                        />
+                                                      ) : isArchived ? (
+                                                        <>
+                                                          <IconButton
+                                                            icon="undo"
+                                                            title={tx("Unarchive Conversation")}
+                                                            onClick={() => handleUnarchiveExternal(extKey)}
+                                                          />
+                                                          <IconButton
+                                                            icon="close"
+                                                            title={tx("Delete Archived Conversation")}
+                                                            onClick={() => handleDeleteArchivedExternal(extKey)}
+                                                          />
+                                                        </>
+                                                      ) : (
+                                                        <IconButton
+                                                          icon="archive"
+                                                          title={tx("Archive Conversation")}
+                                                          onClick={() => handleArchiveExternal(ext)}
+                                                        />
+                                                      )}
+                                                    </div>
+                                                  </div>
+                                                );
+                                              })}
+
+                                              {hiddenCount > 0 && (
+                                                <button
+                                                  type="button"
+                                                  className={styles.showMoreBtn}
+                                                  onClick={() =>
+                                                    setExpandedWorktrees((prev) => ({ ...prev, [wtKey]: true }))
+                                                  }
+                                                >
+                                                  <T>Show more</T> (+{hiddenCount})
+                                                </button>
+                                              )}
+
+                                              {isExpanded &&
+                                                !treeQuery.trim() &&
+                                                recentSessionLimit > 0 &&
+                                                merged.length > recentSessionLimit && (
+                                                  <button
+                                                    type="button"
+                                                    className={styles.showMoreBtn}
+                                                    onClick={() =>
+                                                      setExpandedWorktrees((prev) => ({ ...prev, [wtKey]: false }))
+                                                    }
+                                                  >
+                                                    <T>Show less</T>
+                                                  </button>
+                                                )}
+
+                                              {merged.length === 0 && (
+                                                <button
+                                                  type="button"
+                                                  className={styles.emptyWorktreeAction}
+                                                  onClick={() => startNewSessionAt(wt.path, wt.branch, proj.path)}
+                                                >
+                                                  <T>New Conversation</T>
+                                                </button>
+                                              )}
+                                            </div>
+                                          );
+                                        })()}
+                                    </div>
+                                  );
+                                })}
+                            </div>
+                          );
+                        };
+
+                        return (
+                          <>
+                            {creatingGroup && (
+                              <form
+                                className={styles.inlineForm}
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  if (createGroup(newGroupName)) {
+                                    setNewGroupName("");
+                                    setCreatingGroup(false);
+                                  }
+                                }}
+                              >
+                                <input
+                                  type="text"
+                                  className={styles.searchInput}
+                                  value={newGroupName}
+                                  onChange={(e) => setNewGroupName(e.target.value)}
+                                  placeholder={tx("New group name…")}
+                                  autoFocus
+                                />
+                                <Button size="small" variant="primary" type="submit" disabled={!newGroupName.trim()}>
+                                  <T>Create</T>
+                                </Button>
+                              </form>
+                            )}
+
+                            {customGroupBuckets.length === 0 && ungroupedProjects.length === 0 && !loadingTree ? (
+                              <div className={styles.emptyHint}>
+                                <T>Click Add Folder / Project to load multiple projects and worktrees together.</T>
+                              </div>
+                            ) : (
+                              <>
+                                {/* 用户手动创建的自定义分组 */}
+                                {customGroupBuckets.map((bucket) => {
+                                  const groupKey = `g:${bucket.id}`;
+                                  const groupClosed = !!collapsed[groupKey];
+                                  const isDropHere = dropTargetKey === groupKey;
+                                  const grpColor = groupColors[bucket.id] ?? null;
+                                  // 冒泡统计该自定义分组下所有项目中正在运行的会话总数
+                                  const groupRunningCount = bucket.entries.reduce(
+                                    (total, entry) =>
+                                      total +
+                                      entry.worktrees.reduce(
+                                        (wSum, w) =>
+                                          wSum +
+                                          w.liveTasks.filter(
+                                            (t) =>
+                                              t.status === "running" ||
+                                              t.status === "starting" ||
+                                              t.status === "needsInput",
+                                          ).length,
+                                        0,
+                                      ),
+                                    0,
+                                  );
+                                  return (
+                                    <div
+                                      key={groupKey}
+                                      data-drop-group={groupKey}
+                                      className={clsx(styles.groupBlock, isDropHere && styles.dropTarget)}
+                                    >
                                       <div
                                         className={clsx(
-                                          styles.sessionRowWrap,
-                                          isActive && styles.sessionRowWrapActive,
-                                          isArchived && styles.archivedMeta,
-                                          isDeleted && styles.deletedMeta,
-                                          locateFlashId === task.id && styles.sessionRowLocated,
+                                          styles.treeRow,
+                                          grpColor && styles[`colorRow_${grpColor}` as keyof typeof styles],
                                         )}
-                                        data-session-row={task.id}
-                                        onContextMenu={(e) => showLiveTaskContextMenu(e, task)}
+                                        onPointerDown={(e) =>
+                                          startPointerDrag(e, { kind: "group", id: bucket.id }, bucket.name)
+                                        }
+                                        onContextMenu={(e) => openGroupContextMenu(e, bucket.id, bucket.name)}
                                       >
                                         <button
                                           type="button"
-                                          className={clsx(styles.sessionRow, isActive && styles.sessionRowActive)}
-                                          title={task.title}
-                                          onClick={() => void openLiveTaskRow(task)}
+                                          className={styles.groupRowMain}
+                                          onClick={() => {
+                                            if (suppressNextClickRef.current) return;
+                                            toggleCollapse(groupKey);
+                                          }}
                                         >
-                                          <Icon
-                                            name={
-                                              nestedChild
-                                                ? task.relation === "ask"
-                                                  ? "help"
-                                                  : "branch"
-                                                : agentBrandIcon(task.provider)
-                                            }
-                                            size={13}
-                                          />
-                                          <span className={styles.sessionTitle}>{task.title}</span>
-                                          {(task.tags ?? []).map((tag) => {
-                                            const dot = SESSION_TAG_DOT[tag as WorkbenchColorTag];
-                                            return dot ? (
-                                              <span key={tag} className={clsx(styles.sessionTagDot, dot)} title={tag} />
-                                            ) : null;
-                                          })}
-                                          {isArchived && <span className={styles.pill}>{tx("Archived")}</span>}
-                                          {isDeleted && (
-                                            <span className={clsx(styles.pill, styles.pillDeleted)}>
-                                              {tx("Deleted")}
-                                            </span>
+                                          <Icon name={groupClosed ? "chevron-right" : "chevron-down"} size={12} />
+                                          {grpColor && (
+                                            <span
+                                              className={clsx(
+                                                styles.colorDot,
+                                                styles[`colorDot_${grpColor}` as keyof typeof styles],
+                                              )}
+                                            />
                                           )}
-                                          {/* 与分组 / 项目 / 工作树行保持统一的进行中脉冲圆点 + 旋转环 */}
-                                          {busy && (
+                                          <Icon name="layers" size={14} />
+                                          <span className={styles.treeLabel}>{bucket.name}</span>
+                                          {groupRunningCount > 0 && (
                                             <span className={styles.runningBubble} title={tx("Running")}>
                                               <span className={styles.runningPulseDot} aria-hidden="true" />
                                               <Spinner size={10} />
                                             </span>
                                           )}
-                                          <span className={styles.sessionAge}>{shortAge(task.updatedMs)}</span>
+                                          <span className={styles.miniCount}>{bucket.entries.length}</span>
                                         </button>
-                                        {hasChildren && (
-                                          <button
-                                            type="button"
-                                            className={styles.childToggle}
-                                            title={tx("Sub-sessions")}
-                                            aria-expanded={childrenOpen}
-                                            onClick={() =>
-                                              setExpandedParents((prev) => ({
-                                                ...prev,
-                                                [task.id]: !childrenOpen,
-                                              }))
-                                            }
-                                          >
-                                            <Icon name={childrenOpen ? "chevron-down" : "chevron-right"} size={11} />
-                                            <span>{children.length}</span>
-                                          </button>
-                                        )}
                                         <div className={styles.rowHoverActions}>
-                                          {isDeleted ? (
-                                            <IconButton
-                                              icon="undo"
-                                              title={tx("Restore Conversation")}
-                                              onClick={() => void handleRestoreDeletedTask(task)}
-                                            />
-                                          ) : isArchived ? (
-                                            <>
-                                              <IconButton
-                                                icon="undo"
-                                                title={tx("Unarchive Conversation")}
-                                                onClick={() => void handleUnarchiveLiveTask(task)}
-                                              />
-                                              <IconButton
-                                                icon="close"
-                                                title={tx("Delete Archived Conversation")}
-                                                onClick={() => void handleDeleteArchivedLiveTask(task)}
-                                              />
-                                            </>
-                                          ) : (
-                                            <IconButton
-                                              icon="archive"
-                                              title={tx("Archive Conversation")}
-                                              onClick={() => void handleArchiveLiveTask(task)}
-                                            />
-                                          )}
+                                          <IconButton
+                                            icon="close"
+                                            title={tx("Delete Group")}
+                                            onClick={() => deleteGroup(bucket.id)}
+                                          />
                                         </div>
                                       </div>
-                                      {hasChildren && childrenOpen && (
-                                        <div className={styles.childSessionList}>
-                                          {children.map((child) => renderLiveTaskRow(child, true))}
+
+                                      {!groupClosed && bucket.entries.length === 0 && (
+                                        <div className={styles.emptyGroupHint}>
+                                          <T>Empty</T>
                                         </div>
                                       )}
+
+                                      {!groupClosed && bucket.entries.map((entry) => renderProjectNode(entry, true))}
                                     </div>
                                   );
-                                };
+                                })}
 
-                                return (
-                                  <div className={styles.sessionList}>
-                                    {visibleEntries.map((entry) => {
-                                      if (entry.kind === "live") {
-                                        return renderLiveTaskRow(entry.task);
-                                      }
-                                      const { ext } = entry;
-                                      const extKey = `${ext.provider}:${ext.sessionId}`;
-                                      const isArchived = archivedExtSet.has(extKey);
-                                      const isDeleted = deletedExtSet.has(extKey);
-                                      const busy = importingId === extKey;
-                                      return (
-                                        <div
-                                          key={extKey}
-                                          className={clsx(
-                                            styles.sessionRowWrap,
-                                            isArchived && styles.archivedMeta,
-                                            isDeleted && styles.deletedMeta,
-                                          )}
-                                        >
-                                          <button
-                                            type="button"
-                                            className={styles.sessionRow}
-                                            title={`${ext.provider} · ${ext.title}`}
-                                            disabled={busy}
-                                            onClick={() => {
-                                              // 已删除的外部会话：先恢复再导入，避免导入后又从列表消失
-                                              if (isDeleted) restoreDeletedExternal(extKey);
-                                              void handleImportExternal(ext, wt.path);
-                                            }}
-                                          >
-                                            {busy ? (
-                                              <Spinner size={12} />
-                                            ) : (
-                                              <Icon name={agentBrandIcon(ext.provider)} size={13} />
-                                            )}
-                                            <span className={styles.sessionTitle}>{ext.title}</span>
-                                            {isArchived && <span className={styles.pill}>{tx("Archived")}</span>}
-                                            {isDeleted && (
-                                              <span className={clsx(styles.pill, styles.pillDeleted)}>
-                                                {tx("Deleted")}
-                                              </span>
-                                            )}
-                                            <span className={styles.sessionAge}>{shortAge(ext.updatedMs)}</span>
-                                          </button>
-                                          <div className={styles.rowHoverActions}>
-                                            {isDeleted ? (
-                                              <IconButton
-                                                icon="undo"
-                                                title={tx("Restore Conversation")}
-                                                onClick={() => restoreDeletedExternal(extKey)}
-                                              />
-                                            ) : isArchived ? (
-                                              <>
-                                                <IconButton
-                                                  icon="undo"
-                                                  title={tx("Unarchive Conversation")}
-                                                  onClick={() => handleUnarchiveExternal(extKey)}
-                                                />
-                                                <IconButton
-                                                  icon="close"
-                                                  title={tx("Delete Archived Conversation")}
-                                                  onClick={() => handleDeleteArchivedExternal(extKey)}
-                                                />
-                                              </>
-                                            ) : (
-                                              <IconButton
-                                                icon="archive"
-                                                title={tx("Archive Conversation")}
-                                                onClick={() => handleArchiveExternal(ext)}
-                                              />
-                                            )}
-                                          </div>
-                                        </div>
-                                      );
-                                    })}
-
-                                    {hiddenCount > 0 && (
-                                      <button
-                                        type="button"
-                                        className={styles.showMoreBtn}
-                                        onClick={() => setExpandedWorktrees((prev) => ({ ...prev, [wtKey]: true }))}
-                                      >
-                                        <T>Show more</T> (+{hiddenCount})
-                                      </button>
-                                    )}
-
-                                    {isExpanded &&
-                                      !treeQuery.trim() &&
-                                      recentSessionLimit > 0 &&
-                                      merged.length > recentSessionLimit && (
-                                        <button
-                                          type="button"
-                                          className={styles.showMoreBtn}
-                                          onClick={() => setExpandedWorktrees((prev) => ({ ...prev, [wtKey]: false }))}
-                                        >
-                                          <T>Show less</T>
-                                        </button>
-                                      )}
-
-                                    {merged.length === 0 && (
-                                      <button
-                                        type="button"
-                                        className={styles.emptyWorktreeAction}
-                                        onClick={() => startNewSessionAt(wt.path, wt.branch, proj.path)}
-                                      >
-                                        <T>New Conversation</T>
-                                      </button>
-                                    )}
-                                  </div>
-                                );
-                              })()}
-                          </div>
+                                {/* 未分组的文件夹：直接平铺展示（不再自动按父目录强行套分组） */}
+                                {ungroupedProjects.map((entry) => renderProjectNode(entry, false))}
+                              </>
+                            )}
+                          </>
                         );
-                      })}
+                      })()}
                   </div>
                 );
-              };
+              }
+
+              if (secId === "chats") {
+                return (
+                  <div key="section-chats">
+                    {/* 分区 2：聊天（跨项目活跃多 Agent 实时对话；支持拖拽排序与隐藏） */}
+                    <div
+                      data-drop-section="chats"
+                      className={clsx(
+                        styles.sectionBar,
+                        secDropPlace === "before" && styles.dropInsertBefore,
+                        secDropPlace === "after" && styles.dropInsertAfter,
+                      )}
+                      onPointerDown={(e) => startPointerDrag(e, { kind: "section", id: "chats" }, tx("Chats"))}
+                    >
+                      <button
+                        type="button"
+                        className={styles.sectionToggleBtn}
+                        onClick={() => {
+                          if (suppressNextClickRef.current) return;
+                          setSectionsOpen((s) => ({ ...s, chats: !s.chats }));
+                        }}
+                      >
+                        <span>
+                          <T>Chats</T>
+                        </span>
+                        {liveChats.length > 0 && <span className={styles.miniCount}>{liveChats.length}</span>}
+                        <Icon name={sectionsOpen.chats ? "chevron-down" : "chevron-right"} size={12} />
+                      </button>
+                      <div className={styles.headerActions}>
+                        <IconButton
+                          icon="plus"
+                          title={tx("New Conversation")}
+                          onClick={() => startNewSessionAt(standaloneChatRoot ?? null, null)}
+                        />
+                        <IconButton
+                          icon="hide"
+                          title={tx("Hide Section")}
+                          onClick={() => toggleSectionHidden("chats")}
+                        />
+                      </div>
+                    </div>
+
+                    {sectionsOpen.chats && (
+                      <div className={styles.flatSectionList}>
+                        {liveChats.length === 0 ? (
+                          <button
+                            type="button"
+                            className={styles.emptyWorktreeAction}
+                            onClick={() => startNewSessionAt(standaloneChatRoot ?? null, null)}
+                          >
+                            <T>No active chats — click to start one</T>
+                          </button>
+                        ) : (
+                          liveChats.map((task) => {
+                            const isActive = activeTaskId === task.id;
+                            const isArchived = task.status === "archived";
+                            const pinKey = `live:${task.id}`;
+                            const isPinned = pinnedRankMap.has(pinKey);
+                            const busy =
+                              task.status === "running" || task.status === "starting" || task.status === "needsInput";
+                            return (
+                              <div
+                                key={`chat:${task.id}`}
+                                className={clsx(
+                                  styles.sessionRowWrap,
+                                  isActive && styles.sessionRowWrapActive,
+                                  isArchived && styles.archivedMeta,
+                                  locateFlashId === task.id && styles.sessionRowLocated,
+                                )}
+                                data-session-row={task.id}
+                                onContextMenu={(e) => showLiveTaskContextMenu(e, task)}
+                              >
+                                <button
+                                  type="button"
+                                  className={clsx(styles.sessionRow, isActive && styles.sessionRowActive)}
+                                  title={task.title}
+                                  onClick={() => void openLiveTask(task)}
+                                >
+                                  <Icon name={agentBrandIcon(task.provider)} size={13} />
+                                  <span className={styles.sessionTitle}>{task.title}</span>
+                                  {isPinned && <Icon name="pin" size={11} className={styles.pinnedIcon} />}
+                                  {isArchived && <span className={styles.pill}>{tx("Archived")}</span>}
+                                  {/* 与分组 / 项目 / 工作树行保持统一的进行中脉冲圆点 + 旋转环 */}
+                                  {busy && (
+                                    <span className={styles.runningBubble} title={tx("Running")}>
+                                      <span className={styles.runningPulseDot} aria-hidden="true" />
+                                      <Spinner size={10} />
+                                    </span>
+                                  )}
+                                  <span className={styles.sessionAge}>{shortAge(task.updatedMs)}</span>
+                                </button>
+                                <div className={styles.rowHoverActions}>
+                                  <IconButton
+                                    icon="pin"
+                                    className={isPinned ? styles.pinActionActive : undefined}
+                                    title={isPinned ? tx("Unpin Conversation") : tx("Pin Conversation")}
+                                    onClick={() => togglePinSession(pinKey)}
+                                  />
+                                  {isArchived ? (
+                                    <>
+                                      <IconButton
+                                        icon="undo"
+                                        title={tx("Unarchive Conversation")}
+                                        onClick={() => void handleUnarchiveLiveTask(task)}
+                                      />
+                                      <IconButton
+                                        icon="close"
+                                        title={tx("Delete Archived Conversation")}
+                                        onClick={() => void handleDeleteArchivedLiveTask(task)}
+                                      />
+                                    </>
+                                  ) : (
+                                    <IconButton
+                                      icon="archive"
+                                      title={tx("Archive Conversation")}
+                                      onClick={() => void handleArchiveLiveTask(task)}
+                                    />
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
 
               return (
-                <>
-                  {creatingGroup && (
-                    <form
-                      className={styles.inlineForm}
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (createGroup(newGroupName)) {
-                          setNewGroupName("");
-                          setCreatingGroup(false);
-                        }
+                <div key="section-recent">
+                  {/* 分区 3：最近（跨项目与工作树统一时间线，支持按时间段分组 + 拖拽排序 + 隐藏） */}
+                  <div
+                    data-drop-section="recent"
+                    className={clsx(
+                      styles.sectionBar,
+                      secDropPlace === "before" && styles.dropInsertBefore,
+                      secDropPlace === "after" && styles.dropInsertAfter,
+                    )}
+                    onPointerDown={(e) => startPointerDrag(e, { kind: "section", id: "recent" }, tx("Recent"))}
+                  >
+                    <button
+                      type="button"
+                      className={styles.sectionToggleBtn}
+                      onClick={() => {
+                        if (suppressNextClickRef.current) return;
+                        setSectionsOpen((s) => ({ ...s, recent: !s.recent }));
                       }}
                     >
-                      <input
-                        type="text"
-                        className={styles.searchInput}
-                        value={newGroupName}
-                        onChange={(e) => setNewGroupName(e.target.value)}
-                        placeholder={tx("New group name…")}
-                        autoFocus
+                      <span>
+                        <T>Recent</T>
+                      </span>
+                      {recentTimeline.length > 0 && <span className={styles.miniCount}>{recentTimeline.length}</span>}
+                      <Icon name={sectionsOpen.recent ? "chevron-down" : "chevron-right"} size={12} />
+                    </button>
+                    <div className={styles.headerActions}>
+                      <IconButton
+                        icon="clock"
+                        title={tx("Group recent by time")}
+                        onClick={() => setRecentGroupedByTime(!recentGroupedByTime)}
                       />
-                      <Button size="small" variant="primary" type="submit" disabled={!newGroupName.trim()}>
-                        <T>Create</T>
-                      </Button>
-                    </form>
-                  )}
-
-                  {customGroupBuckets.length === 0 && ungroupedProjects.length === 0 && !loadingTree ? (
-                    <div className={styles.emptyHint}>
-                      <T>Click Add Folder / Project to load multiple projects and worktrees together.</T>
+                      <IconButton
+                        icon="hide"
+                        title={tx("Hide Section")}
+                        onClick={() => toggleSectionHidden("recent")}
+                      />
                     </div>
-                  ) : (
-                    <>
-                      {/* 用户手动创建的自定义分组 */}
-                      {customGroupBuckets.map((bucket) => {
-                        const groupKey = `g:${bucket.id}`;
-                        const groupClosed = !!collapsed[groupKey];
-                        const isDropHere = dropTargetKey === groupKey;
-                        const grpColor = groupColors[bucket.id] ?? null;
-                        // 冒泡统计该自定义分组下所有项目中正在运行的会话总数
-                        const groupRunningCount = bucket.entries.reduce(
-                          (total, entry) =>
-                            total +
-                            entry.worktrees.reduce(
-                              (wSum, w) =>
-                                wSum +
-                                w.liveTasks.filter(
-                                  (t) => t.status === "running" || t.status === "starting" || t.status === "needsInput",
-                                ).length,
-                              0,
-                            ),
-                          0,
-                        );
-                        return (
-                          <div
-                            key={groupKey}
-                            data-drop-group={groupKey}
-                            className={clsx(styles.groupBlock, isDropHere && styles.dropTarget)}
-                          >
+                  </div>
+
+                  {sectionsOpen.recent && (
+                    <div className={styles.flatSectionList}>
+                      {recentTimeline.length === 0 ? (
+                        <div className={styles.emptyHint}>
+                          <T>No recent conversations yet.</T>
+                        </div>
+                      ) : recentGroupedByTime && !treeQuery.trim() ? (
+                        recentTimeGroups.map((group) => (
+                          <div key={group.key}>
+                            <div className={styles.timeBucketLabel}>{timeBucketTitle(group.key)}</div>
+                            {group.items.map((item) => {
+                              const isImporting = item.kind === "external" && importingId === item.extKey;
+                              const isActive = item.kind === "live" && activeTaskId === item.task.id;
+                              return (
+                                <div
+                                  key={item.key}
+                                  className={clsx(
+                                    styles.sessionRowWrap,
+                                    isActive && styles.sessionRowWrapActive,
+                                    item.archived && styles.archivedMeta,
+                                  )}
+                                >
+                                  <button
+                                    type="button"
+                                    className={clsx(styles.sessionRow, isActive && styles.sessionRowActive)}
+                                    title={`${item.projectLabel} · ${item.title}`}
+                                    disabled={isImporting}
+                                    onClick={() =>
+                                      item.kind === "live"
+                                        ? void openLiveTask(item.task)
+                                        : void handleImportExternal(item.ext, item.worktreeRoot)
+                                    }
+                                    onContextMenu={(e) => {
+                                      if (item.kind === "live") showLiveTaskContextMenu(e, item.task);
+                                    }}
+                                  >
+                                    {isImporting ? (
+                                      <Spinner size={12} />
+                                    ) : (
+                                      <Icon name={agentBrandIcon(item.provider)} size={13} />
+                                    )}
+                                    <span className={styles.sessionTitle}>{item.title}</span>
+                                    {pinnedRankMap.has(item.key) && (
+                                      <Icon name="pin" size={11} className={styles.pinnedIcon} />
+                                    )}
+                                    {item.archived && <span className={styles.pill}>{tx("Archived")}</span>}
+                                    <span className={styles.recentProjectTag}>{item.projectLabel}</span>
+                                    <span className={styles.sessionAge}>{shortAge(item.updatedMs)}</span>
+                                  </button>
+                                  <div className={styles.rowHoverActions}>
+                                    <IconButton
+                                      icon="pin"
+                                      className={pinnedRankMap.has(item.key) ? styles.pinActionActive : undefined}
+                                      title={
+                                        pinnedRankMap.has(item.key) ? tx("Unpin Conversation") : tx("Pin Conversation")
+                                      }
+                                      onClick={() => togglePinSession(item.key)}
+                                    />
+                                    {item.archived ? (
+                                      <>
+                                        <IconButton
+                                          icon="undo"
+                                          title={tx("Unarchive Conversation")}
+                                          onClick={() =>
+                                            item.kind === "live"
+                                              ? void handleUnarchiveLiveTask(item.task)
+                                              : handleUnarchiveExternal(item.extKey)
+                                          }
+                                        />
+                                        <IconButton
+                                          icon="close"
+                                          title={tx("Delete Archived Conversation")}
+                                          onClick={() =>
+                                            item.kind === "live"
+                                              ? void handleDeleteArchivedLiveTask(item.task)
+                                              : handleDeleteArchivedExternal(item.extKey)
+                                          }
+                                        />
+                                      </>
+                                    ) : (
+                                      <IconButton
+                                        icon="archive"
+                                        title={tx("Archive Conversation")}
+                                        onClick={() =>
+                                          item.kind === "live"
+                                            ? void handleArchiveLiveTask(item.task)
+                                            : handleArchiveExternal(item.ext)
+                                        }
+                                      />
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ))
+                      ) : (
+                        recentTimeline.map((item) => {
+                          const isImporting = item.kind === "external" && importingId === item.extKey;
+                          const isActive = item.kind === "live" && activeTaskId === item.task.id;
+                          return (
                             <div
+                              key={item.key}
                               className={clsx(
-                                styles.treeRow,
-                                grpColor && styles[`colorRow_${grpColor}` as keyof typeof styles],
+                                styles.sessionRowWrap,
+                                isActive && styles.sessionRowWrapActive,
+                                item.archived && styles.archivedMeta,
+                                item.kind === "live" && locateFlashId === item.task.id && styles.sessionRowLocated,
                               )}
-                              onPointerDown={(e) => startPointerDrag(e, { kind: "group", id: bucket.id }, bucket.name)}
-                              onContextMenu={(e) => openGroupContextMenu(e, bucket.id, bucket.name)}
+                              data-session-row={item.kind === "live" ? item.task.id : undefined}
                             >
                               <button
                                 type="button"
-                                className={styles.groupRowMain}
-                                onClick={() => {
-                                  if (suppressNextClickRef.current) return;
-                                  toggleCollapse(groupKey);
+                                className={clsx(styles.sessionRow, isActive && styles.sessionRowActive)}
+                                title={`${item.projectLabel} · ${item.title}`}
+                                disabled={isImporting}
+                                onClick={() =>
+                                  item.kind === "live"
+                                    ? void openLiveTask(item.task)
+                                    : void handleImportExternal(item.ext, item.worktreeRoot)
+                                }
+                                onContextMenu={(e) => {
+                                  if (item.kind === "live") showLiveTaskContextMenu(e, item.task);
                                 }}
                               >
-                                <Icon name={groupClosed ? "chevron-right" : "chevron-down"} size={12} />
-                                {grpColor && (
-                                  <span
-                                    className={clsx(
-                                      styles.colorDot,
-                                      styles[`colorDot_${grpColor}` as keyof typeof styles],
-                                    )}
-                                  />
+                                {isImporting ? (
+                                  <Spinner size={12} />
+                                ) : (
+                                  <Icon name={agentBrandIcon(item.provider)} size={13} />
                                 )}
-                                <Icon name="layers" size={14} />
-                                <span className={styles.treeLabel}>{bucket.name}</span>
-                                {groupRunningCount > 0 && (
-                                  <span className={styles.runningBubble} title={tx("Running")}>
-                                    <span className={styles.runningPulseDot} aria-hidden="true" />
-                                    <Spinner size={10} />
-                                  </span>
+                                <span className={styles.sessionTitle}>{item.title}</span>
+                                {pinnedRankMap.has(item.key) && (
+                                  <Icon name="pin" size={11} className={styles.pinnedIcon} />
                                 )}
-                                <span className={styles.miniCount}>{bucket.entries.length}</span>
+                                {item.archived && <span className={styles.pill}>{tx("Archived")}</span>}
+                                <span className={styles.recentProjectTag}>{item.projectLabel}</span>
+                                <span className={styles.sessionAge}>{shortAge(item.updatedMs)}</span>
                               </button>
                               <div className={styles.rowHoverActions}>
                                 <IconButton
-                                  icon="close"
-                                  title={tx("Delete Group")}
-                                  onClick={() => deleteGroup(bucket.id)}
+                                  icon="pin"
+                                  className={pinnedRankMap.has(item.key) ? styles.pinActionActive : undefined}
+                                  title={
+                                    pinnedRankMap.has(item.key) ? tx("Unpin Conversation") : tx("Pin Conversation")
+                                  }
+                                  onClick={() => togglePinSession(item.key)}
                                 />
+                                {item.archived ? (
+                                  <>
+                                    <IconButton
+                                      icon="undo"
+                                      title={tx("Unarchive Conversation")}
+                                      onClick={() =>
+                                        item.kind === "live"
+                                          ? void handleUnarchiveLiveTask(item.task)
+                                          : handleUnarchiveExternal(item.extKey)
+                                      }
+                                    />
+                                    <IconButton
+                                      icon="close"
+                                      title={tx("Delete Archived Conversation")}
+                                      onClick={() =>
+                                        item.kind === "live"
+                                          ? void handleDeleteArchivedLiveTask(item.task)
+                                          : handleDeleteArchivedExternal(item.extKey)
+                                      }
+                                    />
+                                  </>
+                                ) : (
+                                  <IconButton
+                                    icon="archive"
+                                    title={tx("Archive Conversation")}
+                                    onClick={() =>
+                                      item.kind === "live"
+                                        ? void handleArchiveLiveTask(item.task)
+                                        : handleArchiveExternal(item.ext)
+                                    }
+                                  />
+                                )}
                               </div>
                             </div>
-
-                            {!groupClosed && bucket.entries.length === 0 && (
-                              <div className={styles.emptyGroupHint}>
-                                <T>Empty</T>
-                              </div>
-                            )}
-
-                            {!groupClosed && bucket.entries.map((entry) => renderProjectNode(entry, true))}
-                          </div>
-                        );
-                      })}
-
-                      {/* 未分组的文件夹：直接平铺展示（不再自动按父目录强行套分组） */}
-                      {ungroupedProjects.map((entry) => renderProjectNode(entry, false))}
-                    </>
+                          );
+                        })
+                      )}
+                    </div>
                   )}
-                </>
-              );
-            })()}
-
-          {/* 分区 2：聊天（跨项目活跃多 Agent 实时对话） */}
-          <div className={styles.sectionBar}>
-            <button
-              type="button"
-              className={styles.sectionToggleBtn}
-              onClick={() => setSectionsOpen((s) => ({ ...s, chats: !s.chats }))}
-            >
-              <span>
-                <T>Chats</T>
-              </span>
-              {liveChats.length > 0 && <span className={styles.miniCount}>{liveChats.length}</span>}
-              <Icon name={sectionsOpen.chats ? "chevron-down" : "chevron-right"} size={12} />
-            </button>
-            <IconButton
-              icon="plus"
-              title={tx("New Conversation")}
-              onClick={() => startNewSessionAt(standaloneChatRoot ?? null, null)}
-            />
-          </div>
-
-          {sectionsOpen.chats && (
-            <div className={styles.flatSectionList}>
-              {liveChats.length === 0 ? (
-                <button
-                  type="button"
-                  className={styles.emptyWorktreeAction}
-                  onClick={() => startNewSessionAt(standaloneChatRoot ?? null, null)}
-                >
-                  <T>No active chats — click to start one</T>
-                </button>
-              ) : (
-                liveChats.map((task) => {
-                  const isActive = activeTaskId === task.id;
-                  const isArchived = task.status === "archived";
-                  const busy = task.status === "running" || task.status === "starting" || task.status === "needsInput";
-                  return (
-                    <div
-                      key={`chat:${task.id}`}
-                      className={clsx(
-                        styles.sessionRowWrap,
-                        isActive && styles.sessionRowWrapActive,
-                        isArchived && styles.archivedMeta,
-                        locateFlashId === task.id && styles.sessionRowLocated,
-                      )}
-                      data-session-row={task.id}
-                      onContextMenu={(e) => showLiveTaskContextMenu(e, task)}
-                    >
-                      <button
-                        type="button"
-                        className={clsx(styles.sessionRow, isActive && styles.sessionRowActive)}
-                        title={task.title}
-                        onClick={() => void openLiveTask(task)}
-                      >
-                        <Icon name={agentBrandIcon(task.provider)} size={13} />
-                        <span className={styles.sessionTitle}>{task.title}</span>
-                        {isArchived && <span className={styles.pill}>{tx("Archived")}</span>}
-                        {/* 与分组 / 项目 / 工作树行保持统一的进行中脉冲圆点 + 旋转环 */}
-                        {busy && (
-                          <span className={styles.runningBubble} title={tx("Running")}>
-                            <span className={styles.runningPulseDot} aria-hidden="true" />
-                            <Spinner size={10} />
-                          </span>
-                        )}
-                        <span className={styles.sessionAge}>{shortAge(task.updatedMs)}</span>
-                      </button>
-                      <div className={styles.rowHoverActions}>
-                        {isArchived ? (
-                          <>
-                            <IconButton
-                              icon="undo"
-                              title={tx("Unarchive Conversation")}
-                              onClick={() => void handleUnarchiveLiveTask(task)}
-                            />
-                            <IconButton
-                              icon="close"
-                              title={tx("Delete Archived Conversation")}
-                              onClick={() => void handleDeleteArchivedLiveTask(task)}
-                            />
-                          </>
-                        ) : (
-                          <IconButton
-                            icon="archive"
-                            title={tx("Archive Conversation")}
-                            onClick={() => void handleArchiveLiveTask(task)}
-                          />
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          )}
-
-          {/* 分区 3：最近（跨项目与工作树统一时间线，支持按时间段分组 + 自定义显示最近 N 条） */}
-          <div className={styles.sectionBar}>
-            <button
-              type="button"
-              className={styles.sectionToggleBtn}
-              onClick={() => setSectionsOpen((s) => ({ ...s, recent: !s.recent }))}
-            >
-              <span>
-                <T>Recent</T>
-              </span>
-              {recentTimeline.length > 0 && <span className={styles.miniCount}>{recentTimeline.length}</span>}
-              <Icon name={sectionsOpen.recent ? "chevron-down" : "chevron-right"} size={12} />
-            </button>
-            <div className={styles.headerActions}>
-              <IconButton
-                icon="clock"
-                title={tx("Group recent by time")}
-                onClick={() => setRecentGroupedByTime(!recentGroupedByTime)}
-              />
-            </div>
-          </div>
-
-          {sectionsOpen.recent && (
-            <div className={styles.flatSectionList}>
-              {recentTimeline.length === 0 ? (
-                <div className={styles.emptyHint}>
-                  <T>No recent conversations yet.</T>
                 </div>
-              ) : recentGroupedByTime && !treeQuery.trim() ? (
-                recentTimeGroups.map((group) => (
-                  <div key={group.key}>
-                    <div className={styles.timeBucketLabel}>{timeBucketTitle(group.key)}</div>
-                    {group.items.map((item) => {
-                      const isImporting = item.kind === "external" && importingId === item.extKey;
-                      const isActive = item.kind === "live" && activeTaskId === item.task.id;
-                      return (
-                        <div
-                          key={item.key}
-                          className={clsx(
-                            styles.sessionRowWrap,
-                            isActive && styles.sessionRowWrapActive,
-                            item.archived && styles.archivedMeta,
-                          )}
-                        >
-                          <button
-                            type="button"
-                            className={clsx(styles.sessionRow, isActive && styles.sessionRowActive)}
-                            title={`${item.projectLabel} · ${item.title}`}
-                            disabled={isImporting}
-                            onClick={() =>
-                              item.kind === "live"
-                                ? void openLiveTask(item.task)
-                                : void handleImportExternal(item.ext, item.worktreeRoot)
-                            }
-                            onContextMenu={(e) => {
-                              if (item.kind === "live") showLiveTaskContextMenu(e, item.task);
-                            }}
-                          >
-                            {isImporting ? (
-                              <Spinner size={12} />
-                            ) : (
-                              <Icon name={agentBrandIcon(item.provider)} size={13} />
-                            )}
-                            <span className={styles.sessionTitle}>{item.title}</span>
-                            {item.archived && <span className={styles.pill}>{tx("Archived")}</span>}
-                            <span className={styles.recentProjectTag}>{item.projectLabel}</span>
-                            <span className={styles.sessionAge}>{shortAge(item.updatedMs)}</span>
-                          </button>
-                          <div className={styles.rowHoverActions}>
-                            {item.archived ? (
-                              <>
-                                <IconButton
-                                  icon="undo"
-                                  title={tx("Unarchive Conversation")}
-                                  onClick={() =>
-                                    item.kind === "live"
-                                      ? void handleUnarchiveLiveTask(item.task)
-                                      : handleUnarchiveExternal(item.extKey)
-                                  }
-                                />
-                                <IconButton
-                                  icon="close"
-                                  title={tx("Delete Archived Conversation")}
-                                  onClick={() =>
-                                    item.kind === "live"
-                                      ? void handleDeleteArchivedLiveTask(item.task)
-                                      : handleDeleteArchivedExternal(item.extKey)
-                                  }
-                                />
-                              </>
-                            ) : (
-                              <IconButton
-                                icon="archive"
-                                title={tx("Archive Conversation")}
-                                onClick={() =>
-                                  item.kind === "live"
-                                    ? void handleArchiveLiveTask(item.task)
-                                    : handleArchiveExternal(item.ext)
-                                }
-                              />
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))
-              ) : (
-                recentTimeline.map((item) => {
-                  const isImporting = item.kind === "external" && importingId === item.extKey;
-                  const isActive = item.kind === "live" && activeTaskId === item.task.id;
-                  return (
-                    <div
-                      key={item.key}
-                      className={clsx(
-                        styles.sessionRowWrap,
-                        isActive && styles.sessionRowWrapActive,
-                        item.archived && styles.archivedMeta,
-                        item.kind === "live" && locateFlashId === item.task.id && styles.sessionRowLocated,
-                      )}
-                      data-session-row={item.kind === "live" ? item.task.id : undefined}
-                    >
-                      <button
-                        type="button"
-                        className={clsx(styles.sessionRow, isActive && styles.sessionRowActive)}
-                        title={`${item.projectLabel} · ${item.title}`}
-                        disabled={isImporting}
-                        onClick={() =>
-                          item.kind === "live"
-                            ? void openLiveTask(item.task)
-                            : void handleImportExternal(item.ext, item.worktreeRoot)
-                        }
-                        onContextMenu={(e) => {
-                          if (item.kind === "live") showLiveTaskContextMenu(e, item.task);
-                        }}
-                      >
-                        {isImporting ? <Spinner size={12} /> : <Icon name={agentBrandIcon(item.provider)} size={13} />}
-                        <span className={styles.sessionTitle}>{item.title}</span>
-                        {item.archived && <span className={styles.pill}>{tx("Archived")}</span>}
-                        <span className={styles.recentProjectTag}>{item.projectLabel}</span>
-                        <span className={styles.sessionAge}>{shortAge(item.updatedMs)}</span>
-                      </button>
-                      <div className={styles.rowHoverActions}>
-                        {item.archived ? (
-                          <>
-                            <IconButton
-                              icon="undo"
-                              title={tx("Unarchive Conversation")}
-                              onClick={() =>
-                                item.kind === "live"
-                                  ? void handleUnarchiveLiveTask(item.task)
-                                  : handleUnarchiveExternal(item.extKey)
-                              }
-                            />
-                            <IconButton
-                              icon="close"
-                              title={tx("Delete Archived Conversation")}
-                              onClick={() =>
-                                item.kind === "live"
-                                  ? void handleDeleteArchivedLiveTask(item.task)
-                                  : handleDeleteArchivedExternal(item.extKey)
-                              }
-                            />
-                          </>
-                        ) : (
-                          <IconButton
-                            icon="archive"
-                            title={tx("Archive Conversation")}
-                            onClick={() =>
-                              item.kind === "live"
-                                ? void handleArchiveLiveTask(item.task)
-                                : handleArchiveExternal(item.ext)
-                            }
-                          />
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
+              );
+            })}
+
+          {/* 当有大类分区被隐藏时，在侧栏底部提供一键恢复入口 */}
+          {hiddenSections.length > 0 && (
+            <div className={styles.hiddenSectionsBar}>
+              <span>
+                <T>Hidden:</T>
+              </span>
+              {hiddenSections.map((secId) => (
+                <button
+                  key={`restore-${secId}`}
+                  type="button"
+                  className={styles.hiddenSectionRestoreBtn}
+                  onClick={() => toggleSectionHidden(secId)}
+                >
+                  <Icon name="eye" size={11} />
+                  {secId === "folders" ? <T>Folders</T> : secId === "chats" ? <T>Chats</T> : <T>Recent</T>}
+                </button>
+              ))}
             </div>
           )}
         </div>
@@ -4569,6 +5031,12 @@ export function TangWorksWorkbenchView() {
                               </button>
                               <div className={styles.wtBranchQuickActions}>
                                 <IconButton
+                                  icon="folder"
+                                  disabled={busy}
+                                  title={tx("Open Branch in Worktree")}
+                                  onClick={() => void handleOpenBranchInWorktree(b)}
+                                />
+                                <IconButton
                                   icon="plus"
                                   title={tx("Create Branch from Here")}
                                   onClick={() => prefillCreateFromBranch(b.name, "branch")}
@@ -4613,12 +5081,16 @@ export function TangWorksWorkbenchView() {
                   value={newWtBranch}
                   onChange={(e) => setNewWtBranch(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && newWtBranch.trim() && !creatingWt) {
+                    if (e.key === "Enter" && (wtCreateMode === "worktree" || newWtBranch.trim()) && !creatingWt) {
                       e.preventDefault();
                       void handleCreateBranchOrWorktree();
                     }
                   }}
-                  placeholder={tx("New branch name (e.g. feature/my-task)")}
+                  placeholder={
+                    wtCreateMode === "worktree"
+                      ? tx("Optional new branch (leave empty to open base)")
+                      : tx("New branch name (e.g. feature/my-task)")
+                  }
                 />
                 <select
                   className={styles.assignSelect}
@@ -4643,11 +5115,17 @@ export function TangWorksWorkbenchView() {
                 <Button
                   size="small"
                   variant="primary"
-                  disabled={creatingWt || !newWtBranch.trim()}
+                  disabled={creatingWt || (wtCreateMode === "branch" && !newWtBranch.trim())}
                   onClick={() => void handleCreateBranchOrWorktree()}
                 >
                   {creatingWt && <Spinner size={12} />}
-                  {wtCreateMode === "branch" ? <T>Create & Switch Branch</T> : <T>Create & Introduce Worktree</T>}
+                  {wtCreateMode === "branch" ? (
+                    <T>Create & Switch Branch</T>
+                  ) : newWtBranch.trim() ? (
+                    <T>Create & Introduce Worktree</T>
+                  ) : (
+                    <T>Open Branch in Worktree</T>
+                  )}
                 </Button>
               </div>
             </div>
@@ -5161,7 +5639,7 @@ export function TangWorksWorkbenchView() {
       </nav>
       {dragGhost && (
         <div className={styles.dragGhost} style={{ left: dragGhost.x + 12, top: dragGhost.y + 12 }}>
-          <Icon name={dragGhost.kind === "group" ? "layers" : "folder"} size={14} />
+          <Icon name={dragGhost.kind === "project" ? "folder" : "layers"} size={14} />
           <span>{dragGhost.label}</span>
         </div>
       )}
@@ -5196,6 +5674,14 @@ export function TangWorksWorkbenchView() {
           }}
         />
       </Dialog>
+      <LinkedWorkspaceModal
+        open={linkedModalOpen}
+        target={linkedModalTarget}
+        availableProjects={visibleProjects}
+        onClose={() => setLinkedModalOpen(false)}
+        onSubmit={handleSaveLinkedWorkspace}
+        onDelete={handleDeleteLinkedWorkspace}
+      />
       <SessionSearchPalette
         open={searchOpen}
         onClose={() => setSearchOpen(false)}

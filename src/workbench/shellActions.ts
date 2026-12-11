@@ -13,6 +13,7 @@ import { toggleTheme } from "./theme";
 import { cancelTask, canCancel, useTasks } from "./tasks";
 import { maybeEditorService, showStatusInfo } from "./contributions";
 import { toggleStatusWidget } from "./statusBarWidgets";
+import { getRememberedStartupMode } from "./tangworksMode";
 
 export async function openProjectDialog() {
   if (!isTauri()) {
@@ -79,9 +80,12 @@ export function registerShellActions(): () => void {
           maybeEditorService()?.cancelClose?.();
           throw e;
         }
-        // IDEA shows Welcome only when no other project is open (as `returnsToWelcome` does for the
-        // close button); otherwise the now empty window closes.
-        if (isTauri() && ((await commands.windowCloseContext().catch(() => null))?.windows ?? 1) > 1) {
+        // 仅当默认启动模式为「编辑器」且这是最后一个窗口时才保留原版项目选择页；否则直接关闭窗口。
+        if (
+          isTauri() &&
+          (getRememberedStartupMode() !== "editor" ||
+            ((await commands.windowCloseContext().catch(() => null))?.windows ?? 1) > 1)
+        ) {
           const { getCurrentWindow } = await import("@tauri-apps/api/window");
           await getCurrentWindow().close();
         }

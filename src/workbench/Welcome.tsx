@@ -11,7 +11,6 @@ import {
   enterWorkbenchInCurrentWindow,
   getExplicitWindowMode,
   getRememberedStartupMode,
-  isPrimaryStartupWindow,
   setRememberedStartupMode,
   type TangWorksMode,
 } from "./tangworksMode";
@@ -117,9 +116,8 @@ export function Welcome() {
     // 1. 若当前窗口已被显式指定为编辑器或工作台（例如从工作台点击「编辑器」新弹出的独立编辑器窗口），严格遵从，绝不劫持
     const explicit = getExplicitWindowMode();
     if (explicit) return explicit;
-    // 2. 非首次启动主窗口（例如 File > New Window 或打开项目弹出窗口）一律以编辑器模式打开
-    if (!isPrimaryStartupWindow()) return "editor";
-    // 3. 首次直接启动主窗口：读取已记住的启动模式（未记住则为 null，展示模式选择页）
+    // 2. 无论是首次启动还是全部窗口关闭后重新打开（如 macOS Dock / 桌宠常驻后再次启动的 project-1 窗口），
+    //    一律遵从已记住的启动模式：仅当默认启动为「编辑器」时才展示原版项目选择页；否则进入工作台或模式选择页。
     return getRememberedStartupMode();
   });
 

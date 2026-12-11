@@ -36,6 +36,9 @@ const PROJECTS: WorkbenchProject[] = [
         externalSessions: [],
       },
     ],
+    isLinkedWorkspace: false,
+    linkedWorkspaceId: null,
+    linkedMembers: [],
   },
 ];
 

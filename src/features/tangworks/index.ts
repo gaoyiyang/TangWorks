@@ -6,6 +6,7 @@ import {
   openEditorWindow,
   openWorkbenchWindow,
   resolveEditorTargetProject,
+  setCloseWindowBehavior,
   setRememberedStartupMode,
   useTangWorksMode,
 } from "@/workbench/tangworksMode";
@@ -58,6 +59,13 @@ export function activate(): () => void {
         category: "TangWorks",
         icon: "refresh",
         run: () => setRememberedStartupMode(null),
+      },
+      {
+        id: "tangworks.resetCloseBehavior",
+        title: "Reset Close Window Behavior",
+        category: "TangWorks",
+        icon: "refresh",
+        run: () => setCloseWindowBehavior("ask"),
       },
     ]),
   ];

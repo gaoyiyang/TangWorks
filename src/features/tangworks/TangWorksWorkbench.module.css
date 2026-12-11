@@ -2338,3 +2338,55 @@
   background: var(--bg-hover);
   color: var(--fg-strong);
 }
+
+/* 会话置顶图标与激活态按钮 */
+.pinnedIcon {
+  flex: none;
+  color: var(--accent);
+}
+
+.pinActionActive {
+  color: var(--accent);
+}
+
+/* 联合空间（虚拟聚合项目）成员数量标签 */
+.linkedBadge {
+  flex: none;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+/* 隐藏大类分区的恢复栏 */
+.hiddenSectionsBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1-5) var(--space-2);
+  margin-top: var(--space-1);
+  border-top: 1px dashed var(--border);
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}
+
+.hiddenSectionRestoreBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px var(--space-1-5);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--fg);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.hiddenSectionRestoreBtn:hover {
+  background: var(--bg-tree-hover);
+  border-color: var(--accent);
+}

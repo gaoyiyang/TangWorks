@@ -178,10 +178,12 @@ export const ToolEntry = memo(function ToolEntry({
           {basename(dir)}
         </span>
       )}
-      <span className={styles.toolTitle} title={fullTitle}>
+      <span className={clsx(styles.toolTitle, inTitle?.span && styles.toolTitleWithPath)} title={fullTitle}>
         {inTitle?.span ? (
           <>
-            {title.slice(0, inTitle.span.from)}
+            {inTitle.span.from > 0 && (
+              <span className={styles.toolTitleAffix}>{title.slice(0, inTitle.span.from)}</span>
+            )}
             <button
               type="button"
               className={styles.toolTitlePath}
@@ -193,7 +195,9 @@ export const ToolEntry = memo(function ToolEntry({
             >
               {title.slice(inTitle.span.from, inTitle.span.to)}
             </button>
-            {title.slice(inTitle.span.to)}
+            {inTitle.span.to < title.length && (
+              <span className={styles.toolTitleAffix}>{title.slice(inTitle.span.to)}</span>
+            )}
           </>
         ) : (
           title

@@ -1063,6 +1063,8 @@ window_take_settings_init                    always             desktop      bin
 window_toggle_fullscreen                     always             desktop      bindings sync
 window_toggle_zoom                           always             desktop      bindings sync
 workbench_add_folder                         always             project_host bindings async
+workbench_create_linked_workspace            always             project_host bindings async
+workbench_delete_linked_workspace            always             project_host bindings async
 workbench_git_branches                       always             project_host bindings async
 workbench_git_checkout                       trusted            project_host bindings async
 workbench_git_create_worktree                trusted            project_host bindings async
@@ -1074,6 +1076,7 @@ workbench_scan_all_sessions                  always             project_host bin
 workbench_scan_external_sessions             always             project_host bindings async
 workbench_set_session_deleted                always             project_host bindings async
 workbench_snapshot                           always             project_host bindings async
+workbench_update_linked_workspace            always             project_host bindings async
 workspace_attach                             always             desktop      bindings async
 workspace_create                             always             desktop      bindings async
 workspace_discover_projects                  always             desktop      bindings async

@@ -103,7 +103,9 @@ fn message_text(e: &serde_json::Value) -> Option<String> {
 
 /// Whether a session that ran in `cwd` belongs to the project at `root` (in it or below it).
 fn in_project(cwd: Option<&str>, root: &Path) -> bool {
-    cwd.is_some_and(|cwd| Path::new(cwd).starts_with(root))
+    let Some(cwd) = cwd else { return false };
+    let cwd_path = Path::new(cwd);
+    cwd_path.starts_with(root) || path_belongs_to_root(cwd_path, &norm_match_key(root))
 }
 
 /// 快速流式解析单条 Claude 会话摘要：仅扫描头部若干行（获取 cwd 与首条提问）和尾部 32KB（获取最新 ai-title/custom-title），
@@ -760,7 +762,8 @@ fn norm_match_key(p: &Path) -> String {
     let canon = dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let s = canon.to_string_lossy().replace('\\', "/");
     let trimmed = s.trim_end_matches('/');
-    if cfg!(windows) { trimmed.to_lowercase() } else { trimmed.to_owned() }
+    // Windows 与 macOS 默认文件系统均大小写不敏感，统一转小写避免 APFS 大小写或符号链接差异导致漏匹配
+    if cfg!(any(windows, target_os = "macos")) { trimmed.to_lowercase() } else { trimmed.to_owned() }
 }
 
 fn path_belongs_to_root(cwd: &Path, root_key: &str) -> bool {

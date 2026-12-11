@@ -170,18 +170,22 @@ export function collectSessionWork(
     }
   }
 
-  // 进行中 / 待确认排在最前面
-  const rank = (s: SessionWorkStatus) => (s === "needsInput" ? 0 : s === "running" ? 1 : 2);
-  subagents.sort((a, b) => rank(a.status) - rank(b.status));
-  backgroundTasks.sort((a, b) => rank(a.status) - rank(b.status));
+  // 进行中 / 待确认排在最前面；仅保留正在运行中或等待确认的活跃项，已完成的不再常驻挂在输入区上方
+  const isActive = (s: SessionWorkStatus) => s === "needsInput" || s === "running";
+  const activeSubagents = subagents.filter((i) => isActive(i.status));
+  const activeBackgroundTasks = backgroundTasks.filter((i) => isActive(i.status));
 
-  const all = [...subagents, ...backgroundTasks];
-  const runningCount = all.filter((i) => i.status === "running" || i.status === "needsInput").length;
+  const rank = (s: SessionWorkStatus) => (s === "needsInput" ? 0 : 1);
+  activeSubagents.sort((a, b) => rank(a.status) - rank(b.status));
+  activeBackgroundTasks.sort((a, b) => rank(a.status) - rank(b.status));
+
+  const all = [...activeSubagents, ...activeBackgroundTasks];
+  const runningCount = all.length;
   const waitingCount = all.filter((i) => i.status === "needsInput").length;
 
   return {
-    subagents,
-    backgroundTasks,
+    subagents: activeSubagents,
+    backgroundTasks: activeBackgroundTasks,
     runningCount,
     waitingCount,
     total: all.length,

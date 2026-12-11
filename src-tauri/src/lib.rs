@@ -37,6 +37,7 @@ mod state;
 mod theme_frame;
 #[cfg(target_os = "macos")]
 mod titlebar;
+mod tray;
 mod updates;
 #[cfg(any(windows, test))]
 mod window_display;
@@ -276,6 +277,9 @@ pub fn run() {
             windows::open_paths_at_launch(app.handle(), paths);
         }
         app.on_menu_event(on_menu_event);
+        if let Err(err) = tray::install(app.handle()) {
+            tracing::error!("[Tray] failed to install tray icon: {err}");
+        }
         windows::create_main_window(app.handle())?;
         windows::ready_for_cli(app.handle());
         jump_list::refresh(app.handle(), app.state::<AppState>().recent.list());
@@ -333,7 +337,7 @@ pub fn run() {
                 macos::forget_background(window.label());
                 titlebar::forget(window);
             }
-            if windows::auxiliary_parent(window.label()).is_none() {
+            if windows::auxiliary_parent(window.label()).is_none() && window.label() != windows::TANGWORKS_PET_LABEL {
                 window_groups::destroyed(window.app_handle(), window.label());
                 windows::close_auxiliary_windows(window.app_handle(), window.label());
                 if let Some(state) = window.try_state::<AppState>() {
@@ -341,8 +345,11 @@ pub fn run() {
                     if let Some(w) = window.try_state::<WindowsState>() {
                         let settings = ide_host::ops::project::settings_get(&state.host, window.label());
                         let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
+                        // 桌宠窗口仍在时保留 macOS 进程常驻，不随主窗口关闭退出
+                        let keep_for_pet =
+                            window.app_handle().get_webview_window(windows::TANGWORKS_PET_LABEL).is_some();
                         w.keep_alive.store(
-                            settings.general.close_without_welcome || keep_for_automations,
+                            settings.general.close_without_welcome || keep_for_automations || keep_for_pet,
                             std::sync::atomic::Ordering::SeqCst,
                         );
                     }
@@ -376,10 +383,11 @@ pub fn run() {
             {
                 api.prevent_exit();
             }
-            tauri::RunEvent::Reopen { has_visible_windows: false, .. }
-                if windows::project_window_labels(app).is_empty() =>
-            {
-                windows::spawn_window(app, None);
+            // 无论窗口隐藏到托盘（has_visible_windows == false）还是全部主窗口已关闭（即便桌宠仍可见），点击 Dock 图标即恢复或拉起主窗口
+            tauri::RunEvent::Reopen { has_visible_windows, .. } => {
+                if !has_visible_windows || windows::project_window_labels(app).is_empty() {
+                    tray::show_or_reopen_window(app);
+                }
             }
             _ => {}
         }
@@ -442,6 +450,9 @@ fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
 /// Routes IDE menu items to the focused window's frontend (`executeAction`).
 fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     let id = event.id().as_ref();
+    if tray::handle_menu_event(app, id) {
+        return;
+    }
     menu::restore_check(app, &app.state::<menu::MenuState>(), id);
     // A keymap accelerator only draws the shortcut: its key reached the menu because the keymap declined it.
     #[cfg(target_os = "macos")]

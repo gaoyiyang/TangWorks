@@ -17,7 +17,31 @@ const WORKBENCH_LABEL_KEY = "tangworks.workbench.windowLabel";
 const EDITOR_WINDOWS_KEY = "tangworks.editor.windows";
 const PENDING_MODE_KEY = "tangworks.pendingWindowMode";
 const STARTUP_MODE_KEY = "tangworks.startup.mode";
+const CLOSE_BEHAVIOR_KEY = "tangworks.close.behavior";
 const WORKBENCH_SINGLETON_LABEL = "tangworks-workbench";
+
+export type CloseWindowBehavior = "ask" | "minimize" | "exit";
+
+/** 读取关闭最后一个窗口时的托盘行为偏好（默认每次询问） */
+export function getCloseWindowBehavior(): CloseWindowBehavior {
+  try {
+    const saved = window.localStorage.getItem(CLOSE_BEHAVIOR_KEY);
+    if (saved === "minimize" || saved === "exit" || saved === "ask") return saved;
+  } catch {
+    // 忽略受限存储错误
+  }
+  return "ask";
+}
+
+/** 保存关闭最后一个窗口时的托盘行为偏好 */
+export function setCloseWindowBehavior(behavior: CloseWindowBehavior): void {
+  try {
+    if (behavior === "ask") window.localStorage.removeItem(CLOSE_BEHAVIOR_KEY);
+    else window.localStorage.setItem(CLOSE_BEHAVIOR_KEY, behavior);
+  } catch {
+    // 忽略
+  }
+}
 
 function normProjectKey(p: string): string {
   return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
@@ -142,12 +166,6 @@ let explicitWindowMode: TangWorksMode | null = null;
 
 export function getExplicitWindowMode(): TangWorksMode | null {
   return explicitWindowMode;
-}
-
-/** 仅首次启动的主窗口（main）在无显式模式参数时才读取「记住的启动模式」；其余弹窗一律不劫持 */
-export function isPrimaryStartupWindow(): boolean {
-  const label = currentWindowLabel();
-  return label === null || label === "main";
 }
 
 function readInitialMode(): TangWorksMode {

@@ -2102,10 +2102,17 @@ impl AgentManager {
         if self.imported_session_ids().contains(session_id) {
             return Err(IdeError::invalid("that session is already a task"));
         }
+        // 优先按目标目录查找；若 macOS 符号链接/大小写差异导致目录名转义不一致，回退到全盘扫描按 (provider, session_id) 精确匹配
         let found = self
             .external_sessions_for_root(target_root)
             .into_iter()
             .find(|s| s.provider == provider && s.session_id == session_id)
+            .or_else(|| {
+                self.scan_all_external_sessions()
+                    .0
+                    .into_iter()
+                    .find(|s| s.provider == provider && s.session_id == session_id)
+            })
             .ok_or_else(|| IdeError::not_found(format!("unknown {provider} session {session_id}")))?;
         let root = target_root.to_path_buf();
         let cwd = found.cwd.map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| root.clone());

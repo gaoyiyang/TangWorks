@@ -7,6 +7,7 @@ import * as keymap from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { disableRemote, enableRemote } from "@/platform/remote";
 import * as services from "@/workbench/contributions";
+import { setCloseWindowBehavior, setRememberedStartupMode } from "@/workbench/tangworksMode";
 import type { MessageRequest as PromptRequest } from "@/workbench/messages";
 import { installCloseGuard, quitApp, type CloseDeps } from "../closeGuard";
 
@@ -25,6 +26,7 @@ vi.mock("@tauri-apps/api/window", () => ({
     },
     unminimize: async () => void native.order.push("unminimize"),
     show: async () => void native.order.push("show"),
+    hide: async () => void native.order.push("hide"),
     setFocus: async () => void native.order.push("setFocus"),
   }),
 }));
@@ -37,6 +39,8 @@ const keep = vi.fn();
 const flushSession = vi.fn();
 
 beforeEach(() => {
+  // 默认模拟「编辑器默认启动」以覆盖原有回退 Welcome 场景；下方单独测试工作台/未设编辑器启动时直接关闭窗口
+  setRememberedStartupMode("editor");
   vi.spyOn(ipc, "isTauri").mockReturnValue(true);
   vi.spyOn(ipc, "onIdeEvent").mockReturnValue(() => {});
   vi.spyOn(ipc.commands, "windowCloseContext").mockResolvedValue({
@@ -44,6 +48,7 @@ beforeEach(() => {
     windows: 1,
     hasDocumentWindows: false,
     batch: false,
+    trayAvailable: false,
   });
   vi.spyOn(ipc.commands, "windowBeginPrompt").mockResolvedValue(true);
   vi.spyOn(ipc.commands, "windowEndPrompt").mockResolvedValue(undefined);
@@ -77,6 +82,9 @@ afterEach(() => {
   native.close = undefined;
   disableRemote();
   useProject.setState(initialProject, true);
+  setRememberedStartupMode(null);
+  setCloseWindowBehavior("ask");
+  native.order.length = 0;
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
@@ -102,12 +110,65 @@ describe("native window close", () => {
     expect(forget).not.toHaveBeenCalled();
   });
 
+  it.each(["workbench", null] as const)(
+    "closes the last window directly without returning to Welcome when startup mode is %s",
+    async (startupMode) => {
+      setRememberedStartupMode(startupMode);
+      const prevented = await close({});
+      expect(prevented).not.toHaveBeenCalled();
+      expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+    },
+  );
+
+  it("prompts to minimize to tray or close when closing the last window with tray available", async () => {
+    setRememberedStartupMode("workbench");
+    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+      quitting: false,
+      windows: 1,
+      hasDocumentWindows: false,
+      batch: false,
+      trayAvailable: true,
+    });
+    deps.ask = vi.fn(async () => ({ button: "minimize", checked: true }));
+    const prevented1 = await close({});
+    expect(deps.ask).toHaveBeenCalledOnce();
+    expect(prevented1).toHaveBeenCalledOnce();
+    expect(native.order).toContain("hide");
+
+    // 勾选「记住我的选择」后再次关闭直接隐藏到托盘，不再重复弹窗
+    uninstall?.();
+    native.close = undefined;
+    vi.mocked(deps.ask).mockClear();
+    native.order.length = 0;
+    const prevented2 = await close({});
+    expect(deps.ask).not.toHaveBeenCalled();
+    expect(prevented2).toHaveBeenCalledOnce();
+    expect(native.order).toContain("hide");
+  });
+
+  it("closes the last window when the user chooses Close Window in the tray prompt", async () => {
+    setRememberedStartupMode("workbench");
+    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+      quitting: false,
+      windows: 1,
+      hasDocumentWindows: false,
+      batch: false,
+      trayAvailable: true,
+    });
+    deps.ask = vi.fn(async () => ({ button: "exit", checked: false }));
+    const prevented = await close({});
+    expect(deps.ask).toHaveBeenCalledOnce();
+    expect(prevented).not.toHaveBeenCalled();
+    expect(native.order).not.toContain("hide");
+  });
+
   it.each([1, 2])("closes one of %s windows when opted in", async (windows) => {
     vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
       quitting: false,
       windows,
       hasDocumentWindows: false,
       batch: false,
+      trayAvailable: false,
     });
     const prevented = await close({ closeWithoutWelcome: true, closeTabsWithWindow: true });
     expect(prevented).not.toHaveBeenCalled();
@@ -121,6 +182,7 @@ describe("native window close", () => {
       windows: 2,
       hasDocumentWindows: false,
       batch: false,
+      trayAvailable: false,
     });
     const prevented = await close({});
     expect(prevented).not.toHaveBeenCalled();
@@ -134,6 +196,7 @@ describe("native window close", () => {
       windows: 1,
       hasDocumentWindows: false,
       batch: true,
+      trayAvailable: false,
     });
     let releasePeer!: (proceed: boolean) => void;
     vi.mocked(ipc.commands.windowBeginPrompt).mockReturnValue(new Promise((resolve) => (releasePeer = resolve)));
@@ -154,6 +217,7 @@ describe("native window close", () => {
       windows: 1,
       hasDocumentWindows: false,
       batch: true,
+      trayAvailable: false,
     });
     deps.runningAgentTasks = async () => [{ id: "t1", title: "Refactor auth" }];
     let answer!: (result: { button: string; checked: boolean }) => void;
@@ -221,6 +285,7 @@ describe("native window close", () => {
       windows: 2,
       hasDocumentWindows: false,
       batch: false,
+      trayAvailable: false,
     });
     vi.mocked(services.maybeEditorService).mockReturnValue({
       forgetSavedTabs: forget,
@@ -259,6 +324,7 @@ describe("native window close", () => {
       windows: 2,
       hasDocumentWindows: false,
       batch: false,
+      trayAvailable: false,
     });
     vi.mocked(deps.ask).mockResolvedValueOnce({ button: "keep", checked: false });
     const terminate = vi.fn(async () => {});
@@ -295,6 +361,7 @@ describe("quitting from outside the window", () => {
         windows: 2,
         hasDocumentWindows: false,
         batch: true,
+        trayAvailable: false,
       });
     });
     function waitAt(result: () => Promise<boolean>) {
@@ -434,6 +501,7 @@ describe("quitting from outside the window", () => {
       windows: 2,
       hasDocumentWindows: false,
       batch: false,
+      trayAvailable: false,
     });
     const { d, asked } = recordingDeps("cancel");
     await quitApp(d);
@@ -459,6 +527,7 @@ describe("quitting from outside the window", () => {
       windows: 2,
       hasDocumentWindows: false,
       batch: true,
+      trayAvailable: false,
     });
     deps.runningProcesses = async () => [];
     const { d, asked } = recordingDeps("cancel");
@@ -482,6 +551,7 @@ describe("quitting from outside the window", () => {
       windows: 2,
       hasDocumentWindows: false,
       batch: true,
+      trayAvailable: false,
     });
     deps.runningProcesses = async () => ["server.js"];
     const { d } = recordingDeps("cancel");
@@ -505,6 +575,7 @@ describe("quitting from outside the window", () => {
       windows: 2,
       hasDocumentWindows: false,
       batch: true,
+      trayAvailable: false,
     });
     vi.mocked(ipc.commands.windowReadyToClose).mockResolvedValueOnce(false);
     const prevented = await close({ closeTabsWithWindow: true });
@@ -520,6 +591,7 @@ describe("quitting from outside the window", () => {
       windows: 2,
       hasDocumentWindows: false,
       batch: true,
+      trayAvailable: false,
     });
     vi.mocked(ipc.commands.windowBeginPrompt).mockResolvedValueOnce(false);
     deps.runningProcesses = async () => ["server.js"];

@@ -19,6 +19,32 @@ export type WorkbenchColorTag = "blue" | "green" | "amber" | "purple" | "rose" |
 
 export const WORKBENCH_COLOR_TAGS: readonly WorkbenchColorTag[] = ["blue", "green", "amber", "purple", "rose", "cyan"];
 
+/** 左侧三大折叠分区标识（支持拖拽排序与显示/隐藏） */
+export type WorkbenchSectionId = "folders" | "chats" | "recent";
+
+export const DEFAULT_SECTION_ORDER: readonly WorkbenchSectionId[] = ["folders", "chats", "recent"];
+
+function isValidSectionId(v: unknown): v is WorkbenchSectionId {
+  return v === "folders" || v === "chats" || v === "recent";
+}
+
+function sanitizeSectionOrder(raw: unknown): WorkbenchSectionId[] {
+  const seen = new Set<WorkbenchSectionId>();
+  const out: WorkbenchSectionId[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (isValidSectionId(item) && !seen.has(item)) {
+        seen.add(item);
+        out.push(item);
+      }
+    }
+  }
+  for (const id of DEFAULT_SECTION_ORDER) {
+    if (!seen.has(id)) out.push(id);
+  }
+  return out;
+}
+
 function isValidColorTag(v: unknown): v is WorkbenchColorTag {
   return typeof v === "string" && (WORKBENCH_COLOR_TAGS as readonly string[]).includes(v);
 }
@@ -88,6 +114,12 @@ interface StoredWorkbenchState {
   rightInspectorWidth: number;
   /** 工作台顶部标签栏是否启用多行显示（null 表示跟随编辑器设置） */
   tabMultipleRows: boolean | null;
+  /** 左侧三大分区（文件夹 / 聊天 / 最近）的自定义拖拽顺序 */
+  sectionOrder: WorkbenchSectionId[];
+  /** 被用户隐藏的左侧大类分区 */
+  hiddenSections: WorkbenchSectionId[];
+  /** 已置顶的会话键（`live:<taskId>` 或 `ext:<provider>:<sessionId>`），按置顶先后倒序或排在列表顶部 */
+  pinnedSessionKeys: string[];
 }
 
 const STORAGE_KEY = "tangworks.workbench.groups.v2";
@@ -134,6 +166,9 @@ function defaultState(): StoredWorkbenchState {
     rightInspectorOpen: true,
     rightInspectorWidth: DEFAULT_RIGHT_INSPECTOR_WIDTH,
     tabMultipleRows: null,
+    sectionOrder: [...DEFAULT_SECTION_ORDER],
+    hiddenSections: [],
+    pinnedSessionKeys: [],
   };
 }
 
@@ -199,6 +234,15 @@ function loadStored(): StoredWorkbenchState {
         MAX_RIGHT_INSPECTOR_WIDTH,
       ),
       tabMultipleRows: typeof parsed.tabMultipleRows === "boolean" ? parsed.tabMultipleRows : null,
+      sectionOrder: sanitizeSectionOrder(parsed.sectionOrder),
+      hiddenSections: Array.isArray(parsed.hiddenSections)
+        ? Array.from(new Set(parsed.hiddenSections.filter(isValidSectionId)))
+        : [],
+      pinnedSessionKeys: Array.isArray(parsed.pinnedSessionKeys)
+        ? Array.from(
+            new Set(parsed.pinnedSessionKeys.filter((x): x is string => typeof x === "string" && x.length > 0)),
+          )
+        : [],
     };
   } catch {
     return defaultState();
@@ -270,6 +314,14 @@ interface WorkbenchGroupsStore extends StoredWorkbenchState {
   setRightInspectorWidth: (width: number) => void;
   /** 设置工作台顶部标签栏是否多行显示 */
   setTabMultipleRows: (multipleRows: boolean) => void;
+  /** 拖拽排序左侧三大分区（文件夹 / 聊天 / 最近） */
+  reorderSections: (fromId: WorkbenchSectionId, toId: WorkbenchSectionId, place: "before" | "after") => void;
+  /** 设置某个左侧大类分区是否隐藏 */
+  setSectionHidden: (id: WorkbenchSectionId, hidden: boolean) => void;
+  /** 切换某个左侧大类分区的显示/隐藏 */
+  toggleSectionHidden: (id: WorkbenchSectionId) => void;
+  /** 置顶或取消置顶一条会话（key 格式：`live:<taskId>` 或 `ext:<provider>:<sessionId>`） */
+  togglePinSession: (sessionKey: string) => void;
 }
 
 const initial = loadStored();
@@ -298,6 +350,9 @@ function extractStored(s: WorkbenchGroupsStore): StoredWorkbenchState {
     rightInspectorOpen: s.rightInspectorOpen,
     rightInspectorWidth: s.rightInspectorWidth,
     tabMultipleRows: s.tabMultipleRows,
+    sectionOrder: s.sectionOrder,
+    hiddenSections: s.hiddenSections,
+    pinnedSessionKeys: s.pinnedSessionKeys,
   };
 }
 
@@ -601,5 +656,46 @@ export const useWorkbenchGroups = create<WorkbenchGroupsStore>((set) => ({
 
   setTabMultipleRows: (tabMultipleRows) => {
     set((s) => persist({ ...extractStored(s), tabMultipleRows }));
+  },
+
+  reorderSections: (fromId, toId, place) => {
+    if (fromId === toId) return;
+    set((s) => {
+      const next = s.sectionOrder.filter((id) => id !== fromId);
+      const targetIdx = next.indexOf(toId);
+      if (targetIdx < 0) return s;
+      const insertAt = place === "before" ? targetIdx : targetIdx + 1;
+      next.splice(insertAt, 0, fromId);
+      return persist({ ...extractStored(s), sectionOrder: next });
+    });
+  },
+
+  setSectionHidden: (id, hidden) => {
+    set((s) => {
+      const has = s.hiddenSections.includes(id);
+      if (hidden === has) return s;
+      const hiddenSections = hidden ? [...s.hiddenSections, id] : s.hiddenSections.filter((x) => x !== id);
+      return persist({ ...extractStored(s), hiddenSections });
+    });
+  },
+
+  toggleSectionHidden: (id) => {
+    set((s) => {
+      const has = s.hiddenSections.includes(id);
+      const hiddenSections = has ? s.hiddenSections.filter((x) => x !== id) : [...s.hiddenSections, id];
+      return persist({ ...extractStored(s), hiddenSections });
+    });
+  },
+
+  togglePinSession: (sessionKey) => {
+    if (!sessionKey) return;
+    set((s) => {
+      const exists = s.pinnedSessionKeys.includes(sessionKey);
+      // 新置顶的会话排在最前，取消置顶则移除
+      const pinnedSessionKeys = exists
+        ? s.pinnedSessionKeys.filter((k) => k !== sessionKey)
+        : [sessionKey, ...s.pinnedSessionKeys];
+      return persist({ ...extractStored(s), pinnedSessionKeys });
+    });
   },
 }));

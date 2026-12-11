@@ -34,13 +34,12 @@ describe("collectSessionWork", () => {
     ] as unknown as AgentEntry[];
 
     const summary = collectSessionWork(baseTask, entries, [baseTask]);
-    expect(summary.subagents).toHaveLength(1);
-    expect(summary.subagents[0]?.id).toBe("d3cbfc0c-4c45-4a99-afff-f1aaa293631b");
-    expect(summary.subagents[0]?.logPath).toBe("C:/Users/test/transcript.jsonl");
+    // 已完成的工具型子代理不再常驻挂在输入区上方，仅保留仍在运行中的后台任务
+    expect(summary.subagents).toHaveLength(0);
     expect(summary.backgroundTasks).toHaveLength(1);
     expect(summary.backgroundTasks[0]?.status).toBe("running");
     expect(summary.backgroundTasks[0]?.logPath).toBe("C:/Users/test/task-5474.log");
     expect(summary.runningCount).toBe(1);
-    expect(summary.total).toBe(2);
+    expect(summary.total).toBe(1);
   });
 });

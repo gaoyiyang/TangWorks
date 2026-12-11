@@ -1051,6 +1051,17 @@ export function Composer(props: ComposerProps) {
     }
   };
 
+  /** 粘贴系统剪贴板中的外部文件列表（如资源管理器/Finder 复制的文件），展示为文件附件卡片；若剪贴板实际为位图则回退到图片粘贴。 */
+  const pasteClipboardFilesOrImage = async () => {
+    const rawPaths = await call(commands.clipboardFileList()).catch(() => [] as string[]);
+    const paths = rawPaths.map(ipcPath).filter(Boolean);
+    if (paths.length > 0) {
+      addPaths(paths, true);
+      return;
+    }
+    await pasteClipboardImage();
+  };
+
   /**
    * Pasted paths of project files or folders (one per line, with `:10-20` lines, quoted or
    * `file://`) go in as references when they all exist; anything else is pasted as text.
@@ -1294,8 +1305,20 @@ export function Composer(props: ComposerProps) {
         return true;
       }
       const types = Array.from(data.types);
+      const hasOsFiles = types.includes("Files") || data.files.length > 0;
       const mayHoldImage =
         !types.length || types.some((t) => t === "Files" || t.startsWith("image/") || t === "text/html");
+      if (isTauri() && hasOsFiles) {
+        e.preventDefault();
+        pasteClipboardFilesOrImage().catch((error: unknown) =>
+          notifications().notify({
+            level: "error",
+            title: tx("Cannot paste"),
+            body: String(error),
+          }),
+        );
+        return true;
+      }
       if (isTauri() && mayHoldImage) {
         // CodeMirror would otherwise paste empty text over the selection.
         e.preventDefault();
