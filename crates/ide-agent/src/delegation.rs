@@ -10,7 +10,7 @@
 //!  - Safe detection of `@Agent` (`tangworks://agent/<id>`) routing directives and auto-approval of internal
 //!    read-only / `ask_user_question` collaboration tools
 
-use crate::model::{AgentEntry, DelegationBlockedOn, DelegationTaskReport};
+use crate::model::{AgentEntry, AgentTeam, AgentTeamMember, DelegationBlockedOn, DelegationTaskReport};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -293,16 +293,113 @@ fn is_exact_collab_tool_ref(candidate: &str, tool: &str) -> bool {
     false
 }
 
+/// Generates a unique ASCII-friendly slug id for a team member from its display name.
+pub(crate) fn slugify_team_member_id(name: &str, existing: &[AgentTeamMember]) -> String {
+    let mut base = String::new();
+    let mut prev_dash = false;
+    for ch in name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            base.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !base.is_empty() {
+            base.push('-');
+            prev_dash = true;
+        }
+    }
+    let base = base.trim_matches('-');
+    let stem = if base.is_empty() { "member" } else { base };
+    let stem: String = stem.chars().take(24).collect();
+    if !existing.iter().any(|m| m.id == stem) {
+        return stem;
+    }
+    for n in 2..=9999 {
+        let candidate = format!("{stem}-{n}");
+        if !existing.iter().any(|m| m.id == candidate) {
+            return candidate;
+        }
+    }
+    format!("member-{}", uuid::Uuid::new_v4().simple())
+}
+
+/// Non-intrusively appends the current session's Agent Team roster and dispatch rules to the
+/// wire prompt (never persisted to the UI bubble) whenever team mode is enabled.
+pub(crate) fn append_team_context(
+    prompt_text: &str,
+    team: Option<&AgentTeam>,
+    member_statuses: &HashMap<String, String>,
+) -> String {
+    let Some(team) = team else {
+        return prompt_text.to_owned();
+    };
+    if !team.enabled {
+        return prompt_text.to_owned();
+    }
+
+    let mut out = String::from(prompt_text);
+    out.push_str("\n\n[TangWorks Agent Team Context]\n");
+    out.push_str(&format!(
+        "Team mode is ENABLED for this session (revision {}, auto-create new members: {}).\n",
+        team.revision,
+        if team.allow_auto_create { "ALLOWED" } else { "DISABLED (dispatch existing members only)" }
+    ));
+    if team.members.is_empty() {
+        if team.allow_auto_create {
+            out.push_str(
+                "Current team members: (none yet). You may create specialized sub-agents on demand via \
+                 `delegate_to_agent` with `new_session: true`, `name`, `role`, `agent_type`, and optional `model`.\n",
+            );
+        } else {
+            out.push_str(
+                "Current team members: (none). Auto-creation is disabled; ask the user to add team members \
+                 or handle the request directly.\n",
+            );
+        }
+    } else {
+        out.push_str("Current team members:\n");
+        for m in &team.members {
+            let status = m
+                .task_id
+                .as_deref()
+                .and_then(|id| member_statuses.get(id))
+                .map(String::as_str)
+                .unwrap_or("not_started");
+            let model_part = m
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| format!(", model={s}"))
+                .unwrap_or_default();
+            let task_part = m.task_id.as_deref().map(|id| format!(", session_id={id}")).unwrap_or_default();
+            let role_text = if m.role.trim().is_empty() { "(no extra role instructions)" } else { m.role.trim() };
+            out.push_str(&format!(
+                "- member_id=`{}` | name=\"{}\" | agent_type=`{}`{}{} | status={} | role: {}\n",
+                m.id, m.name, m.agent_type, model_part, task_part, status, role_text
+            ));
+        }
+        out.push_str(
+            "Dispatch rules: pass `member_id` to `delegate_to_agent` to route to a specific member (reusing its \
+             dedicated sub-session, identity, and model). Pass `new_session: true` whenever you explicitly need a \
+             brand-new sub-agent session instead of reusing an existing one.\n",
+        );
+    }
+    out
+}
+
 /// Builds an in-progress `DelegationTaskReport` from live child state & optional pending blocker.
 pub(crate) fn running_report(
     task_id: String,
     agent_type: Option<String>,
+    member_id: Option<String>,
+    name: Option<String>,
     blocked_on: Option<DelegationBlockedOn>,
 ) -> DelegationTaskReport {
     DelegationTaskReport {
         child_conversation_id: Some(task_id.clone()),
         task_id,
         agent_type,
+        member_id,
+        name,
         status: "running".into(),
         result: None,
         error: None,
@@ -483,5 +580,37 @@ mod tests {
         let fork = &meta["jetbrains"]["air"]["fork"];
         assert_eq!(fork["message_occurrence"], 1);
         assert_eq!(fork["message_fingerprint"].as_str().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn team_context_is_injected_only_when_enabled() {
+        use crate::model::AgentTeamMember;
+        let disabled = AgentTeam { enabled: false, ..AgentTeam::default() };
+        assert_eq!(append_team_context("hello", Some(&disabled), &HashMap::new()), "hello");
+        assert_eq!(append_team_context("hello", None, &HashMap::new()), "hello");
+
+        let team = AgentTeam {
+            enabled: true,
+            allow_auto_create: false,
+            revision: 3,
+            members: vec![AgentTeamMember {
+                id: "researcher".into(),
+                name: "调研者".into(),
+                role: "只读调研项目架构".into(),
+                agent_type: "pi".into(),
+                model: Some("minimax-m4".into()),
+                task_id: Some("child-1".into()),
+            }],
+        };
+        let mut statuses = HashMap::new();
+        statuses.insert("child-1".into(), "ready".into());
+        let injected = append_team_context("请分析项目", Some(&team), &statuses);
+        assert!(injected.contains("[TangWorks Agent Team Context]"));
+        assert!(injected.contains("revision 3"));
+        assert!(injected.contains("DISABLED"));
+        assert!(injected.contains("member_id=`researcher`"));
+        assert!(injected.contains("name=\"调研者\""));
+        assert!(injected.contains("model=minimax-m4"));
+        assert!(injected.contains("status=ready"));
     }
 }

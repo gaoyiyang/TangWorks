@@ -6012,5 +6012,21 @@
   "配置后重新连接。可用模型与权限模式由 mcode 在会话中提供。": "配置后重新连接。可用模型与权限模式由 mcode 在会话中提供。",
   "高（high）": "高（high）",
   "默认模型与 Provider 密钥": "默认模型与 Provider 密钥",
-  "默认配置（~/.kimi/config.toml）": "默认配置（~/.kimi/config.toml）"
+  "默认配置（~/.kimi/config.toml）": "默认配置（~/.kimi/config.toml）",
+  "Agent Team": "Agent Team",
+  "Enable Agent Team": "Enable Agent Team",
+  "Allow lead agent to create members on demand": "Allow lead agent to create members on demand",
+  "Add Sub-agent": "Add Sub-agent",
+  "Open": "Open",
+  "Edit": "Edit",
+  "Agent": "Agent",
+  "Model (optional)": "Model (optional)",
+  "Role / Identity": "Role / Identity",
+  "e.g. Researcher, Backend Dev": "e.g. Researcher, Backend Dev",
+  "Leave empty to use agent default": "Leave empty to use agent default",
+  "Describe responsibilities and constraints for this sub-agent…": "Describe responsibilities and constraints for this sub-agent…",
+  "Team changes are non-intrusively synced to the lead agent before your next message.": "Team changes are non-intrusively synced to the lead agent before your next message.",
+  "Failed to update Agent Team": "Failed to update Agent Team",
+  "Failed to remove member": "Failed to remove member",
+  "Failed to save team member": "Failed to save team member"
 }

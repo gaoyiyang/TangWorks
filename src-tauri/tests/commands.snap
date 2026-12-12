@@ -124,6 +124,9 @@ agent_soft_delete_task                       always             project_host bin
 agent_stop_background                        always             project_host bindings async
 agent_subscribe                              always             project_host bindings sync
 agent_system_instructions                    trusted            project_host bindings async
+agent_team_remove_member                     trusted            project_host bindings sync
+agent_team_set_enabled                       trusted            project_host bindings sync
+agent_team_upsert_member                     trusted            project_host bindings sync
 agent_unarchive                              always             project_host bindings sync
 agent_unqueue                                always             project_host bindings sync
 agent_unsubscribe                            always             project_host bindings sync

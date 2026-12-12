@@ -11,12 +11,12 @@ use ide_agent::{
     AgentMemoryEntryPolicy, AgentMemoryMode, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog,
     AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider,
     AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState,
-    AgentStatus, AgentTask, AskSessionRequest, AutoMemoryMode, AutomationRun, AutomationRunsPage, AutomationSnapshot,
-    AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput, CreateSessionScheduleInput,
-    CustomAgentInput, ExternalSession, InstallAgentPluginRequest, InstallRemoteSkillRequest, Isolation, LoginLaunch,
-    McpExternalSource, McpImportSelection, McpProbeResult, McpScope, McpServer, McpServerInput, McpTransport,
-    NewAgentTask, PromoteAgentMemoryInput, QuickMessage, RemoteSkillBrowseResult, RemoteSkillPreview,
-    SaveAutomationInput, SessionSchedule, SessionSearchHit, SkillsPolicy,
+    AgentStatus, AgentTask, AgentTeamMemberInput, AskSessionRequest, AutoMemoryMode, AutomationRun, AutomationRunsPage,
+    AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput,
+    CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
+    InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult, McpScope,
+    McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput, QuickMessage,
+    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionSchedule, SessionSearchHit, SkillsPolicy,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -1292,6 +1292,75 @@ pub async fn agent_quick_messages_list(host: &Host) -> IdeResult<Vec<QuickMessag
 pub async fn agent_quick_messages_save(host: &Host, items: Vec<QuickMessage>) -> IdeResult<Vec<QuickMessage>> {
     ide_agent::workbench_db::save_quick_messages(&host.config_dir, &items).await.map_err(IdeError::internal)?;
     ide_agent::workbench_db::load_quick_messages(&host.config_dir).await.map_err(IdeError::internal)
+}
+
+/// Enables or disables Agent Team mode for a session (and optionally whether the lead agent may
+/// create new team members on demand).
+#[command(trust = trusted)]
+pub fn agent_team_set_enabled(
+    host: &Host,
+    window: &str,
+    task: String,
+    enabled: bool,
+    allow_auto_create: Option<bool>,
+) -> IdeResult<AgentTask> {
+    if let Some(mgr) = host.automations.authorized_local_manager(host, window, &task, false)? {
+        return mgr.set_team_settings(&task, enabled, allow_auto_create);
+    }
+    if let Ok(proj) = host.project(window)
+        && proj.agents.has_task(&task)
+    {
+        return proj.agents.set_team_settings(&task, enabled, allow_auto_create);
+    }
+    for proj in host.projects() {
+        if proj.agents.has_task(&task) {
+            return proj.agents.set_team_settings(&task, enabled, allow_auto_create);
+        }
+    }
+    host.project(window)?.agents.set_team_settings(&task, enabled, allow_auto_create)
+}
+
+/// Adds or updates a member in a session's Agent Team roster.
+#[command(trust = trusted)]
+pub fn agent_team_upsert_member(
+    host: &Host,
+    window: &str,
+    task: String,
+    member: AgentTeamMemberInput,
+) -> IdeResult<AgentTask> {
+    if let Some(mgr) = host.automations.authorized_local_manager(host, window, &task, false)? {
+        return mgr.upsert_team_member(&task, member);
+    }
+    if let Ok(proj) = host.project(window)
+        && proj.agents.has_task(&task)
+    {
+        return proj.agents.upsert_team_member(&task, member);
+    }
+    for proj in host.projects() {
+        if proj.agents.has_task(&task) {
+            return proj.agents.upsert_team_member(&task, member);
+        }
+    }
+    host.project(window)?.agents.upsert_team_member(&task, member)
+}
+
+/// Removes a member from a session's Agent Team roster.
+#[command(trust = trusted)]
+pub fn agent_team_remove_member(host: &Host, window: &str, task: String, member_id: String) -> IdeResult<AgentTask> {
+    if let Some(mgr) = host.automations.authorized_local_manager(host, window, &task, false)? {
+        return mgr.remove_team_member(&task, &member_id);
+    }
+    if let Ok(proj) = host.project(window)
+        && proj.agents.has_task(&task)
+    {
+        return proj.agents.remove_team_member(&task, &member_id);
+    }
+    for proj in host.projects() {
+        if proj.agents.has_task(&task) {
+            return proj.agents.remove_team_member(&task, &member_id);
+        }
+    }
+    host.project(window)?.agents.remove_team_member(&task, &member_id)
 }
 
 #[command(trust = trusted)]
@@ -3483,6 +3552,9 @@ ide_command::domain!(
     agent_stop_background,
     agent_subscribe,
     agent_system_instructions,
+    agent_team_remove_member,
+    agent_team_set_enabled,
+    agent_team_upsert_member,
     agent_unarchive,
     agent_unqueue,
     agent_unsubscribe,

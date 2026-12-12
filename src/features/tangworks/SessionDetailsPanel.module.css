@@ -587,3 +587,184 @@
   background: var(--bg-hover);
   color: var(--fg-strong);
 }
+
+/* Agent 团队分区（手动开启、成员增删改与下一次输入前无侵入注入） */
+.teamBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.teamToggleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--fs-small);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.teamToggleLabel {
+  flex: 1 1 0;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.teamCheckbox {
+  flex: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.teamMembers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.teamMemberCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-elev);
+}
+
+.teamMemberHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.teamMemberName {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-strong, var(--fg));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.teamMemberMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.teamBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.teamMemberRole {
+  margin: 0;
+  font-size: var(--fs-tiny);
+  line-height: 1.45;
+  color: var(--fg-muted);
+  word-break: break-word;
+}
+
+.teamMemberActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
+.teamActionBtn {
+  border: 0;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  cursor: pointer;
+}
+
+.teamActionBtn:hover {
+  background: var(--bg-hover);
+  color: var(--fg-strong, var(--fg));
+}
+
+.teamActionDanger:hover {
+  color: var(--danger);
+}
+
+.teamForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-elev);
+}
+
+.teamField {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.teamFieldLabel {
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+}
+
+.teamInput,
+.teamSelect,
+.teamTextarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-input, var(--bg-app));
+  color: var(--fg-strong, var(--fg));
+  font-size: var(--fs-small);
+  font-family: inherit;
+}
+
+.teamTextarea {
+  resize: vertical;
+  min-height: 52px;
+  line-height: 1.4;
+}
+
+.teamInput:focus,
+.teamSelect:focus,
+.teamTextarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.teamFormActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1-5);
+}
+
+.teamHint {
+  margin: 0;
+  font-size: var(--fs-tiny);
+  line-height: 1.45;
+  color: var(--fg-muted);
+}

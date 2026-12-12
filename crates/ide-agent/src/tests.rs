@@ -323,7 +323,7 @@ impl Handler for FakeAgent {
                     self.say(&session, "answer received");
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
-                if text == "again" {
+                if text == "again" || text.ends_with("\n\nagain") {
                     self.say(&session, "second turn");
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
@@ -2878,20 +2878,83 @@ async fn repeated_delegation_reuses_the_idle_child() {
         active_automation_id: None,
     };
 
-    let first = mgr.start_delegation(&caller, "claude".into(), "again".into(), None).await.unwrap();
+    let first =
+        mgr.start_delegation(&caller, "claude".into(), "again".into(), DelegationOptions::default()).await.unwrap();
     wait_for(&mgr, &first.task_id, AgentStatus::Ready).await;
 
     // The second call continues the same finished subagent instead of adding a second row.
-    let second = mgr.start_delegation(&caller, "claude".into(), "late option".into(), None).await.unwrap();
+    let second = mgr
+        .start_delegation(&caller, "claude".into(), "late option".into(), DelegationOptions::default())
+        .await
+        .unwrap();
     assert_eq!(second.task_id, first.task_id, "the idle delegated child is reused");
     wait_for(&mgr, &second.task_id, AgentStatus::Ready).await;
 
-    let children: Vec<AgentTask> = mgr
-        .list_tasks()
-        .into_iter()
-        .filter(|t| t.parent_task_id.as_deref() == Some(parent.id.as_str()) && t.relation == TaskRelation::Delegation)
-        .collect();
-    assert_eq!(children.len(), 1, "one subagent row per agent in this conversation");
+    // Passing `new_session: true` forces a brand-new child sub-session with its custom name and role.
+    let fresh = mgr
+        .start_delegation(
+            &caller,
+            "claude".into(),
+            "again".into(),
+            DelegationOptions {
+                new_session: true,
+                name: Some("Fresh Dev".into()),
+                role: Some("Implement features carefully".into()),
+                ..DelegationOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_ne!(fresh.task_id, first.task_id, "new_session=true must never reuse an idle child");
+    wait_for(&mgr, &fresh.task_id, AgentStatus::Ready).await;
+    let fresh_task = mgr.list_tasks().into_iter().find(|t| t.id == fresh.task_id).unwrap();
+    assert_eq!(fresh_task.title, "Fresh Dev");
+
+    // Enable Agent Team, add a named member, route to it, and verify member binding & removal.
+    let updated = mgr.set_team_settings(&parent.id, true, Some(true)).unwrap();
+    assert!(updated.team.as_deref().is_some_and(|t| t.enabled && t.allow_auto_create));
+    let with_member = mgr
+        .upsert_team_member(
+            &parent.id,
+            AgentTeamMemberInput {
+                id: None,
+                name: "Researcher".into(),
+                role: "Inspect repository read-only".into(),
+                agent_type: "claude".into(),
+                model: Some("claude-sonnet".into()),
+            },
+        )
+        .unwrap();
+    let member_id = with_member.team.as_deref().unwrap().members[0].id.clone();
+    let dispatched = mgr
+        .start_delegation(
+            &caller,
+            String::new(),
+            "again".into(),
+            DelegationOptions { member_id: Some(member_id.clone()), ..DelegationOptions::default() },
+        )
+        .await
+        .unwrap();
+    assert_eq!(dispatched.member_id.as_deref(), Some(member_id.as_str()));
+    assert_eq!(dispatched.name.as_deref(), Some("Researcher"));
+    wait_for(&mgr, &dispatched.task_id, AgentStatus::Ready).await;
+
+    // Follow-up to the same member reuses its bound child session.
+    let followup = mgr
+        .start_delegation(
+            &caller,
+            String::new(),
+            "late option".into(),
+            DelegationOptions { member_id: Some(member_id.clone()), ..DelegationOptions::default() },
+        )
+        .await
+        .unwrap();
+    assert_eq!(followup.task_id, dispatched.task_id);
+    wait_for(&mgr, &followup.task_id, AgentStatus::Ready).await;
+
+    let after_remove = mgr.remove_team_member(&parent.id, &member_id).unwrap();
+    assert!(after_remove.team.as_deref().unwrap().members.is_empty());
+
     let entries = mgr.entries(&second.task_id, None).unwrap();
     for text in ["again", "late option"] {
         assert!(

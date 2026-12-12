@@ -8,12 +8,19 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
-import type { AgentEntry, AgentPlanItem, AgentTask } from "@/bindings";
+import type { AgentEntry, AgentPlanItem, AgentTask, AgentTeamMember } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
 import { Button, Icon, Spinner, T, copyText } from "@/ui";
 import { fileIconName } from "@/ui/icons";
-import { createAskSession, detachSubsession, useAgents } from "@/features/agents/store";
+import {
+  createAskSession,
+  detachSubsession,
+  removeAgentTeamMember,
+  setAgentTeamEnabled,
+  upsertAgentTeamMember,
+  useAgents,
+} from "@/features/agents/store";
 import { showError } from "@/workbench/messages";
 import type { SessionDrawerTarget } from "@/features/agents/session/drawerContext";
 import styles from "./SessionDetailsPanel.module.css";
@@ -118,6 +125,16 @@ export function SessionDetailsPanel({
   const [askInputOpen, setAskInputOpen] = useState(false);
   const [askPrompt, setAskPrompt] = useState("");
   const [askSending, setAskSending] = useState(false);
+  const [teamSectionOpen, setTeamSectionOpen] = useState(true);
+  const [teamBusy, setTeamBusy] = useState(false);
+  const [teamFormTaskId, setTeamFormTaskId] = useState<string | null>(null);
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [memberName, setMemberName] = useState("");
+  const [memberRole, setMemberRole] = useState("");
+  const [memberAgentType, setMemberAgentType] = useState("");
+  const [memberModel, setMemberModel] = useState("");
+  const providers = useAgents((s) => s.providers);
+  const teamFormOpen = Boolean(task && teamFormTaskId === task.id);
   const [planOpen, setPlanOpen] = useState(true);
   const [navOpen, setNavOpen] = useState(true);
   const [activeTurn, setActiveTurn] = useState<{ taskId: string; index: number } | null>(null);
@@ -152,6 +169,38 @@ export function SessionDetailsPanel({
   const openInSessionDrawer = useCallback((detail: SessionDrawerTarget) => {
     window.dispatchEvent(new CustomEvent("tangworks:open-session-drawer", { detail }));
   }, []);
+
+  const resetTeamForm = useCallback(() => {
+    setTeamFormTaskId(null);
+    setEditingMemberId(null);
+    setMemberName("");
+    setMemberRole("");
+    setMemberAgentType(providers[0]?.id ?? task?.provider ?? "");
+    setMemberModel("");
+  }, [providers, task?.provider]);
+
+  const openAddTeamMember = useCallback(() => {
+    if (!task) return;
+    setEditingMemberId(null);
+    setMemberName("");
+    setMemberRole("");
+    setMemberAgentType(providers[0]?.id ?? task.provider);
+    setMemberModel("");
+    setTeamFormTaskId(task.id);
+  }, [providers, task]);
+
+  const openEditTeamMember = useCallback(
+    (member: AgentTeamMember) => {
+      if (!task) return;
+      setEditingMemberId(member.id);
+      setMemberName(member.name);
+      setMemberRole(member.role ?? "");
+      setMemberAgentType(member.agentType);
+      setMemberModel(member.model ?? "");
+      setTeamFormTaskId(task.id);
+    },
+    [task],
+  );
 
   const isRunning = task?.status === "running" || task?.status === "starting";
 
@@ -540,6 +589,215 @@ export function SessionDetailsPanel({
           </span>
         </div>
       </div>
+
+      {/* Agent 团队分区：仅在主会话展示，手动开关，变更在下一次输入前无侵入同步给主代理 */}
+      {!task.parentTaskId && (
+        <section className={styles.section}>
+          <button
+            type="button"
+            className={styles.sectionHeader}
+            aria-expanded={teamSectionOpen}
+            onClick={() => setTeamSectionOpen((v) => !v)}
+          >
+            <span className={styles.sectionIcon}>
+              <Icon name="toolwindow-agents" size={14} />
+            </span>
+            <span className={styles.sectionTitle}>
+              <T>Agent Team</T>
+            </span>
+            {task.team?.enabled && <span className={styles.sectionSummary}>{(task.team.members ?? []).length}</span>}
+            <Icon name={teamSectionOpen ? "chevron-down" : "chevron-right"} size={12} />
+          </button>
+
+          {teamSectionOpen && (
+            <div className={styles.teamBox}>
+              <label className={styles.teamToggleRow}>
+                <span className={styles.teamToggleLabel}>{tx("Enable Agent Team")}</span>
+                <input
+                  type="checkbox"
+                  className={styles.teamCheckbox}
+                  checked={Boolean(task.team?.enabled)}
+                  disabled={teamBusy}
+                  onChange={(e) => {
+                    const nextEnabled = e.target.checked;
+                    setTeamBusy(true);
+                    void setAgentTeamEnabled(task.id, nextEnabled, task.team?.allowAutoCreate ?? true)
+                      .catch((err) => void showError("Failed to update Agent Team", String(err)))
+                      .finally(() => setTeamBusy(false));
+                  }}
+                />
+              </label>
+
+              {task.team?.enabled && (
+                <>
+                  <label className={styles.teamToggleRow}>
+                    <span className={styles.teamToggleLabel}>{tx("Allow lead agent to create members on demand")}</span>
+                    <input
+                      type="checkbox"
+                      className={styles.teamCheckbox}
+                      checked={task.team.allowAutoCreate}
+                      disabled={teamBusy}
+                      onChange={(e) => {
+                        const nextAuto = e.target.checked;
+                        setTeamBusy(true);
+                        void setAgentTeamEnabled(task.id, true, nextAuto)
+                          .catch((err) => void showError("Failed to update Agent Team", String(err)))
+                          .finally(() => setTeamBusy(false));
+                      }}
+                    />
+                  </label>
+
+                  {(task.team.members ?? []).length > 0 && (
+                    <div className={styles.teamMembers}>
+                      {(task.team.members ?? []).map((member) => {
+                        const linkedChild = member.taskId ? allTasks.get(member.taskId) : undefined;
+                        return (
+                          <div key={member.id} className={styles.teamMemberCard}>
+                            <div className={styles.teamMemberHeader}>
+                              <span className={styles.teamMemberName} title={member.name}>
+                                {member.name}
+                              </span>
+                              {linkedChild && <span className={styles.sectionSummary}>{linkedChild.status}</span>}
+                            </div>
+                            <div className={styles.teamMemberMeta}>
+                              <span className={styles.teamBadge}>{member.agentType}</span>
+                              {member.model && <span className={styles.teamBadge}>{member.model}</span>}
+                            </div>
+                            {member.role && <p className={styles.teamMemberRole}>{member.role}</p>}
+                            <div className={styles.teamMemberActions}>
+                              {linkedChild && (
+                                <button
+                                  type="button"
+                                  className={styles.teamActionBtn}
+                                  onClick={() =>
+                                    openInSessionDrawer({
+                                      kind: "delegation",
+                                      taskId: linkedChild.id,
+                                      title: member.name,
+                                    })
+                                  }
+                                >
+                                  {tx("Open")}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className={styles.teamActionBtn}
+                                disabled={teamBusy}
+                                onClick={() => openEditTeamMember(member)}
+                              >
+                                {tx("Edit")}
+                              </button>
+                              <button
+                                type="button"
+                                className={clsx(styles.teamActionBtn, styles.teamActionDanger)}
+                                disabled={teamBusy}
+                                onClick={() => {
+                                  setTeamBusy(true);
+                                  void removeAgentTeamMember(task.id, member.id)
+                                    .catch((err) => void showError("Failed to remove member", String(err)))
+                                    .finally(() => setTeamBusy(false));
+                                }}
+                              >
+                                {tx("Remove")}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {!teamFormOpen ? (
+                    <Button size="small" disabled={teamBusy} onClick={openAddTeamMember}>
+                      {tx("Add Sub-agent")}
+                    </Button>
+                  ) : (
+                    <form
+                      className={styles.teamForm}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const name = memberName.trim();
+                        const agentType = memberAgentType.trim() || providers[0]?.id || task.provider;
+                        if (!name || !agentType || teamBusy) return;
+                        setTeamBusy(true);
+                        void upsertAgentTeamMember(task.id, {
+                          id: editingMemberId,
+                          name,
+                          role: memberRole.trim(),
+                          agentType,
+                          model: memberModel.trim() || null,
+                        })
+                          .then(() => resetTeamForm())
+                          .catch((err) => void showError("Failed to save team member", String(err)))
+                          .finally(() => setTeamBusy(false));
+                      }}
+                    >
+                      <label className={styles.teamField}>
+                        <span className={styles.teamFieldLabel}>{tx("Name")}</span>
+                        <input
+                          autoFocus
+                          type="text"
+                          className={styles.teamInput}
+                          placeholder={tx("e.g. Researcher, Backend Dev")}
+                          value={memberName}
+                          onChange={(e) => setMemberName(e.target.value)}
+                        />
+                      </label>
+                      <label className={styles.teamField}>
+                        <span className={styles.teamFieldLabel}>{tx("Agent")}</span>
+                        <select
+                          className={styles.teamSelect}
+                          value={memberAgentType}
+                          onChange={(e) => setMemberAgentType(e.target.value)}
+                        >
+                          {providers.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} ({p.id})
+                            </option>
+                          ))}
+                          {providers.length === 0 && <option value={task.provider}>{task.provider}</option>}
+                        </select>
+                      </label>
+                      <label className={styles.teamField}>
+                        <span className={styles.teamFieldLabel}>{tx("Model (optional)")}</span>
+                        <input
+                          type="text"
+                          className={styles.teamInput}
+                          placeholder={tx("Leave empty to use agent default")}
+                          value={memberModel}
+                          onChange={(e) => setMemberModel(e.target.value)}
+                        />
+                      </label>
+                      <label className={styles.teamField}>
+                        <span className={styles.teamFieldLabel}>{tx("Role / Identity")}</span>
+                        <textarea
+                          className={styles.teamTextarea}
+                          placeholder={tx("Describe responsibilities and constraints for this sub-agent…")}
+                          value={memberRole}
+                          onChange={(e) => setMemberRole(e.target.value)}
+                        />
+                      </label>
+                      <div className={styles.teamFormActions}>
+                        <Button size="small" type="button" onClick={resetTeamForm}>
+                          {tx("Cancel")}
+                        </Button>
+                        <Button size="small" type="submit" disabled={teamBusy || !memberName.trim()}>
+                          {editingMemberId ? tx("Save") : tx("Add")}
+                        </Button>
+                      </div>
+                    </form>
+                  )}
+
+                  <p className={styles.teamHint}>
+                    {tx("Team changes are non-intrusively synced to the lead agent before your next message.")}
+                  </p>
+                </>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* 提问会话分区：随时针对当前整段对话发起交互式侧边追问 */}
       <section className={styles.section}>

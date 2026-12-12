@@ -2159,6 +2159,7 @@ impl AgentManager {
             tags: Vec::new(),
             deleted_ms: None,
             acp_connected: false,
+            team: None,
         };
         let entries = if provider == "antigravity" {
             self.shared
@@ -2280,6 +2281,7 @@ impl AgentManager {
             tags: Vec::new(),
             deleted_ms: None,
             acp_connected: false,
+            team: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -2491,6 +2493,7 @@ impl AgentManager {
             tags: Vec::new(),
             deleted_ms: None,
             acp_connected: false,
+            team: None,
         };
         let initial_scheduled = automation_meta.as_ref().map(|m| ScheduledTurnMeta {
             permissions: m.permissions,
@@ -2994,6 +2997,7 @@ impl AgentManager {
                 feedback: Box::default(),
                 deleted_ms: None,
                 acp_connected: false,
+                team: None,
                 ..s.task.clone()
             };
             TaskFile {
@@ -3810,11 +3814,129 @@ impl AgentManager {
         })
     }
 
+    /// Enables or disables Agent Team mode for a session and optionally updates whether the lead
+    /// agent may create new team members on demand.
+    pub fn set_team_settings(&self, id: &str, enabled: bool, allow_auto_create: Option<bool>) -> IdeResult<AgentTask> {
+        let task = self.task(id)?;
+        let snapshot = {
+            let mut s = task.state.lock();
+            let team = s.task.team.get_or_insert_with(|| Box::new(AgentTeam::default()));
+            team.enabled = enabled;
+            if let Some(auto) = allow_auto_create {
+                team.allow_auto_create = auto;
+            }
+            team.revision = team.revision.saturating_add(1);
+            s.task.updated_ms = now_ms();
+            s.task.clone()
+        };
+        task.persist();
+        task.emit_task();
+        Ok(snapshot)
+    }
+
+    /// Manually adds a new team member or updates an existing member's name, role, provider, or model.
+    pub fn upsert_team_member(&self, id: &str, input: AgentTeamMemberInput) -> IdeResult<AgentTask> {
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err(IdeError::invalid("team member name cannot be empty"));
+        }
+        let agent_type = input.agent_type.trim();
+        if agent_type.is_empty() || !self.has_provider(agent_type) {
+            return Err(IdeError::invalid(format!("unknown or unavailable agent `{agent_type}`")));
+        }
+        let name: String = name.chars().take(80).collect();
+        let role: String = input.role.trim().chars().take(2000).collect();
+        let model = input.model.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(str::to_owned);
+
+        let task = self.task(id)?;
+        let (snapshot, linked_child_id) = {
+            let mut s = task.state.lock();
+            let team = s.task.team.get_or_insert_with(|| Box::new(AgentTeam::default()));
+            let existing_id = input.id.as_deref().map(str::trim).filter(|v| !v.is_empty());
+            let mut linked_child = None;
+            if let Some(target_id) = existing_id
+                && let Some(member) = team.members.iter_mut().find(|m| m.id == target_id)
+            {
+                let provider_changed = member.agent_type != agent_type;
+                member.name = name.clone();
+                member.role = role;
+                member.agent_type = agent_type.to_owned();
+                member.model = model;
+                if provider_changed {
+                    member.task_id = None;
+                } else {
+                    linked_child = member.task_id.clone();
+                }
+            } else {
+                let member_id = existing_id
+                    .filter(|cand| !team.members.iter().any(|m| m.id == *cand))
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| delegation::slugify_team_member_id(&name, &team.members));
+                team.members.push(AgentTeamMember {
+                    id: member_id,
+                    name: name.clone(),
+                    role,
+                    agent_type: agent_type.to_owned(),
+                    model,
+                    task_id: None,
+                });
+            }
+            team.revision = team.revision.saturating_add(1);
+            s.task.updated_ms = now_ms();
+            (s.task.clone(), linked_child)
+        };
+        task.persist();
+        task.emit_task();
+        if let Some(child_id) = linked_child_id {
+            let _ = self.rename(&child_id, &name);
+        }
+        Ok(snapshot)
+    }
+
+    /// Removes a member from a session's Agent Team roster (cancels its active turn if running).
+    pub fn remove_team_member(&self, id: &str, member_id: &str) -> IdeResult<AgentTask> {
+        let task = self.task(id)?;
+        let (snapshot, removed_task_id) = {
+            let mut s = task.state.lock();
+            let Some(team) = s.task.team.as_mut() else {
+                return Err(IdeError::not_found(format!("team member `{member_id}` not found")));
+            };
+            let Some(pos) = team.members.iter().position(|m| m.id == member_id) else {
+                return Err(IdeError::not_found(format!("team member `{member_id}` not found")));
+            };
+            let removed = team.members.remove(pos);
+            team.revision = team.revision.saturating_add(1);
+            s.task.updated_ms = now_ms();
+            (s.task.clone(), removed.task_id)
+        };
+        task.persist();
+        task.emit_task();
+        if let Some(child_id) = removed_task_id
+            && self.shared.delegation.is_running(&child_id)
+        {
+            let _ = self.cancel(&child_id, None);
+            self.shared.delegation.finish_task(
+                &child_id,
+                "canceled",
+                None,
+                Some("Removed from Agent Team".into()),
+                self.shared.delegation_cache_cap_bytes(),
+            );
+        }
+        Ok(snapshot)
+    }
+
     /// Finds an idle delegated child of `parent_task_id` already running `agent_type` in `cwd`.
     /// Reusing it keeps one subagent per agent in the sidebar and lets a follow-up delegation
     /// keep the earlier turns' context instead of starting a fresh conversation. A busy child
     /// is deliberately not reused: parallel fan-out keeps creating independent sub-sessions.
-    fn reusable_delegated_child(&self, parent_task_id: &str, agent_type: &str, cwd: &Path) -> Option<AgentTask> {
+    fn reusable_delegated_child(
+        &self,
+        parent_task_id: &str,
+        agent_type: &str,
+        cwd: &Path,
+        excluded_ids: &HashSet<String>,
+    ) -> Option<AgentTask> {
         let canon = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let target = canon(cwd);
         self.tasks
@@ -3830,6 +3952,7 @@ impl AgentManager {
                     && !s.busy
                     && t.interrupted.is_none()
                     && t.deleted_ms.is_none()
+                    && !excluded_ids.contains(&t.id)
                     && canon(&t.cwd.0) == target)
                     .then(|| t.clone())
             })
@@ -3856,7 +3979,7 @@ impl AgentManager {
         caller: &McpCallerSession,
         agent_type: String,
         task_prompt: String,
-        working_dir: Option<PathBuf>,
+        opts: DelegationOptions,
     ) -> IdeResult<DelegationTaskReport> {
         let collab = self.shared.collab_settings();
         if !collab.enabled || !collab.delegation_enabled {
@@ -3872,11 +3995,71 @@ impl AgentManager {
         if prompt_trimmed.is_empty() {
             return Err(IdeError::invalid("`task` cannot be empty"));
         }
-        if !self.has_provider(&agent_type) {
-            return Err(IdeError::invalid(format!("unknown or unavailable agent `{agent_type}`")));
+
+        // Resolve optional team member routing and collect team-bound sub-session ids so anonymous
+        // delegations never accidentally hijack a dedicated team member's sub-session.
+        let (matched_member, team_enabled, allow_auto_create, team_bound_ids) =
+            if let Ok(parent) = self.task(&caller.task_id) {
+                let s = parent.state.lock();
+                if let Some(team) = s.task.team.as_deref() {
+                    let bound: HashSet<String> = team.members.iter().filter_map(|m| m.task_id.clone()).collect();
+                    let found = opts.member_id.as_deref().map(str::trim).filter(|v| !v.is_empty()).and_then(|needle| {
+                        team.members.iter().find(|m| m.id == needle || m.name.eq_ignore_ascii_case(needle)).cloned()
+                    });
+                    (found, team.enabled, team.allow_auto_create, bound)
+                } else {
+                    (None, false, true, HashSet::new())
+                }
+            } else {
+                (None, false, true, HashSet::new())
+            };
+
+        if let Some(ref requested_member) = opts.member_id
+            && !requested_member.trim().is_empty()
+            && matched_member.is_none()
+        {
+            return Err(IdeError::not_found(format!(
+                "team member `{}` not found in this session's Agent Team",
+                requested_member.trim()
+            )));
         }
 
-        let dir = match working_dir {
+        let effective_agent_type = if agent_type.trim().is_empty() {
+            matched_member
+                .as_ref()
+                .map(|m| m.agent_type.clone())
+                .ok_or_else(|| IdeError::invalid("`agent_type` is required when `member_id` is not provided"))?
+        } else {
+            agent_type.trim().to_owned()
+        };
+
+        if !self.has_provider(&effective_agent_type) {
+            return Err(IdeError::invalid(format!("unknown or unavailable agent `{effective_agent_type}`")));
+        }
+
+        let effective_name = opts
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| matched_member.as_ref().map(|m| m.name.clone()));
+        let effective_role = opts
+            .role
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| matched_member.as_ref().map(|m| m.role.clone()).filter(|r| !r.trim().is_empty()));
+        let effective_model = opts
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| matched_member.as_ref().and_then(|m| m.model.clone()));
+
+        let dir = match opts.working_dir {
             Some(p) => {
                 if !p.is_absolute() || !p.is_dir() {
                     return Err(IdeError::invalid(format!(
@@ -3898,13 +4081,64 @@ impl AgentManager {
             None => caller.cwd.clone(),
         };
 
-        // A completed subagent of this conversation can take the follow-up itself: continuing
-        // its session reuses both the sidebar row and the context it already built up. The
-        // registry claims it before the turn starts, so parallel fan-outs never drive the same
-        // child concurrently and `finish_task` cannot race ahead of the registration.
-        if let Some(existing) = self.reusable_delegated_child(&caller.task_id, &agent_type, &dir)
-            && self.shared.delegation.try_claim_running(&existing.id, &caller.task_id, &agent_type)
+        // Determine whether to reuse a specific/existing sub-session.
+        // When `opts.new_session` is true, we ALWAYS create a brand-new sub-session.
+        let explicit_session_id = if opts.new_session {
+            None
+        } else {
+            opts.session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| matched_member.as_ref().and_then(|m| m.task_id.clone()))
+        };
+
+        let reuse_candidate: Option<AgentTask> = if opts.new_session {
+            None
+        } else if let Some(target_id) = explicit_session_id {
+            let target = self.tasks.read().get(&target_id).cloned();
+            if let Some(child_task) = target {
+                let s = child_task.state.lock();
+                let t = &s.task;
+                let belongs = t.parent_task_id.as_deref() == Some(caller.task_id.as_str())
+                    && t.relation == TaskRelation::Delegation
+                    && t.deleted_ms.is_none();
+                if !belongs {
+                    return Err(IdeError::invalid(format!(
+                        "session `{target_id}` is not an active delegated sub-session of this conversation"
+                    )));
+                }
+                if s.busy || self.shared.delegation.is_running(&t.id) {
+                    return Err(IdeError::invalid(format!(
+                        "sub-session `{target_id}` is currently running; wait for it to finish or pass `new_session: true`"
+                    )));
+                }
+                if t.status == AgentStatus::Ready && t.interrupted.is_none() && t.provider == effective_agent_type {
+                    Some(t.clone())
+                } else {
+                    None
+                }
+            } else if opts.session_id.is_some() {
+                return Err(IdeError::not_found(format!("delegated session `{target_id}` not found")));
+            } else {
+                None
+            }
+        } else if matched_member.is_none() {
+            self.reusable_delegated_child(&caller.task_id, &effective_agent_type, &dir, &team_bound_ids)
+        } else {
+            None
+        };
+
+        if let Some(existing) = reuse_candidate
+            && self.shared.delegation.try_claim_running(&existing.id, &caller.task_id, &effective_agent_type)
         {
+            if let Some(ref model) = effective_model {
+                let _ = self.set_config(&existing.id, "model", model.clone()).await;
+            }
+            if let Some(ref name) = effective_name {
+                let _ = self.rename(&existing.id, name);
+            }
             let prompt = AgentPrompt { text: prompt_trimmed.to_owned(), files: Vec::new(), images: Vec::new() };
             if let Err(error) = self.prompt(&existing.id, prompt, false).await {
                 self.shared.delegation.finish_task(
@@ -3916,15 +4150,38 @@ impl AgentManager {
                 );
                 return Err(error);
             }
-            return Ok(delegation::running_report(existing.id, Some(agent_type), None));
+            let member_id = matched_member.as_ref().map(|m| m.id.clone());
+            return Ok(delegation::running_report(
+                existing.id,
+                Some(effective_agent_type),
+                member_id,
+                effective_name.or(Some(existing.title)),
+                None,
+            ));
+        }
+
+        // Compose initial prompt with assigned identity/role when provided.
+        let child_prompt_text = match (&effective_name, &effective_role) {
+            (Some(name), Some(role)) => {
+                format!("[Assigned Identity: {name}]\n{role}\n\n{prompt_trimmed}")
+            }
+            (None, Some(role)) => {
+                format!("[Assigned Role]\n{role}\n\n{prompt_trimmed}")
+            }
+            _ => prompt_trimmed.to_owned(),
+        };
+
+        let mut initial_config = Vec::new();
+        if let Some(ref model) = effective_model {
+            initial_config.push(AgentConfigChoice { id: "model".into(), value: model.clone() });
         }
 
         let parent_project_root = caller.project_root.clone();
         let req = NewAgentTask {
             project_root: parent_project_root.map(IpcPath),
-            prompt: AgentPrompt { text: prompt_trimmed.to_owned(), files: Vec::new(), images: Vec::new() },
-            provider: agent_type.clone(),
-            config: Vec::new(),
+            prompt: AgentPrompt { text: child_prompt_text.clone(), files: Vec::new(), images: Vec::new() },
+            provider: effective_agent_type.clone(),
+            config: initial_config,
             isolation: Isolation::Local,
             base: None,
             mcp_overrides: BTreeMap::new(),
@@ -3949,7 +4206,7 @@ impl AgentManager {
             )
             .await?;
 
-        if !self.shared.delegation.try_claim_running(&created.id, &caller.task_id, &agent_type) {
+        if !self.shared.delegation.try_claim_running(&created.id, &caller.task_id, &effective_agent_type) {
             // Another fan-out claimed this idle child first. Never finish its running entry:
             // the winning delegation owns it now.
             return Err(IdeError::invalid("delegated task was claimed concurrently; retry the delegation"));
@@ -3964,13 +4221,60 @@ impl AgentManager {
             );
             return Err(IdeError::internal("delegated task disappeared before its turn started"));
         };
-        child.state.lock().task.delegation_call_id = Some(created.id.clone());
+        {
+            let mut cs = child.state.lock();
+            cs.task.delegation_call_id = Some(created.id.clone());
+            if let Some(ref name) = effective_name {
+                cs.task.title = name.chars().take(200).collect();
+                cs.title_renamed = true;
+            }
+        }
+
+        // Bind child session back to team roster (or auto-register if team mode allows auto-create).
+        let mut resolved_member_id = matched_member.as_ref().map(|m| m.id.clone());
+        if let Ok(parent) = self.task(&caller.task_id) {
+            let mut updated_parent = false;
+            {
+                let mut ps = parent.state.lock();
+                if let Some(team) = ps.task.team.as_mut() {
+                    if let Some(ref mid) = resolved_member_id
+                        && let Some(member) = team.members.iter_mut().find(|m| &m.id == mid)
+                    {
+                        member.task_id = Some(created.id.clone());
+                        if let Some(ref model) = effective_model {
+                            member.model = Some(model.clone());
+                        }
+                        team.revision = team.revision.saturating_add(1);
+                        updated_parent = true;
+                    } else if team_enabled
+                        && allow_auto_create
+                        && (effective_name.is_some() || effective_role.is_some())
+                    {
+                        let display_name =
+                            effective_name.clone().unwrap_or_else(|| format!("{effective_agent_type} sub-agent"));
+                        let new_mid = delegation::slugify_team_member_id(&display_name, &team.members);
+                        team.members.push(AgentTeamMember {
+                            id: new_mid.clone(),
+                            name: display_name,
+                            role: effective_role.clone().unwrap_or_default(),
+                            agent_type: effective_agent_type.clone(),
+                            model: effective_model.clone(),
+                            task_id: Some(created.id.clone()),
+                        });
+                        team.revision = team.revision.saturating_add(1);
+                        resolved_member_id = Some(new_mid);
+                        updated_parent = true;
+                    }
+                }
+            }
+            if updated_parent {
+                parent.persist();
+                parent.emit_task();
+            }
+        }
+
         if let Err(error) = self
-            .prompt(
-                &created.id,
-                AgentPrompt { text: prompt_trimmed.to_owned(), files: Vec::new(), images: Vec::new() },
-                false,
-            )
+            .prompt(&created.id, AgentPrompt { text: child_prompt_text, files: Vec::new(), images: Vec::new() }, false)
             .await
         {
             self.shared.delegation.finish_task(
@@ -3984,10 +4288,26 @@ impl AgentManager {
         }
         child.emit_task();
         child.persist();
-        Ok(delegation::running_report(created.id, Some(agent_type), None))
+        Ok(delegation::running_report(created.id, Some(effective_agent_type), resolved_member_id, effective_name, None))
+    }
+
+    fn team_member_meta(&self, parent_task_id: &str, child_task_id: &str) -> (Option<String>, Option<String>) {
+        let Some(parent) = self.tasks.read().get(parent_task_id).cloned() else {
+            return (None, None);
+        };
+        let s = parent.state.lock();
+        let Some(team) = s.task.team.as_deref() else {
+            return (None, None);
+        };
+        team.members
+            .iter()
+            .find(|m| m.task_id.as_deref() == Some(child_task_id))
+            .map(|m| (Some(m.id.clone()), Some(m.name.clone())))
+            .unwrap_or((None, None))
     }
 
     fn inspect_delegation_report(&self, parent_task_id: &str, task_id: &str) -> (DelegationTaskReport, bool) {
+        let (member_id, member_name) = self.team_member_meta(parent_task_id, task_id);
         if let Some(done) = self.shared.delegation.get_completed(task_id)
             && done.parent_task_id == parent_task_id
         {
@@ -3996,6 +4316,8 @@ impl AgentManager {
                     task_id: task_id.to_owned(),
                     child_conversation_id: Some(done.child_conversation_id),
                     agent_type: Some(done.agent_type),
+                    member_id,
+                    name: member_name,
                     status: done.status,
                     result: done.result,
                     error: done.error,
@@ -4011,6 +4333,8 @@ impl AgentManager {
                     task_id: task_id.to_owned(),
                     child_conversation_id: None,
                     agent_type: None,
+                    member_id,
+                    name: member_name,
                     status: "unknown".into(),
                     result: None,
                     error: Some("delegated task not found".into()),
@@ -4027,6 +4351,8 @@ impl AgentManager {
                     task_id: task_id.to_owned(),
                     child_conversation_id: None,
                     agent_type: None,
+                    member_id: None,
+                    name: None,
                     status: "unknown".into(),
                     result: None,
                     error: Some("task does not belong to calling conversation".into()),
@@ -4051,7 +4377,13 @@ impl AgentManager {
         if self.shared.delegation.is_running(task_id) || s.busy {
             let ready_for_attention = blocked_on.is_some();
             return (
-                delegation::running_report(task_id.to_owned(), Some(s.task.provider.clone()), blocked_on),
+                delegation::running_report(
+                    task_id.to_owned(),
+                    Some(s.task.provider.clone()),
+                    member_id,
+                    member_name.or_else(|| Some(s.task.title.clone())),
+                    blocked_on,
+                ),
                 ready_for_attention,
             );
         }
@@ -4074,6 +4406,8 @@ impl AgentManager {
                 task_id: task_id.to_owned(),
                 child_conversation_id: Some(s.task.id.clone()),
                 agent_type: Some(s.task.provider.clone()),
+                member_id,
+                name: member_name.or_else(|| Some(s.task.title.clone())),
                 status: status.into(),
                 result,
                 error: s.task.error.clone(),
@@ -4215,7 +4549,7 @@ impl AgentManager {
                 );
                 return Err(error);
             }
-            return Ok(delegation::running_report(task_id.to_owned(), Some(provider), None));
+            return Ok(delegation::running_report(task_id.to_owned(), Some(provider), None, None, None));
         }
         let was_canceled = self.shared.delegation.get_completed(task_id).is_some_and(|c| c.status == "canceled");
         if was_canceled && has_session {
@@ -4243,7 +4577,7 @@ impl AgentManager {
                 );
                 return Err(error);
             }
-            return Ok(delegation::running_report(task_id.to_owned(), Some(provider), None));
+            return Ok(delegation::running_report(task_id.to_owned(), Some(provider), None, None, None));
         }
         Err(IdeError::invalid("not_resumable: only canceled or interrupted delegated tasks can be resumed"))
     }
@@ -6957,10 +7291,29 @@ impl Task {
                 .filter(|p| !provider::is_unlisted(p))
                 .map(|p| p.id.clone())
                 .collect();
-            let routed = delegation::append_agent_mention_routing(&prompt.text, &providers);
-            if routed != prompt.text {
+            let mut wire_text = delegation::append_agent_mention_routing(&prompt.text, &providers);
+            let team = self.state.lock().task.team.clone();
+            if let Some(ref team) = team
+                && team.enabled
+            {
+                let mut statuses = HashMap::new();
+                for m in &team.members {
+                    if let Some(ref child_id) = m.task_id {
+                        let status = if self.shared.delegation.is_running(child_id) {
+                            "running".to_owned()
+                        } else if let Some(done) = self.shared.delegation.get_completed(child_id) {
+                            done.status
+                        } else {
+                            "idle".to_owned()
+                        };
+                        statuses.insert(child_id.clone(), status);
+                    }
+                }
+                wire_text = delegation::append_team_context(&wire_text, Some(team), &statuses);
+            }
+            if wire_text != prompt.text {
                 let mut wire_prompt = prompt.clone();
-                wire_prompt.text = routed;
+                wire_prompt.text = wire_text;
                 return blocks(&wire_prompt, &contents, upload_dir.as_deref());
             }
         }

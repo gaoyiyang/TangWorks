@@ -12902,5 +12902,18 @@
   "配置后重新连接。可用模型与权限模式由 mcode 在会话中提供。": "配置后重新连接。可用模型与权限模式由 mcode 在会话中提供。",
   "高（high）": "高（high）",
   "默认模型与 Provider 密钥": "默认模型与 Provider 密钥",
-  "默认配置（~/.kimi/config.toml）": "默认配置（~/.kimi/config.toml）"
+  "默认配置（~/.kimi/config.toml）": "默认配置（~/.kimi/config.toml）",
+  "Agent Team": "Agent 团队",
+  "Enable Agent Team": "启用 Agent 团队",
+  "Allow lead agent to create members on demand": "允许主代理按需求自行创建成员",
+  "Add Sub-agent": "新增子代理",
+  "Model (optional)": "模型（可选）",
+  "Role / Identity": "身份 / 职责",
+  "e.g. Researcher, Backend Dev": "例如：调研者、后端开发",
+  "Leave empty to use agent default": "留空则使用该智能体默认模型",
+  "Describe responsibilities and constraints for this sub-agent…": "描述该子代理的身份、职责与约束…",
+  "Team changes are non-intrusively synced to the lead agent before your next message.": "团队变更将在你下一次发送消息前自动无侵入同步给主代理。",
+  "Failed to update Agent Team": "更新 Agent 团队失败",
+  "Failed to remove member": "移除团队成员失败",
+  "Failed to save team member": "保存团队成员失败"
 }

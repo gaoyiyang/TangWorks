@@ -21,6 +21,7 @@ import type {
   AgentProvider,
   AgentSkillMode,
   AgentTask,
+  AgentTeamMemberInput,
   AskSessionRequest,
   ExternalSession,
   Isolation,
@@ -2275,6 +2276,43 @@ export async function createAskSession(req: AskSessionRequest): Promise<AgentTas
 /** 解除子会话与父会话的关联，将其升级为独立的顶级会话。 */
 export async function detachSubsession(taskId: string): Promise<AgentTask> {
   const updated = await call(commands.agentDetachSubsession(taskId));
+  useAgents.setState((state) => {
+    const tasks = new Map(state.tasks);
+    tasks.set(updated.id, updated);
+    return { tasks };
+  });
+  return updated;
+}
+
+/** 开启或关闭当前会话的 Agent 团队模式，并可同步设置是否允许主代理按需自建成员。 */
+export async function setAgentTeamEnabled(
+  taskId: string,
+  enabled: boolean,
+  allowAutoCreate?: boolean | null,
+): Promise<AgentTask> {
+  const updated = await call(commands.agentTeamSetEnabled(taskId, enabled, allowAutoCreate ?? null));
+  useAgents.setState((state) => {
+    const tasks = new Map(state.tasks);
+    tasks.set(updated.id, updated);
+    return { tasks };
+  });
+  return updated;
+}
+
+/** 手动新增或编辑当前会话 Agent 团队中的一个子代理成员。 */
+export async function upsertAgentTeamMember(taskId: string, member: AgentTeamMemberInput): Promise<AgentTask> {
+  const updated = await call(commands.agentTeamUpsertMember(taskId, member));
+  useAgents.setState((state) => {
+    const tasks = new Map(state.tasks);
+    tasks.set(updated.id, updated);
+    return { tasks };
+  });
+  return updated;
+}
+
+/** 从当前会话 Agent 团队中移除指定子代理成员。 */
+export async function removeAgentTeamMember(taskId: string, memberId: string): Promise<AgentTask> {
+  const updated = await call(commands.agentTeamRemoveMember(taskId, memberId));
   useAgents.setState((state) => {
     const tasks = new Map(state.tasks);
     tasks.set(updated.id, updated);
