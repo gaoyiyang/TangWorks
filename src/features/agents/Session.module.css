@@ -14,8 +14,11 @@
   font-family: var(--agent-font-ui, var(--font-ui));
   font-size: var(--agent-fs-ui);
 }
+/* The drawer's track is definite. In an `auto` track the drawer's percentage width resolves
+   against nothing while the track is sized, so the track grows to the drawer's max-content (a
+   wide table, unbreakable CJK lines) and squeezes the conversation to zero width. */
 .sessionWithDrawer {
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) clamp(360px, 46%, 640px);
 }
 
 .conversation {

@@ -1,9 +1,10 @@
+/* The session grid sizes the outermost drawer (`.sessionWithDrawer`); a nested one covers its parent. */
 .drawer {
   position: relative;
   display: flex;
   flex-direction: column;
-  width: clamp(360px, 46%, 640px);
-  min-width: 320px;
+  width: 100%;
+  min-width: 0;
   min-height: 0;
   border-left: 1px solid var(--border);
   background: var(--bg-app);
