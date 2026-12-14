@@ -394,10 +394,88 @@ fn catalog_id(id: &str) -> &str {
     }
 }
 
+/// 内置 TangWorker 引擎预检：检查内嵌单文件 bundle、Node.js（优先自动识别托管版 >= 22.0.0）以及 API Key 凭据。
+fn run_tangworker(paths: &AgentPaths) -> PreflightResult {
+    let mut checks = Vec::new();
+    match crate::native::tangworker::materialize_bundle(&paths.cli_dir) {
+        Ok(bundle) => checks.push(pass("bundle", "TangWorker runtime", format!("v0.1.0 ({})", bundle.display()))),
+        Err(err) => checks.push(fail(
+            "bundle",
+            "TangWorker runtime",
+            format!("Failed to unpack TangWorker bundle: {err}"),
+            Vec::new(),
+        )),
+    }
+
+    let (node, node_ver, _npm) = probe_node_and_npm(paths);
+    let node_ok = match (&node, &node_ver) {
+        (Some(path), Some(ver)) => {
+            let sufficient = version_cmp(ver, "22.0.0").is_none_or(|ord| ord != std::cmp::Ordering::Less);
+            if sufficient {
+                checks.push(pass("node", "Node.js", format!("v{ver} ({})", path.display())));
+                true
+            } else {
+                let mut check = warn("node", "Node.js", format!("v{ver} is older than Node.js 22.0.0"));
+                check.fixes.push(FixAction {
+                    label: "Download Node.js".into(),
+                    kind: FixActionKind::OpenUrl,
+                    payload: "https://nodejs.org/".into(),
+                });
+                checks.push(check);
+                true
+            }
+        }
+        (Some(path), None) => {
+            checks.push(pass("node", "Node.js", path.display().to_string()));
+            true
+        }
+        (None, _) => {
+            checks.push(fail(
+                "node",
+                "Node.js",
+                "Node.js was not found on PATH",
+                vec![FixAction {
+                    label: "Download Node.js".into(),
+                    kind: FixActionKind::OpenUrl,
+                    payload: "https://nodejs.org/".into(),
+                }],
+            ));
+            false
+        }
+    };
+
+    // 检查是否已配置至少一个模型提供方凭据（环境变量或 <TANGWORKER_HOME>/auth.json）
+    let home = crate::native::tangworker::home_dir(paths);
+    let auth_file = home.join("auth.json");
+    let has_auth_file = std::fs::read_to_string(&auth_file)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.as_object().map(|o| !o.is_empty()))
+        .unwrap_or(false);
+    let has_env_key = spec_of(paths, "tangworker").is_some_and(|spec| {
+        spec.env.iter().any(|(k, v)| !v.trim().is_empty() && (k.ends_with("_API_KEY") || k == "ANTHROPIC_AUTH_TOKEN"))
+    });
+    if has_auth_file || has_env_key {
+        checks.push(pass("auth", "Provider credentials", format!("Configured ({})", home.display())));
+    } else {
+        checks.push(warn(
+            "auth",
+            "Provider credentials",
+            "No API key configured yet (configure one below before chatting)",
+        ));
+    }
+
+    let passed = node_ok && checks.iter().all(|c| c.status != PreflightStatus::Fail);
+    PreflightResult { agent_id: "tangworker".into(), agent_name: "TangWorker".into(), passed, checks, adapter: None }
+}
+
 /// Runs the checks for `id` without touching the network: every version is read from disk or
 /// from a `--version` spawn of a command that already resolved.
 pub fn run(paths: &AgentPaths, id: &str) -> PreflightResult {
     let lookup_id = catalog_id(id);
+    if lookup_id == "tangworker" {
+        return run_tangworker(paths);
+    }
     let Some(agent) = catalog::agent(lookup_id) else {
         // 非 20 核心目录的内置或自定义智能体直接探测可执行文件，不再误报 Unknown agent
         let Some(spec) = spec_of(paths, id) else {

@@ -73,6 +73,7 @@ fn target(paths: &AgentPaths, id: &str) -> Option<(PathBuf, Format, bool)> {
         "grok" => (env_dir(paths, id, "GROK_HOME", ".grok").join("config.toml"), Format::Toml, false),
         "kimi" => (env_dir(paths, id, "KIMI_HOME", ".kimi").join("config.toml"), Format::Toml, false),
         "qoder" => (env_dir(paths, id, "QODER_CONFIG_DIR", ".qoder").join("settings.json"), Format::Json, false),
+        "tangworker" => (crate::native::tangworker::home_dir(paths).join("settings.json"), Format::Json, false),
         "pi" => {
             (env_dir(paths, id, "PI_CODING_AGENT_DIR", ".pi").join("agent").join("settings.json"), Format::Json, false)
         }
@@ -94,6 +95,7 @@ pub fn keys(id: &str) -> &'static [&'static str] {
         "grok" => &["permission_mode", "reasoning_effort"],
         "kimi" => &["default_model", "default_thinking"],
         "qoder" => &["model"],
+        "tangworker" => &["defaultProvider", "defaultModel", "defaultThinkingLevel"],
         "pi" => &["defaultProvider", "defaultModel", "defaultThinkingLevel"],
         _ => &[],
     }

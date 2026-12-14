@@ -123,6 +123,7 @@ impl LaunchContext {
                 provider::Driver::Codex => b"codex",
                 provider::Driver::Claude => b"claude",
                 provider::Driver::Copilot => b"copilot",
+                provider::Driver::TangWorker => b"tangworker",
             },
         );
         field(&mut hash, self.spec.command.as_bytes());
@@ -685,6 +686,26 @@ async fn discover(
                 config: config::options_of(&serde_json::json!({ "configOptions": found.options })),
                 levels: found
                     .efforts
+                    .into_iter()
+                    .map(|(model, option)| {
+                        let levels = option
+                            .map(|o| config::options_of(&serde_json::json!({ "configOptions": [o] })))
+                            .unwrap_or_default();
+                        (model, levels)
+                    })
+                    .collect(),
+            })
+        }
+        provider::Driver::TangWorker => {
+            let found = native::tangworker::discover(spec.clone(), shared.paths.project_root.clone()).await?;
+            Ok(Discovered {
+                commands: Some(config::commands_of(
+                    &serde_json::json!({ "availableCommands": found.commands }),
+                    &spec.id,
+                )),
+                config: config::options_of(&serde_json::json!({ "configOptions": found.options })),
+                levels: found
+                    .levels
                     .into_iter()
                     .map(|(model, option)| {
                         let levels = option

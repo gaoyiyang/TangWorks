@@ -99,6 +99,61 @@ function definePanel(spec: Omit<AgentPanelSpec, "fields">): AgentPanelSpec {
 }
 
 const PANELS: Record<string, AgentPanelSpec> = {
+  tangworker: definePanel({
+    title: "TangWorker 内置引擎配置",
+    description:
+      "锐唐阁内置非 ACP AI 引擎（基于 Pi 框架），配置与会话隔离保存在 TANGWORKER_HOME/settings.json，不读写 ~/.pi。",
+    supportsRawConfig: true,
+    sections: [
+      {
+        title: "默认模型与思考深度",
+        description:
+          "设置新建会话默认使用的提供方、模型与思考深度；支持在原始 settings.json 中添加自定义 OpenAI 兼容网关。",
+        fields: [
+          config(
+            "defaultProvider",
+            "默认提供方",
+            "text",
+            undefined,
+            "例如 openai、anthropic、google、deepseek、openrouter",
+          ),
+          config(
+            "defaultModel",
+            "默认模型",
+            "text",
+            undefined,
+            "格式为 <provider>/<model-id>，留空则自动选用首个可用模型",
+          ),
+          config("defaultThinkingLevel", "默认思考深度", "select", [
+            { value: "off", label: "off（关闭）" },
+            { value: "minimal", label: "minimal（极简）" },
+            { value: "low", label: "low（低）" },
+            { value: "medium", label: "medium（中）" },
+            { value: "high", label: "high（高）" },
+            { value: "xhigh", label: "xhigh（极高）" },
+            { value: "max", label: "max（最大）" },
+          ]),
+        ],
+      },
+      {
+        title: "模型提供方 API Key",
+        description: "凭据通过操作系统钥匙串安全保存并在启动 TangWorker 时注入，至少配置一个提供方即可开始对话。",
+        fields: [
+          secret("OPENAI_API_KEY", "OpenAI API Key"),
+          secret("ANTHROPIC_API_KEY", "Anthropic API Key"),
+          secret("GEMINI_API_KEY", "Google Gemini API Key"),
+          secret("DEEPSEEK_API_KEY", "DeepSeek API Key"),
+          secret("OPENROUTER_API_KEY", "OpenRouter API Key"),
+          secret("MOONSHOT_API_KEY", "Moonshot / Kimi API Key"),
+          secret("ZAI_API_KEY", "Z.AI / 智谱 API Key"),
+          secret("MINIMAX_API_KEY", "MiniMax API Key"),
+          secret("XAI_API_KEY", "xAI / Grok API Key"),
+          secret("GROQ_API_KEY", "Groq API Key"),
+          secret("MISTRAL_API_KEY", "Mistral API Key"),
+        ],
+      },
+    ],
+  }),
   "claude-acp": definePanel({
     title: "Claude Code 配置",
     description: "快捷配置认证、模型映射与权限模式，与 ~/.claude/settings.json 双向同步。",

@@ -270,6 +270,24 @@ impl AgentPaths {
     pub(crate) fn provider_specs(&self) -> Vec<provider::ProviderSpec> {
         let mut specs = provider::load(self.custom_agents_dir.as_deref(), self.env_secrets.as_deref());
         for spec in &mut specs {
+            if spec.driver == provider::Driver::TangWorker {
+                // 内置 TangWorker：落盘单文件 bundle、注入隔离的 TANGWORKER_HOME，并优先使用托管版 Node.js
+                if !spec.env.iter().any(|(k, _)| k == native::tangworker::HOME_ENV) {
+                    let home = native::tangworker::home_dir(self);
+                    spec.env.push((native::tangworker::HOME_ENV.into(), home.to_string_lossy().into_owned()));
+                }
+                if spec.args.is_empty()
+                    && let Ok(bundle) = native::tangworker::materialize_bundle(&self.cli_dir)
+                {
+                    spec.args.push(bundle.to_string_lossy().into_owned());
+                }
+                if spec.managed_cli.is_none()
+                    && let Some(node) = native::tangworker::resolve_node(self)
+                {
+                    spec.managed_cli = node.to_str().map(str::to_owned);
+                }
+                continue;
+            }
             if spec.source == AgentSource::Builtin
                 && let Some(pkg) = cli_update::package(&spec.id)
                 && let Some(builtin) = provider::builtin_spec(&spec.id)
@@ -1222,6 +1240,7 @@ impl AgentManager {
             provider::Driver::Codex => native::codex::connect(spec, cwd, client, on_stderr),
             provider::Driver::Claude => native::claude::connect(spec, cwd, client, on_stderr),
             provider::Driver::Copilot => native::copilot::connect(spec, cwd, client, on_stderr),
+            provider::Driver::TangWorker => native::tangworker::connect(spec, cwd, client, on_stderr),
         });
         Self::with_connector_and_live(paths, runtime, connector, externally_live)
     }
@@ -9284,7 +9303,7 @@ fn stage_key(driver: provider::Driver) -> &'static str {
         provider::Driver::Claude => "claude",
         provider::Driver::Codex => "codex",
         provider::Driver::Copilot => "copilot",
-        provider::Driver::Acp => "acp",
+        provider::Driver::Acp | provider::Driver::TangWorker => "acp",
     }
 }
 

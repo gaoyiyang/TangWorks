@@ -12915,5 +12915,20 @@
   "Team changes are non-intrusively synced to the lead agent before your next message.": "团队变更将在你下一次发送消息前自动无侵入同步给主代理。",
   "Failed to update Agent Team": "更新 Agent 团队失败",
   "Failed to remove member": "移除团队成员失败",
-  "Failed to save team member": "保存团队成员失败"
+  "Failed to save team member": "保存团队成员失败",
+  "TangWorker runtime": "TangWorker 内置运行时",
+  "Provider credentials": "提供方凭据",
+  "No API key configured yet (configure one below before chatting)": "尚未配置 API Key（请先在下方配置任意提供方密钥）",
+  "TangWorker 内置引擎配置": "TangWorker 内置引擎配置",
+  "锐唐阁内置非 ACP AI 引擎（基于 Pi 框架），配置与会话隔离保存在 TANGWORKER_HOME/settings.json，不读写 ~/.pi。": "锐唐阁内置非 ACP AI 引擎（基于 Pi 框架），配置与会话隔离保存在 TANGWORKER_HOME/settings.json，不读写 ~/.pi。",
+  "设置新建会话默认使用的提供方、模型与思考深度；支持在原始 settings.json 中添加自定义 OpenAI 兼容网关。": "设置新建会话默认使用的提供方、模型与思考深度；支持在原始 settings.json 中添加自定义 OpenAI 兼容网关。",
+  "off（关闭）": "off（关闭）",
+  "minimal（极简）": "minimal（极简）",
+  "low（低）": "low（低）",
+  "medium（中）": "medium（中）",
+  "high（高）": "high（高）",
+  "xhigh（极高）": "xhigh（极高）",
+  "max（最大）": "max（最大）",
+  "模型提供方 API Key": "模型提供方 API Key",
+  "凭据通过操作系统钥匙串安全保存并在启动 TangWorker 时注入，至少配置一个提供方即可开始对话。": "凭据通过操作系统钥匙串安全保存并在启动 TangWorker 时注入，至少配置一个提供方即可开始对话。"
 }

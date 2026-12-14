@@ -87,6 +87,10 @@ function localizeCheckLabel(label: string, tx: (key: string) => string): string 
       return tx("Executable");
     case "ACP package":
       return tx("ACP package");
+    case "TangWorker runtime":
+      return tx("TangWorker runtime");
+    case "Provider credentials":
+      return tx("Provider credentials");
     default:
       return label;
   }
@@ -118,6 +122,9 @@ function localizeFixLabel(label: string, tx: (key: string) => string): string {
 function localizeCheckSummary(summary: string, tx: (key: string) => string): string {
   if (summary === "Not installed") return tx("Not installed");
   if (summary === "Installed") return tx("Installed");
+  if (summary === "No API key configured yet (configure one below before chatting)") {
+    return tx("No API key configured yet (configure one below before chatting)");
+  }
   if (summary === "Resolved on PATH") return tx("Resolved on PATH");
   if (summary.startsWith("Node.js is not on PATH")) {
     return tx("Node.js is not on PATH (click Install to auto-download managed Node.js LTS)");

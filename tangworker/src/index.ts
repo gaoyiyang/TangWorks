@@ -75,21 +75,46 @@ async function main(): Promise<void> {
   };
 
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  // Serialize lifecycle/config requests, but run long-lived `session.prompt` concurrently and
+  // execute control methods (`permission.reply`, `session.cancel`, `session.steer`) immediately
+  // so they never deadlock behind an awaiting prompt turn.
+  const IMMEDIATE_METHODS = new Set(["permission.reply", "session.cancel", "session.steer"]);
   let queue: Promise<void> = Promise.resolve();
-  lines.on("line", (line) => {
-    const message = decode(line);
-    if (!message || message.type !== "request") return;
-    queue = queue.then(async () => {
+  const inFlight = new Set<Promise<void>>();
+  const dispatch = (message: HostRequest): Promise<void> => {
+    const task = (async () => {
       try {
         const result = await handle(message);
         write({ type: "response", id: message.id, result: result as never });
       } catch (error) {
         fail(message.id, error);
       }
-    });
+    })();
+    inFlight.add(task);
+    void task.finally(() => inFlight.delete(task));
+    return task;
+  };
+  lines.on("line", (line) => {
+    const message = decode(line);
+    if (!message || message.type !== "request") return;
+    if (IMMEDIATE_METHODS.has(message.method)) {
+      void dispatch(message);
+      return;
+    }
+    if (message.method === "session.prompt") {
+      // Wait for prior lifecycle ops (e.g. session.create/load) before starting the turn,
+      // without blocking subsequent requests behind the turn's lifetime.
+      const prev = queue;
+      const task = prev.then(() => dispatch(message));
+      inFlight.add(task);
+      void task.finally(() => inFlight.delete(task));
+      return;
+    }
+    queue = queue.then(() => dispatch(message));
   });
   await new Promise<void>((resolve) => lines.on("close", () => resolve()));
   await queue;
+  await Promise.allSettled([...inFlight]);
   await runtime?.close();
 }
 

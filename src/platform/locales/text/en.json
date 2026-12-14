@@ -6028,5 +6028,20 @@
   "Team changes are non-intrusively synced to the lead agent before your next message.": "Team changes are non-intrusively synced to the lead agent before your next message.",
   "Failed to update Agent Team": "Failed to update Agent Team",
   "Failed to remove member": "Failed to remove member",
-  "Failed to save team member": "Failed to save team member"
+  "Failed to save team member": "Failed to save team member",
+  "TangWorker runtime": "TangWorker runtime",
+  "Provider credentials": "Provider credentials",
+  "No API key configured yet (configure one below before chatting)": "No API key configured yet (configure one below before chatting)",
+  "TangWorker 内置引擎配置": "TangWorker Built-in Engine",
+  "锐唐阁内置非 ACP AI 引擎（基于 Pi 框架），配置与会话隔离保存在 TANGWORKER_HOME/settings.json，不读写 ~/.pi。": "TangWorks' built-in non-ACP AI engine (powered by Pi). Settings and sessions stay isolated in TANGWORKER_HOME/settings.json without touching ~/.pi.",
+  "设置新建会话默认使用的提供方、模型与思考深度；支持在原始 settings.json 中添加自定义 OpenAI 兼容网关。": "Configure the default provider, model, and thinking level for new sessions. Add custom OpenAI-compatible gateways in raw settings.json.",
+  "off（关闭）": "off (disabled)",
+  "minimal（极简）": "minimal",
+  "low（低）": "low",
+  "medium（中）": "medium",
+  "high（高）": "high",
+  "xhigh（极高）": "xhigh",
+  "max（最大）": "max",
+  "模型提供方 API Key": "Provider API Keys",
+  "凭据通过操作系统钥匙串安全保存并在启动 TangWorker 时注入，至少配置一个提供方即可开始对话。": "Credentials are stored in the OS keychain and injected when launching TangWorker. Configure at least one provider to start chatting."
 }

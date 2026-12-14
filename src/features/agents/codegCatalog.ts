@@ -8,6 +8,7 @@
 
 /** Codeg 内置编码智能体排序优先级（确保设置页与工作台智能体页顺序完全一致） */
 export const CODEG_AGENT_PRIORITY: readonly string[] = [
+  "tangworker",
   "claude-acp",
   "codex-acp",
   "antigravity",
