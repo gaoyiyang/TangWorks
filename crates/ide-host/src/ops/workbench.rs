@@ -1134,7 +1134,10 @@ fn sync_workspace_links(ws_dir: &Path, members: &[WorkbenchLinkedMember]) -> Ide
 
 const LINKED_GUIDE_MARKER: &str = "<!-- tangworks:linked-workspace-guide -->";
 const LINKED_META_DIR: &str = ".tangworks";
-const LINKED_MANIFEST_FILE: &str = "workspace.json";
+/// 联合空间专属清单文件名：与 `ide-workspace` 使用的 `.tangworks/workspace.json` 彻底隔离，
+/// 避免编辑器直接打开联合空间目录时触发工作区反序列化冲突。
+const LINKED_MANIFEST_FILE: &str = "linked-workspace.json";
+const LEGACY_LINKED_MANIFEST_FILE: &str = "workspace.json";
 
 /// 持久化于联合空间目录 `<ws_dir>/.tangworks/workspace.json` 的便携式清单，
 /// 支持通过「添加文件夹 / 项目…」将任意联合空间目录完整重新导入。
@@ -1171,13 +1174,35 @@ fn write_linked_workspace_manifest(ws_dir: &Path, ws: &WorkbenchLinkedWorkspace)
     let json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| IdeError::internal(format!("serialize linked workspace manifest: {e}")))?;
     let path = meta_dir.join(LINKED_MANIFEST_FILE);
-    std::fs::write(&path, json).map_err(|e| IdeError::internal(format!("write {}: {e}", path.display())))
+    std::fs::write(&path, json).map_err(|e| IdeError::internal(format!("write {}: {e}", path.display())))?;
+    // 若存在早期版本写入的旧版 `.tangworks/workspace.json`（含 `members` 且不含 `projects`），自动清理避免冲突
+    let legacy_path = meta_dir.join(LEGACY_LINKED_MANIFEST_FILE);
+    if let Ok(legacy_raw) = std::fs::read_to_string(&legacy_path)
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&legacy_raw)
+        && val.get("members").is_some_and(|v| v.is_array())
+        && val.get("projects").is_none()
+    {
+        let _ = std::fs::remove_file(&legacy_path);
+    }
+    Ok(())
 }
 
 fn read_linked_workspace_manifest(ws_dir: &Path) -> Option<LinkedWorkspaceManifest> {
-    let path = ws_dir.join(LINKED_META_DIR).join(LINKED_MANIFEST_FILE);
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<LinkedWorkspaceManifest>(&raw).ok()
+    let meta_dir = ws_dir.join(LINKED_META_DIR);
+    let path = meta_dir.join(LINKED_MANIFEST_FILE);
+    if let Ok(raw) = std::fs::read_to_string(&path)
+        && let Ok(manifest) = serde_json::from_str::<LinkedWorkspaceManifest>(&raw)
+    {
+        return Some(manifest);
+    }
+    // 向后兼容读取早期版本的 `.tangworks/workspace.json`（仅当含 `members` 且无 `projects` 时识别为联合空间清单）
+    let legacy_path = meta_dir.join(LEGACY_LINKED_MANIFEST_FILE);
+    let raw = std::fs::read_to_string(&legacy_path).ok()?;
+    let val = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    if val.get("members").is_some_and(|v| v.is_array()) && val.get("projects").is_none() {
+        return serde_json::from_value::<LinkedWorkspaceManifest>(val).ok();
+    }
+    None
 }
 
 /// 为联合空间根目录自动生成并同步 `AGENTS.md` 与 `CLAUDE.md`，向 AI 说明当前联合空间结构、各软链项目路径与自定义默认提示词。
@@ -1667,8 +1692,8 @@ mod tests {
         assert!(updated_agents.contains("更新后的联调规则"));
         assert!(!updated_agents.contains("proj-a-2"));
 
-        // 验证 .tangworks/workspace.json 已持久化，且删除引导文件后可通过 reinject 重新注入
-        assert!(ws_dir.join(".tangworks").join("workspace.json").is_file());
+        // 验证 .tangworks/linked-workspace.json 已持久化，且删除引导文件后可通过 reinject 重新注入
+        assert!(ws_dir.join(".tangworks").join("linked-workspace.json").is_file());
         std::fs::remove_file(ws_dir.join("AGENTS.md")).unwrap();
         std::fs::remove_file(ws_dir.join("CLAUDE.md")).unwrap();
         workbench_reinject_linked_workspace(&host, "main", ws_id.clone()).await.unwrap();
@@ -1678,7 +1703,7 @@ mod tests {
         // 从工作台列表移除后再通过「添加文件夹」重新导入，自动识别为联合空间并恢复成员与提示词
         let snap_removed = workbench_remove_project(&host, "main", ws_dir.clone()).await.unwrap();
         assert!(snap_removed.projects.iter().all(|p| !p.is_linked_workspace));
-        assert!(ws_dir.join(".tangworks").join("workspace.json").is_file());
+        assert!(ws_dir.join(".tangworks").join("linked-workspace.json").is_file());
         let snap_reimported = workbench_add_folder(&host, "main", ws_dir.clone()).await.unwrap();
         let ws_reimported =
             snap_reimported.projects.iter().find(|p| p.is_linked_workspace).expect("reimported linked workspace");

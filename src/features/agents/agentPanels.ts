@@ -99,6 +99,13 @@ function definePanel(spec: Omit<AgentPanelSpec, "fields">): AgentPanelSpec {
 }
 
 const PANELS: Record<string, AgentPanelSpec> = {
+  tangworker: definePanel({
+    title: "TangWorker 内置引擎配置",
+    description:
+      "Ruito 内置非 ACP AI 引擎（基于 Pi 框架），配置与会话隔离保存在 TANGWORKER_HOME/settings.json，不读写 ~/.pi。",
+    supportsRawConfig: false,
+    sections: [],
+  }),
   "claude-acp": definePanel({
     title: "Claude Code 配置",
     description: "快捷配置认证、模型映射与权限模式，与 ~/.claude/settings.json 双向同步。",

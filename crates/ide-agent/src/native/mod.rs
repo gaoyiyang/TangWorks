@@ -14,6 +14,7 @@
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod copilot;
+pub(crate) mod tangworker;
 
 use ide_jsonrpc::{Framing, Handler, Peer};
 use std::path::{Path, PathBuf};

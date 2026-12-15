@@ -27,6 +27,8 @@ pub(crate) enum Driver {
     Claude,
     /// `copilot --headless --no-auto-update --stdio`.
     Copilot,
+    /// Built-in non-ACP Pi-based engine (`tangworker/dist/tangworker.mjs`).
+    TangWorker,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +49,13 @@ pub(crate) struct ProviderSpec {
 
 /// `(id, name, driver, command line, sign-in hint)`. 对齐 Codeg 内置智能体矩阵与最新启动参数。
 const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
+    (
+        "tangworker",
+        "TangWorker",
+        Driver::TangWorker,
+        &["node"],
+        "Configure an API key in Settings › Agents › TangWorker.",
+    ),
     ("claude", "Claude Code (Legacy)", Driver::Claude, &["claude"], "Run `claude` in a terminal and sign in."),
     ("codex", "Codex (Legacy)", Driver::Codex, &["codex", "app-server"], "Run `codex login` in a terminal."),
     ("claude-acp", "Claude Code", Driver::Acp, &["claude-agent-acp"], "Run `claude` in a terminal and sign in."),
@@ -745,6 +754,9 @@ fn catalog_distribution(spec: &ProviderSpec) -> String {
         }
         .to_owned();
     }
+    if spec.driver == Driver::TangWorker {
+        return "bundled".into();
+    }
     if matches!(spec.source, AgentSource::Registry { .. }) {
         return "registry".into();
     }
@@ -786,10 +798,26 @@ pub(crate) fn describe(spec: &ProviderSpec) -> AgentProvider {
         installed: installed_with_env(spec.executable(), &spec.env),
         cli_install_command: None,
         distribution: Some(catalog_distribution(spec)),
-        pinned_version: crate::catalog::agent(&spec.id).and_then(|a| a.version).map(str::to_owned),
-        node_required: crate::catalog::agent(&spec.id).and_then(|a| a.node_required).map(str::to_owned),
-        supports_mcp: crate::catalog::agent(&spec.id).map(|a| a.supports_mcp),
-        adapter_relation: crate::catalog::agent(&spec.id).and_then(|a| a.adapter_relation).map(str::to_owned),
+        pinned_version: if spec.driver == Driver::TangWorker {
+            Some("0.1.0".into())
+        } else {
+            crate::catalog::agent(&spec.id).and_then(|a| a.version).map(str::to_owned)
+        },
+        node_required: if spec.driver == Driver::TangWorker {
+            Some("22.0.0".into())
+        } else {
+            crate::catalog::agent(&spec.id).and_then(|a| a.node_required).map(str::to_owned)
+        },
+        supports_mcp: if spec.driver == Driver::TangWorker {
+            Some(true)
+        } else {
+            crate::catalog::agent(&spec.id).map(|a| a.supports_mcp)
+        },
+        adapter_relation: if spec.driver == Driver::TangWorker {
+            Some("Built-in non-ACP engine powered by Pi. Runs with TangWorks' managed Node.js and isolated TANGWORKER_HOME.".into())
+        } else {
+            crate::catalog::agent(&spec.id).and_then(|a| a.adapter_relation).map(str::to_owned)
+        },
         can_sign_in: spec.can_sign_in(Path::new("."), None),
         can_check_cli_update: spec.source == AgentSource::Builtin && crate::cli_update::package(&spec.id).is_some(),
         env: spec.env.iter().cloned().collect(),

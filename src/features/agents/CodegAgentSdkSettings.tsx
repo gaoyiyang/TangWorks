@@ -26,6 +26,7 @@ import type {
   RequestId,
   SystemInstructions,
 } from "@/bindings";
+import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -37,7 +38,7 @@ import { sortProvidersByPreferences, useAgentPreferences } from "./agentPreferen
 import { getCodegInstallGuide } from "./codegCatalog";
 import { envToText, parseEnvText } from "./envText";
 import { hostToolsAgentMode, setHostToolsAgentMode } from "./hostTools";
-import { providerIcon } from "./model";
+import { providerIcon, TANGWORKER_PAGE } from "./model";
 import { OpenCodeConfigPanel } from "./OpenCodeConfigPanel";
 import { readCachedProviders, writeCachedProviders } from "./providersCache";
 import { useAgents } from "./store";
@@ -87,6 +88,10 @@ function localizeCheckLabel(label: string, tx: (key: string) => string): string 
       return tx("Executable");
     case "ACP package":
       return tx("ACP package");
+    case "TangWorker runtime":
+      return tx("TangWorker runtime");
+    case "Provider credentials":
+      return tx("Provider credentials");
     default:
       return label;
   }
@@ -118,6 +123,9 @@ function localizeFixLabel(label: string, tx: (key: string) => string): string {
 function localizeCheckSummary(summary: string, tx: (key: string) => string): string {
   if (summary === "Not installed") return tx("Not installed");
   if (summary === "Installed") return tx("Installed");
+  if (summary === "No API key configured yet (configure one below before chatting)") {
+    return tx("No API key configured yet (configure one below before chatting)");
+  }
   if (summary === "Resolved on PATH") return tx("Resolved on PATH");
   if (summary.startsWith("Node.js is not on PATH")) {
     return tx("Node.js is not on PATH (click Install to auto-download managed Node.js LTS)");
@@ -661,18 +669,19 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
     }
   };
 
-  const handleSaveRawConfig = async () => {
+  const handleSaveRawConfig = async (overrideRaw?: string) => {
     if (!selected) return;
     const targetId = selected.id;
+    const nextRaw = typeof overrideRaw === "string" ? overrideRaw : rawConfigDraft;
     setSavingRawConfig(true);
     setErrorBanner(null);
     try {
-      await call(commands.agentConfigSetRaw(targetId, rawConfigDraft));
+      await call(commands.agentConfigSetRaw(targetId, nextRaw));
       const refreshed = await call(commands.agentConfigGet(targetId));
       if (selectedIdRef.current === targetId) {
         setConfigFile(refreshed.path ? refreshed : null);
         setConfigDraft({ ...refreshed.values });
-        setRawConfigDraft(refreshed.rawContent ?? rawConfigDraft);
+        setRawConfigDraft(refreshed.rawContent ?? nextRaw);
         setSaveNotice(tx("Saved"));
       }
     } catch (e) {
@@ -1389,6 +1398,28 @@ export function CodegAgentSdkSettings({ onChanged }: { onChanged?: () => void })
                         <Icon name="file" size={12} />
                         <span>{configFile.path}</span>
                       </div>
+                    </div>
+                  )}
+
+                  {/* TangWorker 供应商与模型配置已独立至「设置 › 智能体 › TangWorker」宽屏页，此处仅保留快捷入口 */}
+                  {selected.id === "tangworker" && (
+                    <div className={styles.panelCard}>
+                      <div className={styles.panelCardText}>
+                        <div className={styles.panelCardTitle}>{tx("Providers & Models")}</div>
+                        <div className={styles.panelCardHint}>
+                          {tx(
+                            "Configure built-in or custom providers, API keys, and per-model capabilities (image, video, context window, thinking level) on the dedicated TangWorker settings page.",
+                          )}
+                        </div>
+                      </div>
+                      <Button
+                        size="small"
+                        variant="primary"
+                        onClick={() => void executeAction("file.settings", TANGWORKER_PAGE)}
+                      >
+                        <Icon name="settings" size={13} />
+                        {tx("Open TangWorker Settings")}
+                      </Button>
                     </div>
                   )}
 

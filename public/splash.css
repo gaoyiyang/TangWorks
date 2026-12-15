@@ -5,10 +5,10 @@
    restored as --boot-*, else these built-in TangWorks sapphire defaults. */
 body,
 .splash {
-  background: var(--bg-frame, var(--boot-frame, #eaf0f7));
+  background: var(--bg-frame, var(--boot-frame, #faf7f6));
 }
 :root[data-theme="dark"] :is(body, .splash) {
-  background: var(--bg-frame, var(--boot-frame, #1b222d));
+  background: var(--bg-frame, var(--boot-frame, #171416));
 }
 :root:is([data-theme="dark-hc"], [data-theme="dark"][data-contrast="high"]) :is(body, .splash) {
   background: var(--bg-frame, var(--boot-frame, #1a1b1e));
@@ -24,24 +24,24 @@ body,
   gap: var(--splash-gap, 18px);
   padding-bottom: var(--splash-offset, 34px);
   box-sizing: border-box;
-  color: var(--fg-strong, var(--boot-fg, #18212e));
+  color: var(--fg-strong, var(--boot-fg, #1c1718));
   -webkit-user-select: none;
   user-select: none;
   cursor: default;
   overflow: hidden;
   background-image:
-    radial-gradient(620px 360px at 50% 42%, rgb(0 104 192 / 0.14), transparent 72%),
-    radial-gradient(320px 220px at 50% 46%, rgb(77 163 255 / 0.1), transparent 70%);
+    radial-gradient(620px 360px at 50% 42%, rgb(214 69 80 / 0.16), transparent 72%),
+    radial-gradient(320px 220px at 50% 46%, rgb(232 93 104 / 0.12), transparent 70%);
   animation: splash-in 220ms ease-out both;
   transition:
     opacity 240ms cubic-bezier(0.4, 0, 0.2, 1),
     transform 240ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 :root[data-theme^="dark"] .splash {
-  color: var(--fg-strong, var(--boot-fg, #e2eaf4));
+  color: var(--fg-strong, var(--boot-fg, #f5ecee));
   background-image:
-    radial-gradient(660px 380px at 50% 42%, rgb(0 104 192 / 0.28), transparent 72%),
-    radial-gradient(340px 240px at 50% 46%, rgb(77 163 255 / 0.16), transparent 70%);
+    radial-gradient(660px 380px at 50% 42%, rgb(232 93 104 / 0.26), transparent 72%),
+    radial-gradient(340px 240px at 50% 46%, rgb(244 131 140 / 0.14), transparent 70%);
 }
 .splash.splash-out {
   opacity: 0;
@@ -53,22 +53,22 @@ body,
   z-index: calc(var(--z-dialog, 900) - 1);
 }
 
-/* 锐唐阁星环轨道开屏舞台 */
+/* Ruito 专属 Loading 动态插画舞台 */
 .splash-stage {
   position: relative;
-  width: 112px;
-  height: 112px;
+  width: 236px;
+  height: 236px;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 .splash-aura {
   position: absolute;
-  inset: 4px;
+  inset: -6px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgb(0 104 192 / 0.42) 0%, rgb(77 163 255 / 0.16) 46%, transparent 72%);
-  filter: blur(10px);
-  animation: splash-pulse 2.2s ease-in-out infinite;
+  background: radial-gradient(circle, rgb(232 93 104 / 0.36) 0%, rgb(244 131 140 / 0.14) 48%, transparent 74%);
+  filter: blur(18px);
+  animation: splash-pulse 2.6s ease-in-out infinite;
 }
 .splash-ring {
   position: absolute;
@@ -78,31 +78,51 @@ body,
 }
 .splash-ring-outer {
   inset: 0;
-  border-top-color: rgb(0 104 192 / 0.72);
-  border-right-color: rgb(77 163 255 / 0.34);
-  animation: splash-orbit-cw 2.6s linear infinite;
+  border-top-color: rgb(232 93 104 / 0.65);
+  border-right-color: rgb(244 131 140 / 0.25);
+  animation: splash-orbit-cw 4.2s linear infinite;
 }
 .splash-ring-inner {
-  inset: 10px;
-  border-bottom-color: rgb(77 163 255 / 0.85);
-  border-left-color: rgb(0 104 192 / 0.35);
-  animation: splash-orbit-ccw 1.9s linear infinite;
+  inset: 12px;
+  border-bottom-color: rgb(244 131 140 / 0.72);
+  border-left-color: rgb(232 93 104 / 0.28);
+  animation: splash-orbit-ccw 3.1s linear infinite;
 }
 .splash-badge {
   position: relative;
-  width: var(--splash-logo-size, 68px);
-  height: var(--splash-logo-size, 68px);
-  border-radius: 16px;
+  width: var(--splash-logo-size, 196px);
+  height: var(--splash-logo-size, 196px);
+  border-radius: 50%;
   overflow: hidden;
   box-shadow:
-    0 12px 30px -6px rgb(0 104 192 / 0.45),
-    0 0 0 1px rgb(255 255 255 / 0.22) inset;
-  animation: splash-badge-in 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    0 18px 44px -10px rgb(232 93 104 / 0.42),
+    0 0 0 1.5px rgb(232 93 104 / 0.36) inset;
+  animation:
+    splash-badge-in 520ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    splash-float 3.8s ease-in-out 520ms infinite;
+}
+:root[data-theme^="dark"] .splash-badge {
+  box-shadow:
+    0 20px 50px -12px rgb(232 93 104 / 0.38),
+    0 0 0 1px rgb(232 93 104 / 0.28) inset;
 }
 .splash-logo {
   display: block;
   width: 100%;
   height: 100%;
+  object-fit: cover;
+  /* 深色模式下柔和羽化边缘，让托腮加载插画自然融入暗色开屏背景 */
+  -webkit-mask-image: radial-gradient(circle at 50% 48%, #000 68%, transparent 100%);
+  mask-image: radial-gradient(circle at 50% 48%, #000 68%, transparent 100%);
+}
+@keyframes splash-float {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
 }
 .splash-glyph {
   transform-origin: 50% 50%;
@@ -130,10 +150,10 @@ body,
   height: var(--splash-bar-height, 3px);
   border-radius: 999px;
   overflow: hidden;
-  background: rgb(0 104 192 / 0.16);
+  background: rgb(214 69 80 / 0.16);
 }
 :root[data-theme^="dark"] .splash-bar {
-  background: rgb(77 163 255 / 0.18);
+  background: rgb(232 93 104 / 0.2);
 }
 /* Fake progress: eases towards ~92% over the 4 s cap; hideSplash() fills it before fading out. */
 .splash-bar > i {
@@ -142,12 +162,12 @@ body,
   border-radius: 999px;
   background: linear-gradient(
     90deg,
-    var(--boot-accent, var(--accent, #0068c0)) 0%,
-    #4da3ff 55%,
-    var(--boot-accent, var(--accent, #0068c0)) 100%
+    var(--boot-accent, var(--accent, #e85d68)) 0%,
+    #ff8b94 55%,
+    var(--boot-accent, var(--accent, #e85d68)) 100%
   );
   background-size: 200% 100%;
-  box-shadow: 0 0 10px rgb(0 104 192 / 0.55);
+  box-shadow: 0 0 10px rgb(232 93 104 / 0.58);
   transform-origin: left;
   animation:
     splash-fill var(--splash-progress-duration, 4s) var(--splash-progress-easing, cubic-bezier(0.1, 0.7, 0.3, 1)) both,

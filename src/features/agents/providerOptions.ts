@@ -7,6 +7,16 @@ import type { SelectOption } from "@/ui";
 export const ADD_AGENT = "__addAgent__";
 
 /**
+ * 隐藏已被新版 ACP 适配器取代的旧版 Legacy 条目（存在 `claude-acp` 时隐藏 `claude`，存在 `codex-acp` 时隐藏 `codex`），
+ * 避免新建任务下拉、@ 委派菜单与团队成员选择中出现重复的 Claude / Codex。
+ */
+export function filterSupersededLegacyProviders<T extends { id: string }>(providers: readonly T[]): T[] {
+  const hasClaudeAcp = providers.some((p) => p.id === "claude-acp");
+  const hasCodexAcp = providers.some((p) => p.id === "codex-acp");
+  return providers.filter((p) => !(hasClaudeAcp && p.id === "claude") && !(hasCodexAcp && p.id === "codex"));
+}
+
+/**
  * Installed agents first; the rest under a "Not installed" title, with the command they
  * need; then More agents…. Registry agents show their version, or the update on offer.
  */
@@ -17,8 +27,9 @@ export function providerOptions(
 ): SelectOption[] {
   const version = (p: AgentProvider) =>
     p.source.kind !== "registry" ? undefined : p.source.update ? tx`${p.source.update} available` : p.source.version;
-  const installed = providers.filter((p) => p.installed);
-  const missing = providers.filter((p) => !p.installed);
+  const visible = filterSupersededLegacyProviders(providers);
+  const installed = visible.filter((p) => p.installed);
+  const missing = visible.filter((p) => !p.installed);
   return [
     ...installed.map((p) => ({
       value: p.id,

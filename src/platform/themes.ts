@@ -2,11 +2,12 @@ import { create } from "zustand";
 
 /** Stable built-in ids shared by settings, quick switch and editor schemes. */
 export const BUILTIN_THEMES = [
-  { id: "light", label: "Islands Light", kind: "light" },
-  { id: "dark", label: "Islands Dark", kind: "dark" },
-  // 锐唐阁专属配套双主题：承袭 IDEA Islands 亮/暗结构，融入素宣朱砂与玄墨鎏金配色
-  { id: "tangworks-light", label: "TangWorks Light", kind: "light" },
-  { id: "tangworks-dark", label: "TangWorks Dark", kind: "dark" },
+  // Ruito 专属暖绯珊瑚红双主题（深色为主 + 浅色暖瓷护眼版）
+  { id: "tangworks-dark", label: "Ruito Dark", kind: "dark" },
+  { id: "tangworks-light", label: "Ruito Light", kind: "light" },
+  // 保留 OpenIDEA 原生经典深浅配色，命名为 IDEA 深色 / 浅色
+  { id: "dark", label: "IDEA Dark", kind: "dark" },
+  { id: "light", label: "IDEA Light", kind: "light" },
   { id: "dark-hc", label: "High Contrast", kind: "dark" },
   { id: "solarized-light", label: "Solarized Light", kind: "light" },
   { id: "solarized-dark", label: "Solarized Dark", kind: "dark" },

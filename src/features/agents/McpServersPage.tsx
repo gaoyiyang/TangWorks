@@ -74,6 +74,7 @@ const SECTIONS: readonly SectionSpec[] = [
 ];
 
 const KNOWN_AGENTS: ReadonlyArray<{ id: string; name: string }> = [
+  { id: "tangworker", name: "TangWorker" },
   { id: "copilot", name: "GitHub Copilot" },
   { id: "claude", name: "Claude Code" },
   { id: "codex", name: "Codex" },

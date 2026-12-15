@@ -332,6 +332,8 @@ export const commands = {
 	agentSignOut: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_sign_out", { id })),
 	/**  Resolves a GitHub `owner/repo[/path][@ref]` source and lists the `SKILL.md` skills in it. */
 	agentSkillsBrowse: (source: string, request: RequestId) => typedError<RemoteSkillBrowseResult, IdeError>(__TAURI_INVOKE("agent_skills_browse", { source, request })),
+	/**  从本地文件夹或 `SKILL.md` / `.md` 文件导入技能到 `~/.agents/skills`（User）或 `<workspace>/.agents/skills`（Workspace）。 */
+	agentSkillsImportLocal: (sourcePath: string, scope: McpScope, overwrite: boolean) => typedError<AgentSkillState_Serialize[], IdeError>(__TAURI_INVOKE("agent_skills_import_local", { sourcePath, scope, overwrite })),
 	/**  Installs the selected skill subtree into `~/.agents/skills` (User) or `<workspace>/.agents/skills` (Workspace). */
 	agentSkillsInstall: (input: InstallRemoteSkillRequest, request: RequestId) => typedError<AgentSkillState_Serialize[], IdeError>(__TAURI_INVOKE("agent_skills_install", { input, request })),
 	/**
@@ -357,6 +359,15 @@ export const commands = {
 	agentSubscribe: (onEvent: Channel<AgentEvent_Deserialize>, subscriber: string) => typedError<AgentTask_Serialize[], IdeError>(__TAURI_INVOKE("agent_subscribe", { onEvent, subscriber })),
 	/**  The agent's global instructions file (`CLAUDE.md`, `AGENTS.md`, …) and its content. */
 	agentSystemInstructions: (id: string) => typedError<SystemInstructions_Serialize, IdeError>(__TAURI_INVOKE("agent_system_instructions", { id })),
+	/**  Removes a member from a session's Agent Team roster. */
+	agentTeamRemoveMember: (task: string, memberId: string) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_team_remove_member", { task, memberId })),
+	/**
+	 *  Enables or disables Agent Team mode for a session (and optionally whether the lead agent may
+	 *  create new team members on demand).
+	 */
+	agentTeamSetEnabled: (task: string, enabled: boolean, allowAutoCreate: boolean | null) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_team_set_enabled", { task, enabled, allowAutoCreate })),
+	/**  Adds or updates a member in a session's Agent Team roster. */
+	agentTeamUpsertMember: (task: string, member: AgentTeamMemberInput_Deserialize) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_team_upsert_member", { task, member })),
 	agentUnarchive: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_unarchive", { task })),
 	/**  Drops a queued message and returns it (to edit it). */
 	agentUnqueue: (task: string, queued: string) => typedError<AgentQueued_Serialize, IdeError>(__TAURI_INVOKE("agent_unqueue", { task, queued })),
@@ -5480,6 +5491,8 @@ export type AgentTask_Deserialize = {
 	deletedMs?: number | null,
 	/**  运行态字段：当前会话是否已有存活的 ACP 进程连接（不持久化进历史，仅实时推送给前端指示灯）。 */
 	acpConnected?: boolean,
+	/**  Per-session multi-agent team configuration (manually toggled, non-intrusively injected on next turn). */
+	team?: AgentTeam_Deserialize | null,
 };
 
 export type AgentTask_Serialize = {
@@ -5563,6 +5576,102 @@ export type AgentTask_Serialize = {
 	deletedMs?: number | null,
 	/**  运行态字段：当前会话是否已有存活的 ACP 进程连接（不持久化进历史，仅实时推送给前端指示灯）。 */
 	acpConnected?: boolean,
+	/**  Per-session multi-agent team configuration (manually toggled, non-intrusively injected on next turn). */
+	team?: AgentTeam_Serialize | null,
+};
+
+/**
+ *  Per-session multi-agent team configuration. Must be enabled manually; when enabled,
+ *  its roster is non-intrusively injected into the lead agent's wire prompt before the next user turn.
+ */
+export type AgentTeam = AgentTeam_Serialize | AgentTeam_Deserialize;
+
+/**  One member in a session's manual/auto-managed multi-agent team. */
+export type AgentTeamMember = AgentTeamMember_Serialize | AgentTeamMember_Deserialize;
+
+/**  Input payload for creating or updating one [`AgentTeamMember`] from the UI. */
+export type AgentTeamMemberInput = AgentTeamMemberInput_Serialize | AgentTeamMemberInput_Deserialize;
+
+/**  Input payload for creating or updating one [`AgentTeamMember`] from the UI. */
+export type AgentTeamMemberInput_Deserialize = {
+	/**  Existing member id when editing; omit or leave empty to create a new member. */
+	id?: string | null,
+	name: string,
+	role?: string,
+	agentType: string,
+	model?: string | null,
+};
+
+/**  Input payload for creating or updating one [`AgentTeamMember`] from the UI. */
+export type AgentTeamMemberInput_Serialize = {
+	/**  Existing member id when editing; omit or leave empty to create a new member. */
+	id?: string | null,
+	name: string,
+	role: string,
+	agentType: string,
+	model?: string | null,
+};
+
+/**  One member in a session's manual/auto-managed multi-agent team. */
+export type AgentTeamMember_Deserialize = {
+	/**  Stable member identifier (slug or generated id) used by the lead agent to route tasks. */
+	id: string,
+	/**  Human-readable display name (e.g. "调研者", "Backend Dev"). */
+	name: string,
+	/**  Role / identity description and standing instructions for this sub-agent. */
+	role?: string,
+	/**  Target provider id (e.g. "pi", "claude-acp", "codex-acp"). */
+	agentType: string,
+	/**  Optional preferred model id override when spawning or continuing this member. */
+	model?: string | null,
+	/**  Linked delegated sub-session task id, once this member has been invoked. */
+	taskId?: string | null,
+};
+
+/**  One member in a session's manual/auto-managed multi-agent team. */
+export type AgentTeamMember_Serialize = {
+	/**  Stable member identifier (slug or generated id) used by the lead agent to route tasks. */
+	id: string,
+	/**  Human-readable display name (e.g. "调研者", "Backend Dev"). */
+	name: string,
+	/**  Role / identity description and standing instructions for this sub-agent. */
+	role: string,
+	/**  Target provider id (e.g. "pi", "claude-acp", "codex-acp"). */
+	agentType: string,
+	/**  Optional preferred model id override when spawning or continuing this member. */
+	model?: string | null,
+	/**  Linked delegated sub-session task id, once this member has been invoked. */
+	taskId?: string | null,
+};
+
+/**
+ *  Per-session multi-agent team configuration. Must be enabled manually; when enabled,
+ *  its roster is non-intrusively injected into the lead agent's wire prompt before the next user turn.
+ */
+export type AgentTeam_Deserialize = {
+	/**  Whether team mode is manually enabled for this conversation. */
+	enabled?: boolean,
+	/**  Whether the lead agent may create new team members on demand via delegation. */
+	allowAutoCreate?: boolean,
+	/**  Configured team members (manually added or created by the lead agent). */
+	members?: AgentTeamMember_Deserialize[],
+	/**  Monotonically incremented whenever the team roster or settings change. */
+	revision?: number,
+};
+
+/**
+ *  Per-session multi-agent team configuration. Must be enabled manually; when enabled,
+ *  its roster is non-intrusively injected into the lead agent's wire prompt before the next user turn.
+ */
+export type AgentTeam_Serialize = {
+	/**  Whether team mode is manually enabled for this conversation. */
+	enabled: boolean,
+	/**  Whether the lead agent may create new team members on demand via delegation. */
+	allowAutoCreate: boolean,
+	/**  Configured team members (manually added or created by the lead agent). */
+	members: AgentTeamMember_Serialize[],
+	/**  Monotonically incremented whenever the team roster or settings change. */
+	revision: number,
 };
 
 /**  Token pricing (Credits per 1M tokens) and context window capacity for one tier. */

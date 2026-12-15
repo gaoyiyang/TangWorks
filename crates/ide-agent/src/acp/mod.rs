@@ -450,6 +450,7 @@ impl Conn {
             "session/prompt" => return self.prompt_v2(params, cancel).await,
             // The task keeps its history: resumed without a replay.
             "session/load" | "session/resume" | "session/fork" => {
+                tag_v2_stdio_mcp_servers(&mut params);
                 let method = if method == "session/load" { "session/resume" } else { method };
                 let response: Value = self.peer.request(method, params, cancel).await?;
                 let id = response.get("sessionId").and_then(Value::as_str).map(str::to_owned).or(session);
@@ -457,6 +458,7 @@ impl Conn {
                 return Ok(response);
             }
             "session/new" => {
+                tag_v2_stdio_mcp_servers(&mut params);
                 let response: Value = self.peer.request(method, params, cancel).await?;
                 self.dialect.on_setup(response.get("sessionId").and_then(Value::as_str), &response);
                 return Ok(response);
@@ -505,6 +507,22 @@ impl Conn {
             r = ended => r.unwrap_or(Err(RpcError::Closed)),
             _ = self.peer.closed() => Err(RpcError::Closed),
             _ = cancelled => Err(RpcError::Cancelled),
+        }
+    }
+}
+
+/// ACP v2 将 `mcpServers` 定义为按 `type` 判别的联合体；内置 `tangtools` / `tangworks-collab` 等
+/// stdio MCP 条目在 v1 形态下不含 `type`，在 v2 发出前统一补齐 `"type": "stdio"`，避免 `codex-acp 2.6+`
+/// 报 `-32602 Invalid params`。
+fn tag_v2_stdio_mcp_servers(params: &mut Value) {
+    if let Some(servers) = params.get_mut("mcpServers").and_then(Value::as_array_mut) {
+        for srv in servers {
+            if let Some(obj) = srv.as_object_mut()
+                && !obj.contains_key("type")
+                && obj.contains_key("command")
+            {
+                obj.insert("type".into(), json!("stdio"));
+            }
         }
     }
 }

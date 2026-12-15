@@ -114,6 +114,15 @@ export const useAgentPreferences = create<AgentPreferencesStore>((set) => ({
   },
 }));
 
+// 跨窗口同步：在设置窗口切换启用/禁用或排序后，主窗口欢迎页胶囊条即时响应
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => {
+    if (e.key === STORAGE_KEY) {
+      useAgentPreferences.setState(loadPrefs());
+    }
+  });
+}
+
 /** 按用户自定义顺序 > 已安装优先 > Codeg 默认优先级排序智能体列表 */
 export function sortProvidersByPreferences<T extends { id: string; name: string; installed: boolean }>(
   list: readonly T[],

@@ -56,7 +56,7 @@
   "app.terminateProcesses.terminate": "종료",
   "app.terminateProcesses.titleMany": "실행 중인 프로세스가 있습니다",
   "app.terminateProcesses.titleOne": "'{name}' 프로세스가 실행 중입니다",
-  "app.title.default": "TangWorks",
+  "app.title.default": "Ruito",
   "app.unsaved.body": "{project}에 저장되지 않은 변경 사항이 있는 {count, plural, other {파일이 #개}} 있습니다. 닫기 전에 저장하시겠습니까?",
   "app.unsaved.discard": "저장 안 함",
   "app.unsaved.save": "모두 저장",

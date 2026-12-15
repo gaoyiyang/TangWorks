@@ -178,6 +178,10 @@ pub struct DelegationTaskReport {
     pub child_conversation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// `"running"`, `"completed"`, `"failed"`, `"canceled"`, or `"unknown"`.
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,6 +190,90 @@ pub struct DelegationTaskReport {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_on: Option<DelegationBlockedOn>,
+}
+
+/// Optional parameters for `delegate_to_agent` controlling fresh-session spawning,
+/// named team member routing, custom title/role, and model override.
+#[derive(Clone, Debug, Default)]
+pub struct DelegationOptions {
+    pub working_dir: Option<std::path::PathBuf>,
+    /// When true, always create a fresh child sub-session instead of reusing an idle one.
+    pub new_session: bool,
+    /// Optional explicit child sub-session id to continue.
+    pub session_id: Option<String>,
+    /// Optional team member id (or exact name) to route to.
+    pub member_id: Option<String>,
+    /// Optional display name / title for the delegated sub-agent.
+    pub name: Option<String>,
+    /// Optional identity / role instructions for the delegated sub-agent.
+    pub role: Option<String>,
+    /// Optional model id override requested for the delegated sub-agent.
+    pub model: Option<String>,
+}
+
+/// One member in a session's manual/auto-managed multi-agent team.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTeamMember {
+    /// Stable member identifier (slug or generated id) used by the lead agent to route tasks.
+    pub id: String,
+    /// Human-readable display name (e.g. "调研者", "Backend Dev").
+    pub name: String,
+    /// Role / identity description and standing instructions for this sub-agent.
+    #[serde(default)]
+    pub role: String,
+    /// Target provider id (e.g. "pi", "claude-acp", "codex-acp").
+    pub agent_type: String,
+    /// Optional preferred model id override when spawning or continuing this member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub model: Option<String>,
+    /// Linked delegated sub-session task id, once this member has been invoked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub task_id: Option<String>,
+}
+
+/// Input payload for creating or updating one [`AgentTeamMember`] from the UI.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTeamMemberInput {
+    /// Existing member id when editing; omit or leave empty to create a new member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub role: String,
+    pub agent_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub model: Option<String>,
+}
+
+/// Per-session multi-agent team configuration. Must be enabled manually; when enabled,
+/// its roster is non-intrusively injected into the lead agent's wire prompt before the next user turn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTeam {
+    /// Whether team mode is manually enabled for this conversation.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Whether the lead agent may create new team members on demand via delegation.
+    #[serde(default = "default_true")]
+    pub allow_auto_create: bool,
+    /// Configured team members (manually added or created by the lead agent).
+    #[serde(default)]
+    pub members: Vec<AgentTeamMember>,
+    /// Monotonically incremented whenever the team roster or settings change.
+    #[serde(default)]
+    pub revision: u64,
+}
+
+impl Default for AgentTeam {
+    fn default() -> Self {
+        Self { enabled: false, allow_auto_create: true, members: Vec::new(), revision: 0 }
+    }
 }
 
 /// Request to create an interactive Ask side-conversation referencing an existing parent task.
@@ -311,6 +399,10 @@ pub struct AgentTask {
     #[serde(default, skip_serializing_if = "is_false")]
     #[specta(optional)]
     pub acp_connected: bool,
+    /// Per-session multi-agent team configuration (manually toggled, non-intrusively injected on next turn).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub team: Option<Box<AgentTeam>>,
 }
 
 #[allow(clippy::borrowed_box)]

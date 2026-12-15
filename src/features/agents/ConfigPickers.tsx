@@ -579,38 +579,50 @@ function ModelPicker({
               </p>
             )}
             {model.values.length > 0 || !modelRefresh ? (
-              <SelectListbox
-                aria-label={tx(model.name)}
-                value={modelValue}
-                options={configPickerOptions(model, pinnedModels, false)}
-                searchable
-                alignDetails
-                listClassName={styles.modelList}
-                onChoose={(v) => {
-                  onChange(model.id, v);
-                  setOpen(null);
-                }}
-                renderAction={(opt) => {
-                  const raw = model.values.find((v) => v.value === opt.value);
-                  if (!raw) return null;
-                  const pinned = pinnedModels.includes(raw.value);
-                  return (
-                    <>
-                      <CostBadge category={raw.costCategory} />
-                      <button
-                        type="button"
-                        className={clsx(styles.modelRowConfigure, pinned && styles.pinnedButton)}
-                        aria-label={pinned ? tx("Unpin model") : tx("Pin model")}
-                        aria-pressed={pinned}
-                        title={pinned ? tx("Unpin model") : tx("Pin model")}
-                        onClick={() => togglePinnedModel(raw.value)}
-                      >
-                        <Icon name="pin" size={12} />
-                      </button>
-                    </>
-                  );
-                }}
-              />
+              isProviderGroupedModels(model.values) ? (
+                <ProviderTreeModelList
+                  model={model}
+                  value={modelValue}
+                  pinnedModels={pinnedModels}
+                  onChoose={(v) => {
+                    onChange(model.id, v);
+                    setOpen(null);
+                  }}
+                />
+              ) : (
+                <SelectListbox
+                  aria-label={tx(model.name)}
+                  value={modelValue}
+                  options={configPickerOptions(model, pinnedModels, false)}
+                  searchable
+                  alignDetails
+                  listClassName={styles.modelList}
+                  onChoose={(v) => {
+                    onChange(model.id, v);
+                    setOpen(null);
+                  }}
+                  renderAction={(opt) => {
+                    const raw = model.values.find((v) => v.value === opt.value);
+                    if (!raw) return null;
+                    const pinned = pinnedModels.includes(raw.value);
+                    return (
+                      <>
+                        <CostBadge category={raw.costCategory} />
+                        <button
+                          type="button"
+                          className={clsx(styles.modelRowConfigure, pinned && styles.pinnedButton)}
+                          aria-label={pinned ? tx("Unpin model") : tx("Pin model")}
+                          aria-pressed={pinned}
+                          title={pinned ? tx("Unpin model") : tx("Pin model")}
+                          onClick={() => togglePinnedModel(raw.value)}
+                        >
+                          <Icon name="pin" size={12} />
+                        </button>
+                      </>
+                    );
+                  }}
+                />
+              )
             ) : (
               <p className={styles.catalogNote} role="status">
                 {modelRefresh?.refreshing ? <T>Loading models…</T> : <T>No models reported by this agent.</T>}
@@ -621,6 +633,204 @@ function ModelPicker({
         )}
       </Popup>
     </span>
+  );
+}
+
+/** 判断模型列表是否采用 `<provider>/<model>` 多供应商树形命名（如 TangWorker / OpenCode） */
+function isProviderGroupedModels(values: AgentConfigOption["values"]): boolean {
+  if (values.length === 0) return false;
+  let slashCount = 0;
+  for (const v of values) {
+    if (v.value.includes("/")) slashCount++;
+  }
+  return slashCount >= Math.ceil(values.length * 0.5);
+}
+
+interface ParsedModelNode {
+  raw: AgentConfigOption["values"][number];
+  providerId: string;
+  providerLabel: string;
+  modelLabel: string;
+  capBadges: string[];
+}
+
+function parseProviderModelNode(v: AgentConfigOption["values"][number]): ParsedModelNode {
+  const slash = v.value.indexOf("/");
+  const providerId = slash >= 0 ? v.value.slice(0, slash) : "default";
+  const tail = slash >= 0 ? v.value.slice(slash + 1) : v.value;
+  const prefix = slash >= 0 ? `${providerId}/` : "";
+  const modelLabel = v.name.startsWith(prefix) ? v.name.slice(prefix.length).trim() || tail : v.name || tail;
+
+  // 解析 TangWorker 传来的 `"DeepSeek · 128K · Image · Think"` 结构化摘要
+  let providerLabel = providerId;
+  let capBadges: string[] = [];
+  if (v.description) {
+    const segs = v.description
+      .split("·")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (segs.length >= 2) {
+      providerLabel = segs[0]!;
+      capBadges = segs.slice(1);
+    } else if (segs.length === 1 && segs[0] && segs[0].toLowerCase() === providerId.toLowerCase()) {
+      providerLabel = segs[0];
+    } else if (segs.length === 1 && segs[0]) {
+      providerLabel = segs[0];
+    }
+  }
+  return { raw: v, providerId, providerLabel, modelLabel, capBadges };
+}
+
+/** 供应商树结构模型选择器：按供应商节点折叠/展开，支持搜索、置顶与能力角标（上下文 / 图像 / 视频 / 思考） */
+function ProviderTreeModelList({
+  model,
+  value,
+  pinnedModels,
+  onChoose,
+}: {
+  model: AgentConfigOption;
+  value: string | null;
+  pinnedModels: readonly string[];
+  onChoose: (val: string) => void;
+}) {
+  const tx = useTx();
+  const [query, setQuery] = useState("");
+  const nodes = model.values.map(parseProviderModelNode);
+  const pinnedSet = new Set(pinnedModels);
+
+  // 按供应商聚合分组，保留原顺序
+  const groups: { id: string; label: string; items: ParsedModelNode[] }[] = [];
+  const groupMap = new Map<string, { id: string; label: string; items: ParsedModelNode[] }>();
+  for (const node of nodes) {
+    let g = groupMap.get(node.providerId);
+    if (!g) {
+      g = { id: node.providerId, label: node.providerLabel, items: [] };
+      groupMap.set(node.providerId, g);
+      groups.push(g);
+    }
+    g.items.push(node);
+  }
+
+  const activeProviderId = value && value.includes("/") ? value.slice(0, value.indexOf("/")) : groups[0]?.id;
+
+  // 默认展开策略：供应商数量 <= 4 时全展开，否则仅展开当前选中模型所在的供应商（避免过长列表刷屏）
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
+    const init: Record<string, boolean> = {};
+    const expandAll = groups.length <= 4;
+    for (const g of groups) {
+      init[g.id] = expandAll || g.id === activeProviderId;
+    }
+    return init;
+  });
+
+  const q = query.trim().toLowerCase();
+  const matches = (n: ParsedModelNode) =>
+    !q ||
+    n.modelLabel.toLowerCase().includes(q) ||
+    n.providerLabel.toLowerCase().includes(q) ||
+    n.raw.value.toLowerCase().includes(q) ||
+    n.capBadges.some((b) => b.toLowerCase().includes(q));
+
+  const pinnedItems = nodes.filter((n) => pinnedSet.has(n.raw.value) && matches(n));
+  const visibleGroups = groups.map((g) => ({ ...g, items: g.items.filter(matches) })).filter((g) => g.items.length > 0);
+
+  const toggleGroup = (id: string) => {
+    setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const renderCapBadge = (cap: string) => {
+    if (cap === "Image") return tx("Image");
+    if (cap === "Video") return tx("Video");
+    if (cap === "Think") return tx("Think");
+    return cap;
+  };
+
+  const renderLeaf = (node: ParsedModelNode, keyPrefix: string) => {
+    const selectedRow = node.raw.value === value;
+    const pinned = pinnedSet.has(node.raw.value);
+    return (
+      <div
+        key={`${keyPrefix}:${node.raw.value}`}
+        role="option"
+        aria-selected={selectedRow}
+        className={clsx(styles.treeModelRow, selectedRow && styles.treeModelRowSelected)}
+        onClick={() => onChoose(node.raw.value)}
+      >
+        <span className={styles.treeModelCheck}>{selectedRow ? <Icon name="checkmark" size={12} /> : null}</span>
+        <span className={styles.treeModelName} title={node.raw.value}>
+          {node.modelLabel}
+        </span>
+        <span className={styles.treeModelRight}>
+          {node.capBadges.map((cap) => (
+            <span key={cap} className={styles.treeCapBadge}>
+              {renderCapBadge(cap)}
+            </span>
+          ))}
+          <CostBadge category={node.raw.costCategory} />
+          <button
+            type="button"
+            className={clsx(styles.modelRowConfigure, pinned && styles.pinnedButton)}
+            aria-label={pinned ? tx("Unpin model") : tx("Pin model")}
+            aria-pressed={pinned}
+            title={pinned ? tx("Unpin model") : tx("Pin model")}
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePinnedModel(node.raw.value);
+            }}
+          >
+            <Icon name="pin" size={12} />
+          </button>
+        </span>
+      </div>
+    );
+  };
+
+  return (
+    <div className={styles.providerTreeWrap} role="listbox" aria-label={tx(model.name)}>
+      <div className={styles.providerTreeSearchWrap}>
+        <Icon name="search" size={13} className={styles.providerTreeSearchIcon} />
+        <input
+          type="text"
+          className={styles.providerTreeSearch}
+          value={query}
+          placeholder={tx("Search provider or model…")}
+          autoFocus
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </div>
+
+      <div className={styles.providerTreeBody}>
+        {pinnedItems.length > 0 && (
+          <div className={styles.treeGroup}>
+            <div className={styles.treePinnedTitle}>{tx("Pinned")}</div>
+            {pinnedItems.map((n) => renderLeaf(n, "pin"))}
+          </div>
+        )}
+
+        {visibleGroups.length === 0 ? (
+          <p className={styles.catalogNote}>{tx("No matching models")}</p>
+        ) : (
+          visibleGroups.map((g) => {
+            const isOpen = q.length > 0 || expanded[g.id] === true;
+            return (
+              <div key={g.id} className={styles.treeGroup}>
+                <button
+                  type="button"
+                  className={styles.treeGroupHeader}
+                  aria-expanded={isOpen}
+                  onClick={() => toggleGroup(g.id)}
+                >
+                  <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={12} />
+                  <span className={styles.treeGroupName}>{g.label}</span>
+                  <span className={styles.treeGroupCount}>{g.items.length}</span>
+                </button>
+                {isOpen && <div className={styles.treeGroupChildren}>{g.items.map((n) => renderLeaf(n, g.id))}</div>}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
   );
 }
 

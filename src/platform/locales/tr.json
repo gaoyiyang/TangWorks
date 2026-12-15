@@ -59,7 +59,7 @@
   "app.terminateProcesses.terminate": "Sonlandır",
   "app.terminateProcesses.titleMany": "Çalışan İşlemler Var",
   "app.terminateProcesses.titleOne": "'{name}' İşlemi Çalışıyor",
-  "app.title.default": "TangWorks",
+  "app.title.default": "Ruito",
   "app.unsaved.body": "{project} projesinde {count, plural, one {# dosyada} other {# dosyada}} kaydedilmemiş değişiklik var. Kapatmadan önce kaydedilsin mi?",
   "app.unsaved.discard": "Kaydetme",
   "app.unsaved.fileBody": "{name} dosyasında kaydedilmemiş değişiklikler var. Kapatmadan önce kaydedilsin mi?",

@@ -59,7 +59,7 @@
   "app.terminateProcesses.terminate": "Завершить",
   "app.terminateProcesses.titleMany": "Процессы выполняются",
   "app.terminateProcesses.titleOne": "Процесс «{name}» выполняется",
-  "app.title.default": "TangWorks",
+  "app.title.default": "Ruito",
   "app.unsaved.body": "{count, plural, one {# файл содержит} few {# файла содержат} many {# файлов содержат} other {# файла содержат}} несохранённые изменения в {project}. Сохранить перед закрытием?",
   "app.unsaved.discard": "Не сохранять",
   "app.unsaved.fileBody": "Файл {name} содержит несохранённые изменения. Сохранить его перед закрытием?",

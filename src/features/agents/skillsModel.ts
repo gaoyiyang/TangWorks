@@ -30,6 +30,7 @@ export interface SkillsBackend {
     request: RequestId,
   ): Promise<RemoteSkillPreview>;
   install?(input: InstallRemoteSkillRequest, request: RequestId): Promise<AgentSkillState[]>;
+  importLocal?(sourcePath: string, scope: McpScope, overwrite: boolean): Promise<AgentSkillState[]>;
 }
 
 export const defaultSkillsBackend: SkillsBackend = {
@@ -39,12 +40,13 @@ export const defaultSkillsBackend: SkillsBackend = {
   preview: (owner, repo, gitRef, subpath, request) =>
     call(commands.agentSkillsPreview(owner, repo, gitRef, subpath, request)),
   install: (input, request) => call(commands.agentSkillsInstall(input, request)),
+  importLocal: (sourcePath, scope, overwrite) => call(commands.agentSkillsImportLocal(sourcePath, scope, overwrite)),
 };
 
 /** Which folder family a skill came from, with the paths it is discovered in. */
 export const SKILL_SOURCE_GROUPS: Record<AgentSkillSource, { label: string; paths: string; agent: string | null }> = {
-  workspace: { label: "Workspace", paths: ".agents/skills · .tangworks/skills", agent: null },
-  user: { label: "User", paths: "~/.agents/skills", agent: null },
+  workspace: { label: "Workspace", paths: ".agents/skills · .tangworks/skills · .omp/skills", agent: null },
+  user: { label: "User", paths: "~/.agents/skills · ~/.omp/agent/skills", agent: null },
   plugin: { label: "Plugins", paths: "[[contributes.skills]]", agent: null },
   claudeWorkspace: { label: "Claude Code", paths: ".claude/skills", agent: "claude" },
   claudeUser: { label: "Claude Code", paths: "~/.claude/skills", agent: "claude" },

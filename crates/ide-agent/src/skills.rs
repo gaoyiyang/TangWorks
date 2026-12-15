@@ -244,6 +244,9 @@ const MAX_SKILL_DESCRIPTION: usize = 1024;
 const WORKSPACE_ROOTS: &[(&str, AgentSkillSource)] = &[
     (".agents/skills", AgentSkillSource::Workspace),
     (".tangworks/skills", AgentSkillSource::Workspace),
+    (".openidea/skills", AgentSkillSource::Workspace),
+    (".omp/skills", AgentSkillSource::Workspace),
+    (".pi/skills", AgentSkillSource::Workspace),
     (".claude/skills", AgentSkillSource::ClaudeWorkspace),
     (".github/skills", AgentSkillSource::GithubWorkspace),
     (".codex/skills", AgentSkillSource::CodexWorkspace),
@@ -253,6 +256,8 @@ const WORKSPACE_ROOTS: &[(&str, AgentSkillSource)] = &[
 /// The home folders skills are discovered in, by the source they report.
 const HOME_ROOTS: &[(&str, AgentSkillSource)] = &[
     (".agents/skills", AgentSkillSource::User),
+    (".omp/agent/skills", AgentSkillSource::User),
+    (".pi/agent/skills", AgentSkillSource::User),
     (".claude/skills", AgentSkillSource::ClaudeUser),
     (".copilot/skills", AgentSkillSource::CopilotUser),
     (".codex/skills", AgentSkillSource::CodexUser),
@@ -584,6 +589,20 @@ pub fn resolve(
     out
 }
 
+/// TangWorker 原生技能条目：通过 `_meta.openidea.skills.tangworkerSkills` 下发给 TangWorker 运行时，
+/// 用于注入渐进式系统提示词目录并支持 `/skill-name` 斜杠命令展开。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TangWorkerSkill {
+    pub name: String,
+    pub description: String,
+    pub path: String,
+    pub mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    pub user_invocable: bool,
+}
+
 /// What one CLI session receives for its active skills. Sent to the shims in
 /// `session/new`'s `_meta.openidea.skills`, so each driver applies its own fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -607,6 +626,9 @@ pub struct Delivery {
     /// Codex: `skills.config` entries turning skills off by path.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub codex_off: Vec<(String, String)>,
+    /// TangWorker: 直接传递解析后的可用技能清单（无需额外拷贝 farm 目录）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tangworker_skills: Vec<TangWorkerSkill>,
 }
 
 /// Stages the skills a session of `provider` runs with into `farm` — linking (copying on
@@ -628,6 +650,29 @@ pub fn stage(
 ) -> std::io::Result<Delivery> {
     let mut out = Delivery::default();
     let cwd = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    // TangWorker 直接接收已解析的技能元数据与 SKILL.md 绝对路径，无需在磁盘构建中转 farm
+    if provider == "tangworker" {
+        for state in states {
+            let path = state.skill.path.0.as_path();
+            if file_name(path).as_deref() == Some("skills") && !state.skill.valid {
+                continue;
+            }
+            let mode = match state.mode {
+                AgentSkillMode::Auto => "auto",
+                AgentSkillMode::SlashOnly => "slashOnly",
+                AgentSkillMode::Off => continue,
+            };
+            out.tangworker_skills.push(TangWorkerSkill {
+                name: state.skill.name.clone(),
+                description: state.skill.description.clone(),
+                path: codex_skill_md_path(path),
+                mode: mode.to_owned(),
+                hint: state.skill.hint.clone(),
+                user_invocable: state.skill.user_invocable,
+            });
+        }
+        return Ok(out);
+    }
     // Only the native drivers take the farm, each its own tree; `provider` is their key
     // (`claude`, `copilot`, `codex`), anything else (an ACP agent) gets the `/` menu filter.
     let (claude_tree, copilot_tree, codex_tree) = match provider {
@@ -815,6 +860,176 @@ fn copy_dir_all(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn copy_dir_all_portable(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)?.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str == ".git" || name_str == "node_modules" || name_str == "target" {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        // 忽略目录外逃逸的符号链接，防止本地导入携带危险链接
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let dest = to.join(&name);
+        if meta.is_dir() {
+            copy_dir_all_portable(&path, &dest)?;
+        } else if meta.is_file() {
+            std::fs::copy(&path, &dest)?;
+        }
+    }
+    Ok(())
+}
+
+/// 将任意名称规范化为合法的 skill 文件夹名（1..=64 位小写字母、数字或连字符）。
+fn sanitize_skill_folder_name(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if (ch == '-' || ch == '_' || ch == ' ' || ch == '.') && !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+        if out.len() >= 64 {
+            break;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// 从本地文件夹或 `SKILL.md` / `.md` 文件一键导入技能到目标根目录（`~/.agents/skills` 或 `<workspace>/.agents/skills`）。
+///
+/// 支持三种常见来源：
+///  1. 单个包含 `SKILL.md` 的技能目录（或直接指向该 `SKILL.md` 文件）
+///  2. 包含多个 `<name>/SKILL.md`（或 `<category>/<name>/SKILL.md`）子目录的技能集合目录
+///  3. 独立的 `.md` 提示词文件（自动封装为 `<stem>/SKILL.md` 并补全 frontmatter）
+pub fn import_local_skill(source_path: &Path, target_root: &Path, overwrite: bool) -> Result<Vec<String>, String> {
+    let source = dunce::canonicalize(source_path)
+        .map_err(|e| format!("Skill source `{}` not found: {e}", source_path.display()))?;
+    std::fs::create_dir_all(target_root)
+        .map_err(|e| format!("Could not prepare skills folder `{}`: {e}", target_root.display()))?;
+
+    // 情况 1：用户直接选择了文件（SKILL.md 或普通 .md）
+    if source.is_file() {
+        let fname = file_name(&source).unwrap_or_default();
+        if fname.eq_ignore_ascii_case("SKILL.md") {
+            let parent = source.parent().ok_or_else(|| "SKILL.md has no parent folder".to_owned())?;
+            return import_single_skill_dir(parent, target_root, overwrite).map(|name| vec![name]);
+        }
+        if fname.to_ascii_lowercase().ends_with(".md") {
+            let text =
+                std::fs::read_to_string(&source).map_err(|e| format!("Could not read `{}`: {e}", source.display()))?;
+            let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("imported-skill");
+            let meta = Frontmatter::parse(&text);
+            let raw_name = meta.get("name").filter(|n| !n.is_empty()).unwrap_or(stem);
+            let folder = sanitize_skill_folder_name(raw_name)
+                .ok_or_else(|| format!("Invalid skill name derived from `{fname}`"))?;
+            let dest_dir = target_root.join(&folder);
+            if dest_dir.exists() {
+                if !overwrite {
+                    return Err(format!("Skill `{folder}` already exists in `{}`", target_root.display()));
+                }
+                std::fs::remove_dir_all(&dest_dir)
+                    .map_err(|e| format!("Could not replace `{}`: {e}", dest_dir.display()))?;
+            }
+            std::fs::create_dir_all(&dest_dir)
+                .map_err(|e| format!("Could not create `{}`: {e}", dest_dir.display()))?;
+            let content = if text.trim_start().starts_with("---") {
+                text
+            } else {
+                let first_line = text
+                    .lines()
+                    .map(|l| l.trim().trim_start_matches('#').trim())
+                    .find(|l| !l.is_empty())
+                    .unwrap_or(&folder);
+                format!("---\nname: {folder}\ndescription: {}\n---\n\n{text}", first_line.replace('\n', " "))
+            };
+            std::fs::write(dest_dir.join("SKILL.md"), content).map_err(|e| format!("Could not write SKILL.md: {e}"))?;
+            return Ok(vec![folder]);
+        }
+        return Err("Select a skill folder or a SKILL.md / .md file to import".to_owned());
+    }
+
+    if !source.is_dir() {
+        return Err(format!("`{}` is neither a file nor a folder", source.display()));
+    }
+
+    // 情况 2：目录本身就是一个技能（直接含 SKILL.md）
+    if source.join("SKILL.md").is_file() {
+        return import_single_skill_dir(&source, target_root, overwrite).map(|name| vec![name]);
+    }
+
+    // 情况 3：父目录下包含一个或多个 `<skill>/SKILL.md` 或 `<category>/<skill>/SKILL.md`
+    let mut dirs_to_import = Vec::new();
+    for child in sorted(&source) {
+        if !child.is_dir() {
+            continue;
+        }
+        if child.join("SKILL.md").is_file() {
+            dirs_to_import.push(child);
+            continue;
+        }
+        for grand in sorted(&child) {
+            if grand.is_dir() && grand.join("SKILL.md").is_file() {
+                dirs_to_import.push(grand);
+            }
+        }
+    }
+    if dirs_to_import.is_empty() {
+        return Err(format!("No SKILL.md found inside `{}`", source.display()));
+    }
+
+    let mut imported = Vec::new();
+    for dir in dirs_to_import {
+        match import_single_skill_dir(&dir, target_root, overwrite) {
+            Ok(name) => imported.push(name),
+            Err(_) if !overwrite => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    if imported.is_empty() {
+        return Err("All skills in the selected folder already exist (enable Overwrite to replace them)".to_owned());
+    }
+    Ok(imported)
+}
+
+fn import_single_skill_dir(skill_dir: &Path, target_root: &Path, overwrite: bool) -> Result<String, String> {
+    let skill_md = skill_dir.join("SKILL.md");
+    let text =
+        std::fs::read_to_string(&skill_md).map_err(|e| format!("Could not read `{}`: {e}", skill_md.display()))?;
+    let meta = Frontmatter::parse(&text);
+    let fallback_folder = file_name(skill_dir).unwrap_or_else(|| "imported-skill".to_owned());
+    let raw_name = meta.get("name").filter(|n| !n.is_empty()).unwrap_or(&fallback_folder);
+    let folder = sanitize_skill_folder_name(raw_name).ok_or_else(|| format!("Invalid skill name `{raw_name}`"))?;
+    let dest = target_root.join(&folder);
+    let target_canon = dunce::canonicalize(target_root).unwrap_or_else(|_| target_root.to_path_buf());
+    let src_canon = dunce::canonicalize(skill_dir).unwrap_or_else(|_| skill_dir.to_path_buf());
+    // 防止把目录复制到自身
+    if dest == src_canon || dunce::canonicalize(&dest).ok().as_deref() == Some(src_canon.as_path()) {
+        return Ok(folder);
+    }
+    if !target_canon.join(&folder).starts_with(&target_canon) {
+        return Err(format!("Refusing to write outside `{}`", target_root.display()));
+    }
+    if dest.exists() {
+        if !overwrite {
+            return Err(format!("Skill `{folder}` already exists"));
+        }
+        std::fs::remove_dir_all(&dest).map_err(|e| format!("Could not replace existing skill `{folder}`: {e}"))?;
+    }
+    copy_dir_all_portable(skill_dir, &dest).map_err(|e| format!("Could not copy skill `{folder}`: {e}"))?;
+    Ok(folder)
 }
 
 /// Removes a task's farm (task deleted or archived); missing is fine.
@@ -1479,5 +1694,38 @@ mod tests {
         let _ = stage(&farm, "copilot", &states, &ws, None).unwrap();
         let staged_md = std::fs::read_to_string(farm.join("copilot/verify-ux/SKILL.md")).unwrap();
         assert_eq!(staged_md, raw_md);
+    }
+
+    #[test]
+    fn tangworker_stage_emits_active_skills_and_local_import_works() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let src_pack = root.join("external-pack");
+        write(
+            &src_pack.join("tdd/SKILL.md"),
+            "---\nname: tdd\ndescription: Test driven workflow\n---\nWrite tests first.\n",
+        );
+        write(
+            &src_pack.join("release/SKILL.md"),
+            "---\nname: release\ndescription: Release checklist\ndisable-model-invocation: true\n---\nTag and publish.\n",
+        );
+
+        let target_root = root.join("home/.agents/skills");
+        let imported = import_local_skill(&src_pack, &target_root, false).unwrap();
+        assert_eq!(imported, ["release", "tdd"]);
+        assert!(target_root.join("tdd/SKILL.md").is_file());
+        assert!(target_root.join("release/SKILL.md").is_file());
+
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let found = discover_skills(&ws, Some(&root.join("home")));
+        let states = resolve(found, None, &BTreeMap::new(), &BTreeMap::new(), true);
+        let delivery = stage(&root.join("farm"), "tangworker", &states, &ws, Some(&root.join("home"))).unwrap();
+        assert_eq!(delivery.tangworker_skills.len(), 2);
+        let tdd = delivery.tangworker_skills.iter().find(|s| s.name == "tdd").unwrap();
+        assert_eq!(tdd.mode, "auto");
+        assert!(tdd.path.ends_with("SKILL.md"));
+        let rel = delivery.tangworker_skills.iter().find(|s| s.name == "release").unwrap();
+        assert_eq!(rel.mode, "slashOnly");
     }
 }

@@ -9,7 +9,9 @@
 
 use crate::Host;
 use crate::mcp::sessions;
-use ide_agent::{AgentManager, AgentQuestion, AgentQuestionOption, McpCallerSession};
+use ide_agent::{
+    AgentManager, AgentQuestion, AgentQuestionOption, AgentTeamMemberInput, DelegationOptions, McpCallerSession,
+};
 use ide_core::{CancellationToken, IdeError};
 use ide_mcp::{Tool, ToolCallError};
 use serde_json::{Value, json};
@@ -44,16 +46,17 @@ pub(super) fn tools_for_session(host: &Host, caller: &McpCallerSession, manager:
             out.push(Tool {
                 name: "delegate_to_agent".into(),
                 description: "Hand a self-contained sub-task to another local agent, running in its own asynchronous \
-                    sub-session. Returns `{ task_id, child_conversation_id, status: \"running\" }` immediately — \
-                    collect results with `get_delegation_status`, stop with `cancel_delegation`, or resume an \
+                    sub-session. Returns `{ task_id, child_conversation_id, agent_type, member_id, name, status: \"running\" }` \
+                    immediately — collect results with `get_delegation_status`, stop with `cancel_delegation`, or resume an \
                     interrupted task with `resume_delegation`. Children keep running across parent turn ends. \
-                    A new call for an agent whose previous sub-session in this conversation is idle continues \
-                    that session (same `task_id`, same sidebar row) instead of starting another one. \
+                    Pass `member_id` to route to a configured Agent Team member (reusing its dedicated sub-session, role, \
+                    and model). Pass `new_session: true` to force a brand-new sub-session instead of reusing an idle one, \
+                    and optionally supply `name`, `role`, and `model` to configure the sub-agent. \
                     The child cannot see this chat, so `task` must include all required context."
                     .into(),
                 input_schema: json!({
                     "type": "object",
-                    "required": ["agent_type", "task"],
+                    "required": ["task"],
                     "properties": {
                         "agent_type": agent_type_schema,
                         "task": {
@@ -63,6 +66,68 @@ pub(super) fn tools_for_session(host: &Host, caller: &McpCallerSession, manager:
                         "working_dir": {
                             "type": "string",
                             "description": "Optional absolute directory path to run in. Defaults to this session's directory."
+                        },
+                        "new_session": {
+                            "type": "boolean",
+                            "description": "When true, always create a brand-new child sub-session instead of reusing an idle one."
+                        },
+                        "session_id": {
+                            "type": "string",
+                            "description": "Optional existing delegated sub-session id to continue explicitly."
+                        },
+                        "member_id": {
+                            "type": "string",
+                            "description": "Optional Agent Team member id (or exact name) to route this task to. Automatically inherits that member's agent_type, role, model, and dedicated sub-session."
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "Optional display name / title for this sub-agent (e.g. 'Researcher', 'Backend Dev')."
+                        },
+                        "role": {
+                            "type": "string",
+                            "description": "Optional identity and standing instructions prepended to the sub-agent's initial prompt."
+                        },
+                        "model": {
+                            "type": "string",
+                            "description": "Optional model id override requested for this sub-agent (e.g. 'minimax-m4')."
+                        }
+                    }
+                }),
+                output_schema: None,
+                read_only: false,
+                destructive: false,
+            });
+
+            out.push(Tool {
+                name: "manage_team_member".into(),
+                description: "Add, update, or remove a member in this conversation's Agent Team roster. \
+                    Only permitted when Agent Team mode is enabled and auto-creation is allowed by the user."
+                    .into(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["action"],
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["upsert", "remove"],
+                            "description": "Whether to add/update a member ('upsert') or delete one ('remove')."
+                        },
+                        "member_id": {
+                            "type": "string",
+                            "description": "Existing member id (required for 'remove', optional for 'upsert' to edit an existing member)."
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "Display name of the sub-agent (required for 'upsert')."
+                        },
+                        "role": {
+                            "type": "string",
+                            "description": "Identity / responsibilities / standing instructions for this sub-agent."
+                        },
+                        "agent_type": agent_type_schema,
+                        "model": {
+                            "type": "string",
+                            "description": "Optional model id override for this member."
                         }
                     }
                 }),
@@ -244,16 +309,61 @@ pub(super) fn call_tool(
 
     match name {
         "delegate_to_agent" if collab.delegation_enabled && !caller.host_tools_agent => Some(run_async(host, async {
-            let agent_type = req_str(&args, "agent_type")?;
+            let agent_type = args.get("agent_type").and_then(Value::as_str).map(str::trim).unwrap_or("").to_owned();
             let task = req_str(&args, "task")?;
-            let working_dir = args
-                .get("working_dir")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from);
-            let report = manager.start_delegation(caller, agent_type, task, working_dir).await?;
+            let opt_str = |key: &str| {
+                args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+            };
+            let opts = DelegationOptions {
+                working_dir: opt_str("working_dir").map(PathBuf::from),
+                new_session: args.get("new_session").and_then(Value::as_bool).unwrap_or(false),
+                session_id: opt_str("session_id"),
+                member_id: opt_str("member_id"),
+                name: opt_str("name"),
+                role: opt_str("role"),
+                model: opt_str("model"),
+            };
+            let report = manager.start_delegation(caller, agent_type, task, opts).await?;
             to_json_string(&report)
+        })),
+        "manage_team_member" if collab.delegation_enabled && !caller.host_tools_agent => Some(run_async(host, async {
+            let parent_task = manager
+                .list_tasks()
+                .into_iter()
+                .find(|t| t.id == caller.task_id)
+                .ok_or_else(|| IdeError::not_found("calling conversation not found"))?;
+            let team = parent_task
+                .team
+                .as_deref()
+                .filter(|t| t.enabled)
+                .ok_or_else(|| IdeError::invalid("Agent Team mode is not enabled for this conversation"))?;
+            if !team.allow_auto_create {
+                return Err(IdeError::invalid(
+                    "auto-creating or modifying team members by the lead agent is disabled by the user",
+                ));
+            }
+            let action = req_str(&args, "action")?;
+            let opt_str = |key: &str| {
+                args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+            };
+            let updated = match action.as_str() {
+                "upsert" => {
+                    let input = AgentTeamMemberInput {
+                        id: opt_str("member_id"),
+                        name: req_str(&args, "name")?,
+                        role: opt_str("role").unwrap_or_default(),
+                        agent_type: req_str(&args, "agent_type")?,
+                        model: opt_str("model"),
+                    };
+                    manager.upsert_team_member(&caller.task_id, input)?
+                }
+                "remove" => {
+                    let member_id = req_str(&args, "member_id")?;
+                    manager.remove_team_member(&caller.task_id, &member_id)?
+                }
+                other => return Err(IdeError::invalid(format!("unsupported action `{other}`"))),
+            };
+            to_json_string(&updated.team)
         })),
         "get_delegation_status" if collab.delegation_enabled && !caller.host_tools_agent => {
             Some(run_async(host, async {

@@ -3,7 +3,7 @@
  * extends a word or paragraph at the end of a message past its unselectable footer, into the next
  * message.
  */
-export function clampSelectionToRow(selection: Selection | null, row: Element) {
+export function clampSelectionToRow(selection: Selection | null, row: Element, scroller?: HTMLElement | null) {
   if (!selection?.rangeCount) return;
   const range = selection.getRangeAt(0);
   const startInside = row.contains(range.startContainer);
@@ -19,8 +19,15 @@ export function clampSelectionToRow(selection: Selection | null, row: Element) {
   const [startNode, startOffset] = startInside ? [range.startContainer, range.startOffset] : [first, 0];
   const [endNode, endOffset] = endInside ? [range.endContainer, range.endOffset] : [last, last.length];
   const backward = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
+  // WebView2 / Chromium 在调用 setBaseAndExtent 重设选区边界时可能自动把容器往上滚动，
+  // 这里同步保存并在重设后恢复 scrollTop，避免双击最后一条消息时页面突然跳滚。
+  const scrollHost = scroller ?? row.closest<HTMLElement>("[data-selection-scope]");
+  const prevTop = scrollHost?.scrollTop;
   if (backward) selection.setBaseAndExtent(endNode, endOffset, startNode, startOffset);
   else selection.setBaseAndExtent(startNode, startOffset, endNode, endOffset);
+  if (scrollHost && prevTop !== undefined && scrollHost.scrollTop !== prevTop) {
+    scrollHost.scrollTop = prevTop;
+  }
 }
 
 function selectableTexts(row: Element): Text[] {

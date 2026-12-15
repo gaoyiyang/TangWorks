@@ -19,7 +19,7 @@
   const isDebugBoot =
     window.location.protocol === "http:" &&
     (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
-  const brandName = `${zh ? "锐唐阁" : "TangWorks"}${isDebugBoot ? "-DEBUG" : ""}`;
+  const brandName = `Ruito${isDebugBoot ? "-DEBUG" : ""}`;
   if (zh || isDebugBoot) {
     document.title = brandName;
     const syncWordmark = () => {
@@ -227,7 +227,10 @@ try {
   // A built-in palette theme (TangWorks, Solarized, One) over its light / dark base (tokens.css).
   if (typeof last?.colorTheme === "string" && /^[a-z][a-z0-9-]*$/.test(last.colorTheme))
     root.dataset.colorTheme = last.colorTheme;
-  else if (!last?.theme) root.dataset.colorTheme = "tangworks-light";
+  else if (!last?.theme) {
+    root.dataset.theme = "dark";
+    root.dataset.colorTheme = "tangworks-dark";
+  }
   // A plugin theme's stylesheet (plugins/bridge.ts), so the workbench doesn't
   // show the built-in theme until the plugin host answers.
   const plugin = JSON.parse(localStorage.getItem("openidea.pluginTheme") ?? "null");

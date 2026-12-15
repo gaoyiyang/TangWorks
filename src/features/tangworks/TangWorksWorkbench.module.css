@@ -2631,3 +2631,16 @@
   background: var(--bg-tree-hover);
   border-color: var(--accent);
 }
+
+/* 重命名会话弹窗主体：对齐标题栏与底部按钮区的左右边距，并让输入框满宽舒展 */
+.renameDialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4) var(--space-1);
+}
+
+.renameDialogInput {
+  width: 100%;
+  box-sizing: border-box;
+}

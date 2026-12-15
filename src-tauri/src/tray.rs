@@ -53,8 +53,8 @@ fn is_zh_locale(app: &AppHandle) -> bool {
 /// 安装系统托盘图标与右键菜单。
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let zh = is_zh_locale(app);
-    let show_label = if zh { "打开锐唐阁" } else { "Show TangWorks" };
-    let quit_label = if zh { "退出锐唐阁" } else { "Quit TangWorks" };
+    let show_label = if zh { "打开 Ruito" } else { "Show Ruito" };
+    let quit_label = if zh { "退出 Ruito" } else { "Quit Ruito" };
 
     let show_item = MenuItem::with_id(app, TRAY_MENU_ID_SHOW, show_label, true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;

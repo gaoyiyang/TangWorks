@@ -67,7 +67,7 @@
   "app.terminateProcesses.terminate": "终止",
   "app.terminateProcesses.titleMany": "有进程正在运行",
   "app.terminateProcesses.titleOne": "进程“{name}”正在运行",
-  "app.title.default": "锐唐阁",
+  "app.title.default": "Ruito",
   "app.unsaved.body": "{project} 中有 {count} 个文件尚未保存。关闭前是否保存？",
   "app.unsaved.discard": "不保存",
   "app.unsaved.fileBody": "{name} 尚未保存。关闭前是否保存？",

@@ -11,12 +11,12 @@ use ide_agent::{
     AgentMemoryEntryPolicy, AgentMemoryMode, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog,
     AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider,
     AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState,
-    AgentStatus, AgentTask, AskSessionRequest, AutoMemoryMode, AutomationRun, AutomationRunsPage, AutomationSnapshot,
-    AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput, CreateSessionScheduleInput,
-    CustomAgentInput, ExternalSession, InstallAgentPluginRequest, InstallRemoteSkillRequest, Isolation, LoginLaunch,
-    McpExternalSource, McpImportSelection, McpProbeResult, McpScope, McpServer, McpServerInput, McpTransport,
-    NewAgentTask, PromoteAgentMemoryInput, QuickMessage, RemoteSkillBrowseResult, RemoteSkillPreview,
-    SaveAutomationInput, SessionSchedule, SessionSearchHit, SkillsPolicy,
+    AgentStatus, AgentTask, AgentTeamMemberInput, AskSessionRequest, AutoMemoryMode, AutomationRun, AutomationRunsPage,
+    AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput,
+    CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
+    InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult, McpScope,
+    McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput, QuickMessage,
+    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionSchedule, SessionSearchHit, SkillsPolicy,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -1294,6 +1294,75 @@ pub async fn agent_quick_messages_save(host: &Host, items: Vec<QuickMessage>) ->
     ide_agent::workbench_db::load_quick_messages(&host.config_dir).await.map_err(IdeError::internal)
 }
 
+/// Enables or disables Agent Team mode for a session (and optionally whether the lead agent may
+/// create new team members on demand).
+#[command(trust = trusted)]
+pub fn agent_team_set_enabled(
+    host: &Host,
+    window: &str,
+    task: String,
+    enabled: bool,
+    allow_auto_create: Option<bool>,
+) -> IdeResult<AgentTask> {
+    if let Some(mgr) = host.automations.authorized_local_manager(host, window, &task, false)? {
+        return mgr.set_team_settings(&task, enabled, allow_auto_create);
+    }
+    if let Ok(proj) = host.project(window)
+        && proj.agents.has_task(&task)
+    {
+        return proj.agents.set_team_settings(&task, enabled, allow_auto_create);
+    }
+    for proj in host.projects() {
+        if proj.agents.has_task(&task) {
+            return proj.agents.set_team_settings(&task, enabled, allow_auto_create);
+        }
+    }
+    host.project(window)?.agents.set_team_settings(&task, enabled, allow_auto_create)
+}
+
+/// Adds or updates a member in a session's Agent Team roster.
+#[command(trust = trusted)]
+pub fn agent_team_upsert_member(
+    host: &Host,
+    window: &str,
+    task: String,
+    member: AgentTeamMemberInput,
+) -> IdeResult<AgentTask> {
+    if let Some(mgr) = host.automations.authorized_local_manager(host, window, &task, false)? {
+        return mgr.upsert_team_member(&task, member);
+    }
+    if let Ok(proj) = host.project(window)
+        && proj.agents.has_task(&task)
+    {
+        return proj.agents.upsert_team_member(&task, member);
+    }
+    for proj in host.projects() {
+        if proj.agents.has_task(&task) {
+            return proj.agents.upsert_team_member(&task, member);
+        }
+    }
+    host.project(window)?.agents.upsert_team_member(&task, member)
+}
+
+/// Removes a member from a session's Agent Team roster.
+#[command(trust = trusted)]
+pub fn agent_team_remove_member(host: &Host, window: &str, task: String, member_id: String) -> IdeResult<AgentTask> {
+    if let Some(mgr) = host.automations.authorized_local_manager(host, window, &task, false)? {
+        return mgr.remove_team_member(&task, &member_id);
+    }
+    if let Ok(proj) = host.project(window)
+        && proj.agents.has_task(&task)
+    {
+        return proj.agents.remove_team_member(&task, &member_id);
+    }
+    for proj in host.projects() {
+        if proj.agents.has_task(&task) {
+            return proj.agents.remove_team_member(&task, &member_id);
+        }
+    }
+    host.project(window)?.agents.remove_team_member(&task, &member_id)
+}
+
 #[command(trust = trusted)]
 pub fn agent_rename(host: &Host, window: &str, task: String, title: String) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
@@ -2086,6 +2155,49 @@ pub async fn agent_skills_install(
     .await;
     host.end_request(request);
     res?;
+
+    let event = IdeEvent::SettingsChanged { key: "agents.skills".into() };
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        p.sink.emit(event.clone());
+    }
+
+    let policy = host_skills_policy(host, project.as_deref());
+    let plug_policy = host_plugins_policy(host, project.as_deref());
+    let secrets = host.agent_secrets.clone();
+    blocking(move || Ok(resolve_skills_with_host_plugins(&policy, &plug_policy, home.as_deref(), Some(&*secrets))))
+        .await
+}
+
+/// 从本地文件夹或 `SKILL.md` / `.md` 文件导入技能到 `~/.agents/skills`（User）或 `<workspace>/.agents/skills`（Workspace）。
+#[command(trust = always)]
+pub async fn agent_skills_import_local(
+    host: &Host,
+    window: &str,
+    source_path: String,
+    scope: McpScope,
+    overwrite: bool,
+) -> IdeResult<Vec<AgentSkillState>> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    if scope == McpScope::Workspace {
+        host.require_trust(window)?;
+    }
+    let home = dirs::home_dir();
+    let target_root = match scope {
+        McpScope::User => home
+            .as_ref()
+            .map(|h| h.join(".agents").join("skills"))
+            .ok_or_else(|| IdeError::invalid("Could not determine home directory for user skills"))?,
+        McpScope::Workspace => project
+            .as_ref()
+            .map(|p| p.root.join(".agents").join("skills"))
+            .ok_or_else(|| IdeError::invalid("Open a project to import workspace skills"))?,
+    };
+    let source = std::path::PathBuf::from(source_path.trim());
+    blocking(move || {
+        ide_agent::skills::import_local_skill(&source, &target_root, overwrite).map_err(IdeError::invalid)
+    })
+    .await?;
 
     let event = IdeEvent::SettingsChanged { key: "agents.skills".into() };
     for p in host.projects() {
@@ -2913,7 +3025,18 @@ pub async fn agent_automation_save(
         let validated = match &project {
             Some(p) => {
                 p.require_trust()?;
-                validate_project_root(&p.root, Some(&root.0))?
+                // 工作台窗口（tangworks-chats）承载本机所有纳管项目与已信任项目的自动化计划，
+                // 编辑或新建跨项目计划时允许通过工作台纳管目录校验或已信任项目校验。
+                if is_workbench_chat_root(&p.root)
+                    && root.0.is_absolute()
+                    && let Ok(canon) = dunce::canonicalize(&root.0)
+                    && (super::workbench::is_workbench_root(&host.config_dir, &canon)
+                        || host.trust.window_trusted(&canon).unwrap_or(false))
+                {
+                    canon
+                } else {
+                    validate_project_root_with_workbench(&p.root, &host.config_dir, Some(&root.0))?
+                }
             }
             None => {
                 if !host.trust.window_trusted(&root.0)? {
@@ -3475,6 +3598,7 @@ ide_command::domain!(
     agent_save_system_instructions,
     agent_sign_out,
     agent_skills_browse,
+    agent_skills_import_local,
     agent_skills_install,
     agent_skills_list,
     agent_skills_preview,
@@ -3483,6 +3607,9 @@ ide_command::domain!(
     agent_stop_background,
     agent_subscribe,
     agent_system_instructions,
+    agent_team_remove_member,
+    agent_team_set_enabled,
+    agent_team_upsert_member,
     agent_unarchive,
     agent_unqueue,
     agent_unsubscribe,

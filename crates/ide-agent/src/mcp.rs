@@ -200,12 +200,18 @@ pub(crate) fn acp_mcp_servers(
                     continue;
                 };
                 let env: Vec<Value> = srv.env.iter().map(|kv| json!({ "name": kv.name, "value": kv.value })).collect();
-                servers.push(json!({
+                let mut entry = json!({
                     "name": srv.name,
                     "command": cmd,
                     "args": srv.args,
                     "env": env,
-                }));
+                });
+                // ACP v2 将 mcpServers 定义为按 `type` 判别的联合体，stdio 条目必须显式携带 `"type": "stdio"`
+                // （例如 `@agentclientprotocol/codex-acp` 2.6+ 在 v2 协商下缺少 `type` 会报 `-32602 Invalid params`）
+                if init.generation >= 2 {
+                    entry["type"] = json!("stdio");
+                }
+                servers.push(entry);
             }
             McpTransport::Http if supports_http => {
                 let Some(url) = srv.url.as_deref().filter(|u| !u.trim().is_empty()) else {
@@ -497,6 +503,16 @@ fn external_source_specs(home_dir: Option<&Path>, workspace_root: Option<&Path>)
             claude_project_lookup: false,
             disabled_servers: no_disabled.clone(),
         });
+        specs.push(SourceSpec {
+            id: "omp-project".into(),
+            label: "OMP Project (.omp/mcp.json)".into(),
+            path: root.join(".omp").join("mcp.json"),
+            format: SourceFormat::Jsonc,
+            suggested_scope: McpScope::Workspace,
+            native_provider: None,
+            claude_project_lookup: false,
+            disabled_servers: no_disabled.clone(),
+        });
     }
     if let Some(home) = home_dir {
         let copilot_dir = home.join(".copilot");
@@ -569,6 +585,47 @@ fn external_source_specs(home_dir: Option<&Path>, workspace_root: Option<&Path>)
             format: SourceFormat::Jsonc,
             suggested_scope: McpScope::User,
             native_provider: None,
+            claude_project_lookup: false,
+            disabled_servers: no_disabled.clone(),
+        });
+        // 兼容 Oh My Pi (OMP) / Pi / OpenCode 的外部 MCP 配置文件发现与一键导入
+        specs.push(SourceSpec {
+            id: "omp-agent".into(),
+            label: "Oh My Pi (~/.omp/agent/mcp.json)".into(),
+            path: home.join(".omp").join("agent").join("mcp.json"),
+            format: SourceFormat::Jsonc,
+            suggested_scope: McpScope::User,
+            native_provider: None,
+            claude_project_lookup: false,
+            disabled_servers: no_disabled.clone(),
+        });
+        specs.push(SourceSpec {
+            id: "omp-root".into(),
+            label: "Oh My Pi (~/.omp/mcp.json)".into(),
+            path: home.join(".omp").join("mcp.json"),
+            format: SourceFormat::Jsonc,
+            suggested_scope: McpScope::User,
+            native_provider: None,
+            claude_project_lookup: false,
+            disabled_servers: no_disabled.clone(),
+        });
+        specs.push(SourceSpec {
+            id: "pi-agent".into(),
+            label: "Pi Coding Agent (~/.pi/agent/mcp.json)".into(),
+            path: home.join(".pi").join("agent").join("mcp.json"),
+            format: SourceFormat::Jsonc,
+            suggested_scope: McpScope::User,
+            native_provider: None,
+            claude_project_lookup: false,
+            disabled_servers: no_disabled.clone(),
+        });
+        specs.push(SourceSpec {
+            id: "opencode".into(),
+            label: "OpenCode (~/.config/opencode/opencode.json)".into(),
+            path: home.join(".config").join("opencode").join("opencode.json"),
+            format: SourceFormat::Jsonc,
+            suggested_scope: McpScope::User,
+            native_provider: Some("opencode"),
             claude_project_lookup: false,
             disabled_servers: no_disabled,
         });
@@ -966,6 +1023,10 @@ pub fn parse_mcp_json_text(raw: &str, fallback_name: Option<&str>) -> Result<BTr
 
 fn is_server_def_object(obj: &serde_json::Map<String, Value>) -> bool {
     obj.get("command").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+        || obj
+            .get("command")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.first().and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()))
         || obj.get("url").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
         || obj.get("serverUrl").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
 }
@@ -981,12 +1042,21 @@ fn parse_one_server_def(obj: &serde_json::Map<String, Value>) -> Option<AgentMcp
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let command =
-        obj.get("command").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    // 兼容 OpenCode 的 `command: ["npx", "-y", "..."]` 数组格式与标准 `command: "npx"` 字符串格式
+    let (command, array_args) = if let Some(arr) = obj.get("command").and_then(Value::as_array) {
+        let parts: Vec<String> = arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        let cmd = parts.first().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let rest = if parts.len() > 1 { parts[1..].to_vec() } else { Vec::new() };
+        (cmd, rest)
+    } else {
+        let cmd =
+            obj.get("command").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        (cmd, Vec::new())
+    };
 
     let transport = match type_str.as_str() {
         "sse" => McpTransport::Sse,
-        "http" | "streamable-http" | "streamable_http" => McpTransport::Http,
+        "http" | "streamable-http" | "streamable_http" | "remote" => McpTransport::Http,
         "stdio" | "local" => McpTransport::Stdio,
         _ if url.is_some() && command.is_none() => McpTransport::Http,
         _ => McpTransport::Stdio,
@@ -997,11 +1067,14 @@ fn parse_one_server_def(obj: &serde_json::Map<String, Value>) -> Option<AgentMcp
         McpTransport::Http | McpTransport::Sse => url.as_ref()?,
     };
 
-    let args = obj
+    let mut args: Vec<String> = obj
         .get("args")
         .and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
         .unwrap_or_default();
+    if args.is_empty() && !array_args.is_empty() {
+        args = array_args;
+    }
 
     let agents = obj
         .get("agents")
@@ -1014,7 +1087,7 @@ fn parse_one_server_def(obj: &serde_json::Map<String, Value>) -> Option<AgentMcp
         enabled: !disabled,
         command,
         args,
-        env: parse_key_values_map(obj.get("env")),
+        env: parse_key_values_map(obj.get("env").or_else(|| obj.get("environment"))),
         url,
         headers: parse_key_values_map(obj.get("headers")),
         agents,
@@ -1041,8 +1114,12 @@ fn extract_servers_from_root(root: &Value, fallback_name: Option<&str>) -> BTree
         return out;
     }
 
-    let servers_obj =
-        root_obj.get("mcpServers").or_else(|| root_obj.get("servers")).and_then(Value::as_object).unwrap_or(root_obj);
+    let servers_obj = root_obj
+        .get("mcpServers")
+        .or_else(|| root_obj.get("servers"))
+        .or_else(|| root_obj.get("mcp"))
+        .and_then(Value::as_object)
+        .unwrap_or(root_obj);
 
     for (name, def) in servers_obj {
         let name = name.trim();

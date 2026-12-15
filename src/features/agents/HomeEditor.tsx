@@ -188,7 +188,21 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   );
   const effortAnnouncement = useEffortFocus(homeRoot, shown && !starting && !unavailableModel, config, setDraftOption);
   const agentCommands = useAgentCommands(provider?.id, null, provider?.commands ?? NO_COMMANDS);
-  const providerOptions: SelectOption[] = agentOptions(providers, tx, providerIcon);
+  const agentPrefOrder = useAgentPreferences((s) => s.order);
+  const agentDisabledIds = useAgentPreferences((s) => s.disabledIds);
+  const agentHiddenIds = useAgentPreferences((s) => s.hiddenIds);
+  const reorderAgentPref = useAgentPreferences((s) => s.reorderAgent);
+  const enabledProviders = useMemo(
+    () =>
+      sortProvidersByPreferences(
+        providers.filter(
+          (p) => p.id === provider?.id || (!agentDisabledIds.includes(p.id) && !agentHiddenIds.includes(p.id)),
+        ),
+        agentPrefOrder,
+      ),
+    [providers, provider?.id, agentDisabledIds, agentHiddenIds, agentPrefOrder],
+  );
+  const providerOptions: SelectOption[] = agentOptions(enabledProviders, tx, providerIcon);
   // Without git under the project there are no worktrees: force the local checkout.
   const gitOn = useGitEnabled();
   const isGit =
@@ -206,17 +220,22 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const openMcp = () => setMcpOpenRequest((n) => n + 1);
   const openSkills = () => setSkillsOpenRequest((n) => n + 1);
   const openMemory = () => setMemoryOpenRequest((n) => n + 1);
-  // 欢迎页快捷技能模板与可拖拽 Agent 胶囊条状态
-  const agentPrefOrder = useAgentPreferences((s) => s.order);
-  const reorderAgentPref = useAgentPreferences((s) => s.reorderAgent);
-  const orderedInstalled = useMemo(
-    () =>
-      sortProvidersByPreferences(
-        providers.filter((p) => p.installed),
-        agentPrefOrder,
+  // 欢迎页快捷技能模板与可拖拽 Agent 胶囊条状态：仅展示已安装且未禁用/未隐藏的启用中 Agent
+  const orderedInstalled = useMemo(() => {
+    const hasClaudeAcp = providers.some((p) => p.id === "claude-acp");
+    const hasCodexAcp = providers.some((p) => p.id === "codex-acp");
+    return sortProvidersByPreferences(
+      providers.filter(
+        (p) =>
+          p.installed &&
+          !agentDisabledIds.includes(p.id) &&
+          !agentHiddenIds.includes(p.id) &&
+          !(p.id === "claude" && hasClaudeAcp) &&
+          !(p.id === "codex" && hasCodexAcp),
       ),
-    [providers, agentPrefOrder],
-  );
+      agentPrefOrder,
+    );
+  }, [providers, agentPrefOrder, agentDisabledIds, agentHiddenIds]);
   const [draggingAgentId, setDraggingAgentId] = useState<string | null>(null);
   const [tipIndex, setTipIndex] = useState(0);
   useEffect(() => {

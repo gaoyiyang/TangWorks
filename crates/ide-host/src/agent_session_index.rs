@@ -284,6 +284,8 @@ mod tests {
                 started_ms: None,
                 ended_ms: None,
                 command: Some("pnpm test".into()),
+                input: None,
+                mcp_server: None,
             },
             AgentEntry::Plan { items: vec![AgentPlanItem { content: "verify".into(), status: "completed".into() }] },
         ]);

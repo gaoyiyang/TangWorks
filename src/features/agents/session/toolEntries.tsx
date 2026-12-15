@@ -466,6 +466,8 @@ export function SubagentCard({
           onClick={onOpen}
           title={tx("Open the subagent's conversation")}
         >
+          {/* 展开箭头放在最左侧，与 SubagentBar 左侧返回按钮以及思考/工具折叠行保持同一触发侧 */}
+          <Icon name="chevron-right" size={12} className={styles.muted} />
           <SubagentStatusIcon status={entry.status} />
           <Icon name="toolwindow-agents" size={14} className={styles.muted} />
           <span className={styles.subagentTitle}>{title}</span>
@@ -480,7 +482,6 @@ export function SubagentCard({
               .filter(Boolean)
               .join(" · ")}
           </span>
-          <Icon name="chevron-right" size={12} className={styles.muted} />
         </button>
         {working && entry.cancellable && (
           <IconButton

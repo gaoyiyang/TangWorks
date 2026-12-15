@@ -294,9 +294,9 @@ function scrollsUpInside(target: EventTarget | null, root: HTMLElement): boolean
 const WHEEL_GESTURE_MS = 150;
 
 /** Keeps a double- or triple-click selection within the message it was made in. */
-function clampMultiClick(target: EventTarget) {
+function clampMultiClick(target: EventTarget, scroller: HTMLElement | null) {
   const row = target instanceof Element ? target.closest(`.${styles.conversationRow}`) : null;
-  if (row) clampSelectionToRow(document.getSelection(), row);
+  if (row) clampSelectionToRow(document.getSelection(), row, scroller);
 }
 
 /** Interactive controls inside a row handle clicks of their own, not a scrollbar or selection drag. */
@@ -372,9 +372,12 @@ export function Stream({
   // grows taller (the composer shrinks after a send); a scroll without either is meant too (the
   // scrollbar thumb, a jump), whatever moved it.
   const userScrolled = useRef(-Infinity);
+  /** 程序主动滚动（切会话恢复、贴底跟随、分批补渲染）的短保护窗口，避免浏览器异步 scroll 事件被误判为用户主动滚动。 */
+  const programmaticScrollUntil = useRef(-Infinity);
   const seenHeight = useRef({ content: 0, view: 0 });
   const markUserScroll = useCallback(() => {
     userScrolled.current = performance.now();
+    programmaticScrollUntil.current = -Infinity;
   }, []);
   const touchY = useRef<number | null>(null);
   const scrollingUp = useRef(false);
@@ -397,6 +400,14 @@ export function Stream({
    * take it back without moving anything.
    */
   const slack = useRef(0);
+  const scrollProgrammatically = useCallback((el: HTMLElement, top: number) => {
+    programmaticScrollUntil.current = performance.now() + 120;
+    scrollStreamTo(el, top);
+    seenHeight.current = {
+      content: el.scrollHeight - slack.current,
+      view: el.clientHeight,
+    };
+  }, []);
   const updateJumpVisibility = useCallback((el: HTMLElement) => {
     // An upward gesture releases following before anything moves. Only offer a jump
     // when there is actual content below the viewport, excluding the fold spacer.
@@ -526,7 +537,9 @@ export function Stream({
       dragging.current = false;
       if (
         ref.current &&
-        (position.current.stick || ref.current.scrollHeight <= ref.current.clientHeight || ref.current.scrollTop < 120)
+        ((position.current.stick && latest.current.start > 0) ||
+          ref.current.scrollHeight <= ref.current.clientHeight ||
+          ref.current.scrollTop < 120)
       )
         loadWhenStill();
     };
@@ -650,11 +663,11 @@ export function Stream({
     const el = ref.current;
     if (!el) return;
     if (position.current.stick && !dragging.current && slack.current === 0) {
-      scrollStreamTo(el, el.scrollHeight);
+      scrollProgrammatically(el, el.scrollHeight);
       position.current = { top: el.scrollTop, stick: true };
     }
     updateJumpVisibility(el);
-  }, [updateJumpVisibility]);
+  }, [scrollProgrammatically, updateJumpVisibility]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || entries === null || !visible) return;
@@ -689,12 +702,13 @@ export function Stream({
     const becameVisible = visible && !wasVisible.current;
     wasVisible.current = visible;
     if (!el || entries === null || !visible) return;
+    if (el.clientHeight <= 0) return;
     if (position.current.stick) {
       if (!dragging.current) {
         const content = el.scrollHeight - slack.current;
         if (slack.current === 0 || content - el.clientHeight > el.scrollTop) {
           if (slack.current !== 0) setSlack(0);
-          scrollStreamTo(el, el.scrollHeight);
+          scrollProgrammatically(el, el.scrollHeight);
           position.current = { top: el.scrollTop, stick: true };
           positions.set(key, position.current);
         } else {
@@ -705,7 +719,7 @@ export function Stream({
       trimSlack();
       // Restore once when the tab opens, and again whenever it comes back from behind another
       // tab: WebKit drops the offset of a hidden scroller, which used to look like a jump to top.
-      if (!restored.current || becameVisible) scrollStreamTo(el, position.current.top);
+      if (!restored.current || becameVisible) scrollProgrammatically(el, position.current.top);
     }
     restored.current = true;
     updateJumpVisibility(el);
@@ -742,7 +756,17 @@ export function Stream({
     // so many open conversations do not keep thousands of rows under a ResizeObserver.
     const el = ref.current;
     if (!el || !visible || typeof ResizeObserver === "undefined") return;
-    const resize = new ResizeObserver(() => holdShownRow());
+    const resize = new ResizeObserver(() => {
+      if (position.current.stick && !dragging.current && slack.current === 0) {
+        // 切换回贴底会话后，图片/Markdown/离屏行异步展开会撑高 scrollHeight，持续保持贴底
+        scrollProgrammatically(el, el.scrollHeight);
+        position.current = { top: el.scrollTop, stick: true };
+        positions.set(key, position.current);
+        updateJumpVisibility(el);
+        return;
+      }
+      holdShownRow();
+    });
     const watch = () => {
       for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}`)) resize.observe(row);
     };
@@ -753,14 +777,14 @@ export function Stream({
       rows.disconnect();
       resize.disconnect();
     };
-  }, [holdShownRow, visible]);
+  }, [holdShownRow, key, positions, scrollProgrammatically, updateJumpVisibility, visible]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const observer = new ResizeObserver(() => {
       trimSlack();
       if (position.current.stick && !dragging.current && slack.current === 0) {
-        scrollStreamTo(el, el.scrollHeight);
+        scrollProgrammatically(el, el.scrollHeight);
         position.current = { top: el.scrollTop, stick: true };
       } else if (!position.current.stick && el.scrollHeight <= el.clientHeight && !dragging.current) loadWhenStill();
       updateJumpVisibility(el);
@@ -772,7 +796,7 @@ export function Stream({
       // that would lose where the reader was when they switch back.
       if (restored.current) positions.set(key, position.current);
     };
-  }, [key, loadWhenStill, positions, trimSlack, updateJumpVisibility]);
+  }, [key, loadWhenStill, positions, scrollProgrammatically, trimSlack, updateJumpVisibility]);
   /**
    * The wheel scrolls the innermost container under the pointer, and only that one: a run of
    * calls from its headers, a tool output from its text, the conversation elsewhere. A container
@@ -1018,15 +1042,30 @@ export function Stream({
             }}
             onPointerDown={(e) => {
               if (isInteractiveTarget(e.target)) return;
-              markUserScroll();
+              const el = e.currentTarget;
+              // 仅在点击滚动条轨道区域时标记为用户滚动；普通点选/双击消息正文不误标，
+              // 避免 WebView2 选区重设或焦点切换引起的微小滚屏被误判为「用户主动向上滚」。
+              const rect = el.getBoundingClientRect();
+              const onScrollbar = e.target === el && e.clientX >= rect.left + el.clientWidth;
+              if (onScrollbar) markUserScroll();
               scrollingUp.current = false;
             }}
             onMouseDown={(e) => {
+              // 从输入框切回消息流点击/双击选字时，用 preventScroll 提前聚焦流容器，
+              // 防止 WebView2 原生聚焦 tabIndex={-1} 容器时触发整页向上跳滚。
+              const el = e.currentTarget;
+              if (
+                !isInteractiveTarget(e.target) &&
+                document.activeElement !== el &&
+                !el.contains(document.activeElement)
+              ) {
+                el.focus({ preventScroll: true });
+              }
               // WebKit makes a double- or triple-click selection after this handler.
-              if (e.detail >= 2) setTimeout(() => clampMultiClick(e.target));
+              if (e.detail >= 2) setTimeout(() => clampMultiClick(e.target, ref.current));
             }}
             onMouseUp={(e) => {
-              if (e.detail >= 2) clampMultiClick(e.target);
+              if (e.detail >= 2) clampMultiClick(e.target, ref.current);
             }}
             onScroll={(e) => {
               const el = e.currentTarget;
@@ -1037,7 +1076,9 @@ export function Stream({
                 content: contentHeight,
                 view: el.clientHeight,
               };
-              const byUser = dragging.current || performance.now() - userScrolled.current < 500 || !laidOut;
+              const programmatic = performance.now() < programmaticScrollUntil.current;
+              const byUser =
+                dragging.current || performance.now() - userScrolled.current < 500 || (!laidOut && !programmatic);
               const movedDown = el.scrollTop > position.current.top;
               const stayedAtEnd = position.current.stick && el.scrollTop === position.current.top;
               if (!position.current.stick) holdShownRow();
@@ -1046,7 +1087,8 @@ export function Stream({
               const stick =
                 (atEnd && !scrollingUp.current && (movedDown || stayedAtEnd)) || (position.current.stick && !byUser);
               // Still following: back to the end the offset was moved away from.
-              if (stick && !atEnd && !dragging.current && slack.current === 0) scrollStreamTo(el, el.scrollHeight);
+              if (stick && !atEnd && !dragging.current && slack.current === 0)
+                scrollProgrammatically(el, el.scrollHeight);
               if (stick) shownRow.current = null;
               position.current = { top: el.scrollTop, stick };
               positions.set(key, position.current);

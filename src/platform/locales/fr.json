@@ -49,7 +49,7 @@
   "app.lightEdit.openProject": "Ouvrir comme projet",
   "app.lightEdit.openProjectTooltip": "Ouvrir {folder} comme projet",
   "app.log.failed": "Impossible d'afficher le journal",
-  "app.title.default": "TangWorks",
+  "app.title.default": "Ruito",
   "app.unsaved.body": "{count, plural, one {# fichier contient} other {# fichiers contiennent}} des modifications non enregistrées dans {project}. Enregistrer avant de fermer ?",
   "app.unsaved.discard": "Ne pas enregistrer",
   "app.unsaved.save": "Tout enregistrer",

@@ -1494,7 +1494,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             // 默认主题使用锐唐阁蓝白浅色主题，跟随系统深浅色时优先切换锐唐阁配套双主题
-            theme: "tangworks-light".into(),
+            theme: "tangworks-dark".into(),
             accent: "#0068c0".into(),
             ui_font_size: 13.0,
             locale: "en".into(),
