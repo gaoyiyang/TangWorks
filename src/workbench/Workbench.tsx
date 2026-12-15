@@ -13,7 +13,6 @@ import { remoteLocation, useRemote } from "@/platform/remote";
 import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
 import { useT } from "@/platform/i18n";
 import { ProgressBar, T } from "@/ui";
-import projectMark from "../../src-tauri/icons/source/tangworks-mark.svg";
 import { useDistractionFree } from "./distractionFree";
 import { EditorArea } from "./EditorArea";
 import { OverlayHost } from "./OverlayHost";
@@ -72,8 +71,16 @@ function ProjectOpening({ path }: { path: string }) {
       <WindowGroupTabs />
       <div className={styles.openingBody} role="status" aria-label={label}>
         <div className={styles.openingBrand} aria-hidden="true">
-          <img className={styles.openingLogo} src={projectMark} alt="" draggable={false} />
-          <span>
+          {/* Ruito 专属项目加载插画舞台（托腮凝视珊瑚红加载环，与冷启动 Splash 视觉一致） */}
+          <div className={styles.openingStage}>
+            <span className={styles.openingAura} />
+            <span className={`${styles.openingRing} ${styles.openingRingOuter}`} />
+            <span className={`${styles.openingRing} ${styles.openingRingInner}`} />
+            <div className={styles.openingBadge}>
+              <img className={styles.openingLogo} src="./ruito-loading.jpg" alt="" draggable={false} />
+            </div>
+          </div>
+          <span className={styles.openingWordmark}>
             <T>TangWorks</T>
             {isDebug ? "-DEBUG" : ""}
           </span>
@@ -123,8 +130,18 @@ export function Workbench() {
     <div
       className={frame ? `${styles.workbench} ${frame}` : styles.workbench}
       data-project-frame=""
+      data-tangworks-mode={showTangWorksWorkbench ? "workbench" : "editor"}
       style={tintName ? tabColorVars(tintName, tintRoot ? tabColorOverride(tintRoot) : null) : undefined}
     >
+      {/* 仅工作台模式：左上角随当前主题色流动的多层极光动画（无缝覆盖标题栏左侧） */}
+      {showTangWorksWorkbench && (
+        <div className={styles.workbenchAurora} aria-hidden="true">
+          <span className={`${styles.auroraBlob} ${styles.auroraBlobPrimary}`} />
+          <span className={`${styles.auroraBlob} ${styles.auroraBlobSecondary}`} />
+          <span className={`${styles.auroraBlob} ${styles.auroraBlobRibbon}`} />
+          <span className={styles.auroraShimmer} />
+        </div>
+      )}
       <div className={styles.content} inert={openingPath !== null} aria-hidden={openingPath ? true : undefined}>
         {project || showTangWorksWorkbench ? (
           <>

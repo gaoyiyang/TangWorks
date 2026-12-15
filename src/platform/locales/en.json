@@ -67,7 +67,7 @@
   "app.terminateProcesses.terminate": "Terminate",
   "app.terminateProcesses.titleMany": "Processes Are Running",
   "app.terminateProcesses.titleOne": "Process '{name}' Is Running",
-  "app.title.default": "TangWorks",
+  "app.title.default": "Ruito",
   "app.unsaved.body": "{count, plural, one {# file has} other {# files have}} unsaved changes in {project}. Save before closing?",
   "app.unsaved.discard": "Don't Save",
   "app.unsaved.fileBody": "{name} has unsaved changes. Save it before closing?",

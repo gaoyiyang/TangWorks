@@ -38,6 +38,8 @@ export const WORKER_EVENTS = [
   "event.compaction",
   "event.config_options",
   "event.commands",
+  "event.session_info",
+  "event.retry",
   "event.turn_done",
   "event.error",
   "request.permission",
@@ -106,9 +108,14 @@ export interface InitResult {
     rollback: boolean;
     steer: boolean;
     mcpStdio: boolean;
+    mcpHttp?: boolean;
+    mcpSse?: boolean;
+    skills?: boolean;
     thoughtLevels: boolean;
   };
   home: string;
+  /** Default permission mode configured for new sessions (`default` | `acceptEdits` | `bypassPermissions`). */
+  defaultPermissionMode?: string;
   /** Models known without a network call, so the host can show a picker right away. */
   models: ModelInfo[];
 }
@@ -117,13 +124,21 @@ export interface ModelInfo {
   /** `<provider>/<model id>` — the value the host stores as the session's model. */
   value: string;
   provider: string;
+  /** Optional human-friendly provider display name for grouped tree pickers. */
+  providerName?: string;
   id: string;
   name: string;
+  /** Compact capability summary shown beside the model (e.g. `128K · Image · Think`). */
+  description?: string;
   contextWindow?: number;
   maxTokens?: number;
   reasoning?: boolean;
+  imageInput?: boolean;
+  videoInput?: boolean;
   /** The thinking levels this model supports, in ascending order. */
   thinkingLevels?: string[];
+  /** Default thinking level selected when this model is active. */
+  defaultThinkingLevel?: string;
 }
 
 export interface ModelsListResult {
@@ -131,13 +146,27 @@ export interface ModelsListResult {
   providers: { id: string; name: string; configured: boolean }[];
 }
 
+export interface SkillEntry {
+  name: string;
+  description?: string;
+  /** 指向 `SKILL.md` 的绝对路径 */
+  path: string;
+  /** `"auto"`（注入系统提示词目录并支持 `/name`）或 `"slashOnly"`（仅 `/name` 显式调用） */
+  mode?: "auto" | "slashOnly";
+  hint?: string;
+  userInvocable?: boolean;
+}
+
 export interface SessionParams {
   sessionId?: string;
   cwd: string;
   mcpServers?: McpServerConfig[];
   mcpServersOff?: string[];
+  skills?: SkillEntry[];
   model?: string;
   thinkingLevel?: string;
+  /** Permission mode for tool calls (`default` | `acceptEdits` | `bypassPermissions`). */
+  permissionMode?: string;
 }
 
 export interface SessionResult {
@@ -237,6 +266,23 @@ export function isHostRequest(message: WireMessage): message is HostRequest {
 
 export function isWorkerResponse(message: WireMessage): message is WorkerResponse {
   return message.type === "response";
+}
+
+/** 提取 ACP prompt blocks 中的全部图像块（供支持视觉输入的模型读取）。 */
+export function promptImages(blocks: PromptBlock[] | undefined): { type: "image"; data: string; mimeType: string }[] {
+  if (!blocks) return [];
+  const images: { type: "image"; data: string; mimeType: string }[] = [];
+  for (const block of blocks) {
+    if (!block || typeof block !== "object" || block.type !== "image") continue;
+    const rawData = typeof block.data === "string" ? block.data.trim() : "";
+    if (!rawData) continue;
+    const dataUrlMatch = /^data:([^;]+);base64,([\s\S]+)$/i.exec(rawData);
+    const mimeType =
+      (typeof block.mimeType === "string" && block.mimeType.trim()) || dataUrlMatch?.[1]?.trim() || "image/png";
+    const data = dataUrlMatch ? dataUrlMatch[2]! : rawData;
+    images.push({ type: "image", data, mimeType });
+  }
+  return images;
 }
 
 /** The plain text of ACP prompt blocks; file and image blocks become their path or data marker. */

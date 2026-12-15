@@ -50,7 +50,7 @@
   "app.lightEdit.openProjectTooltip": "Otwórz {folder} jako projekt",
   "app.log.failed": "Nie udało się pokazać dziennika",
   "app.project.opening": "Otwieranie {name}…",
-  "app.title.default": "TangWorks",
+  "app.title.default": "Ruito",
   "app.unsaved.body": "{count, plural, one {# plik ma} few {# pliki mają} many {# plików ma} other {# pliku ma}} niezapisane zmiany w {project}. Zapisać przed zamknięciem?",
   "app.unsaved.discard": "Nie zapisuj",
   "app.unsaved.save": "Zapisz wszystko",

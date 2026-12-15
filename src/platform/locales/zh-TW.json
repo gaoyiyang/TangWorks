@@ -59,7 +59,7 @@
   "app.terminateProcesses.terminate": "終止",
   "app.terminateProcesses.titleMany": "有處理程序正在執行",
   "app.terminateProcesses.titleOne": "處理程序「{name}」正在執行",
-  "app.title.default": "锐唐阁",
+  "app.title.default": "Ruito",
   "app.unsaved.body": "{project} 中有 {count} 個檔案尚未儲存。關閉前是否儲存？",
   "app.unsaved.discard": "不儲存",
   "app.unsaved.fileBody": "{name} 尚未儲存。關閉前是否儲存？",

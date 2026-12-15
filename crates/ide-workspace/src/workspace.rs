@@ -47,8 +47,20 @@ impl Workspace {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let mut workspace: Self =
-            serde_json::from_slice(&bytes).map_err(|e| IdeError::invalid(format!("Invalid workspace: {e}")))?;
+        let mut workspace: Self = match serde_json::from_slice(&bytes) {
+            Ok(ws) => ws,
+            Err(e) => {
+                // 兼容早期版本联合空间误写入 `.tangworks/workspace.json` 的清单（含 `members` 且无 `projects`），
+                // 避免编辑器打开联合空间目录时因反序列化冲突报错
+                if let Ok(raw) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                    && raw.get("members").is_some_and(|v| v.is_array())
+                    && raw.get("projects").is_none()
+                {
+                    return Ok(None);
+                }
+                return Err(IdeError::invalid(format!("Invalid workspace: {e}")));
+            }
+        };
         if workspace.version != 1 {
             return Err(IdeError::invalid("Unsupported workspace version"));
         }

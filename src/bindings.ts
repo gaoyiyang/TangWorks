@@ -332,6 +332,8 @@ export const commands = {
 	agentSignOut: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_sign_out", { id })),
 	/**  Resolves a GitHub `owner/repo[/path][@ref]` source and lists the `SKILL.md` skills in it. */
 	agentSkillsBrowse: (source: string, request: RequestId) => typedError<RemoteSkillBrowseResult, IdeError>(__TAURI_INVOKE("agent_skills_browse", { source, request })),
+	/**  从本地文件夹或 `SKILL.md` / `.md` 文件导入技能到 `~/.agents/skills`（User）或 `<workspace>/.agents/skills`（Workspace）。 */
+	agentSkillsImportLocal: (sourcePath: string, scope: McpScope, overwrite: boolean) => typedError<AgentSkillState_Serialize[], IdeError>(__TAURI_INVOKE("agent_skills_import_local", { sourcePath, scope, overwrite })),
 	/**  Installs the selected skill subtree into `~/.agents/skills` (User) or `<workspace>/.agents/skills` (Workspace). */
 	agentSkillsInstall: (input: InstallRemoteSkillRequest, request: RequestId) => typedError<AgentSkillState_Serialize[], IdeError>(__TAURI_INVOKE("agent_skills_install", { input, request })),
 	/**

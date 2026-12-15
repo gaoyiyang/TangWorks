@@ -294,9 +294,9 @@ function scrollsUpInside(target: EventTarget | null, root: HTMLElement): boolean
 const WHEEL_GESTURE_MS = 150;
 
 /** Keeps a double- or triple-click selection within the message it was made in. */
-function clampMultiClick(target: EventTarget) {
+function clampMultiClick(target: EventTarget, scroller: HTMLElement | null) {
   const row = target instanceof Element ? target.closest(`.${styles.conversationRow}`) : null;
-  if (row) clampSelectionToRow(document.getSelection(), row);
+  if (row) clampSelectionToRow(document.getSelection(), row, scroller);
 }
 
 /** Interactive controls inside a row handle clicks of their own, not a scrollbar or selection drag. */
@@ -526,7 +526,9 @@ export function Stream({
       dragging.current = false;
       if (
         ref.current &&
-        (position.current.stick || ref.current.scrollHeight <= ref.current.clientHeight || ref.current.scrollTop < 120)
+        ((position.current.stick && latest.current.start > 0) ||
+          ref.current.scrollHeight <= ref.current.clientHeight ||
+          ref.current.scrollTop < 120)
       )
         loadWhenStill();
     };
@@ -1018,15 +1020,30 @@ export function Stream({
             }}
             onPointerDown={(e) => {
               if (isInteractiveTarget(e.target)) return;
-              markUserScroll();
+              const el = e.currentTarget;
+              // 仅在点击滚动条轨道区域时标记为用户滚动；普通点选/双击消息正文不误标，
+              // 避免 WebView2 选区重设或焦点切换引起的微小滚屏被误判为「用户主动向上滚」。
+              const rect = el.getBoundingClientRect();
+              const onScrollbar = e.target === el && e.clientX >= rect.left + el.clientWidth;
+              if (onScrollbar) markUserScroll();
               scrollingUp.current = false;
             }}
             onMouseDown={(e) => {
+              // 从输入框切回消息流点击/双击选字时，用 preventScroll 提前聚焦流容器，
+              // 防止 WebView2 原生聚焦 tabIndex={-1} 容器时触发整页向上跳滚。
+              const el = e.currentTarget;
+              if (
+                !isInteractiveTarget(e.target) &&
+                document.activeElement !== el &&
+                !el.contains(document.activeElement)
+              ) {
+                el.focus({ preventScroll: true });
+              }
               // WebKit makes a double- or triple-click selection after this handler.
-              if (e.detail >= 2) setTimeout(() => clampMultiClick(e.target));
+              if (e.detail >= 2) setTimeout(() => clampMultiClick(e.target, ref.current));
             }}
             onMouseUp={(e) => {
-              if (e.detail >= 2) clampMultiClick(e.target);
+              if (e.detail >= 2) clampMultiClick(e.target, ref.current);
             }}
             onScroll={(e) => {
               const el = e.currentTarget;

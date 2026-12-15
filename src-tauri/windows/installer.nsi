@@ -480,9 +480,9 @@ FunctionEnd
 {{#each languages}}
 !insertmacro MUI_LANGUAGE "{{this}}"
 {{/each}}
-; 中文环境下桌面与开始菜单快捷方式显示为「锐唐阁」，英文环境保持 TangWorks
-LangString SHORTCUT_NAME ${LANG_SIMPCHINESE} "锐唐阁"
-LangString SHORTCUT_NAME ${LANG_ENGLISH} "${PRODUCTNAME}"
+; 中英文环境下桌面与开始菜单快捷方式统一显示为 Ruito（内部程序与安装路径保持 TangWorks）
+LangString SHORTCUT_NAME ${LANG_SIMPCHINESE} "Ruito"
+LangString SHORTCUT_NAME ${LANG_ENGLISH} "Ruito"
 !insertmacro MUI_RESERVEFILE_LANGDLL
 {{#each language_files}}
   !include "{{this}}"
@@ -993,6 +993,10 @@ Function CreateOrUpdateStartMenuShortcut
 FunctionEnd
 
 Function CreateOrUpdateDesktopShortcut
+  ; 覆盖升级时若桌面残留旧版「锐唐阁.lnk」快捷方式，先移除并重建为新的 Ruito.lnk 以刷新图标与名称
+  IfFileExists "$DESKTOP\锐唐阁.lnk" 0 +2
+    Delete "$DESKTOP\锐唐阁.lnk"
+
   ; We used to use product name as MAINBINARYNAME
   ; migrate old shortcuts to target the new MAINBINARYNAME
   !insertmacro IsShortcutTarget "$DESKTOP\$(SHORTCUT_NAME).lnk" "$INSTDIR\$OldMainBinaryName"

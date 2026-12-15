@@ -9303,7 +9303,8 @@ fn stage_key(driver: provider::Driver) -> &'static str {
         provider::Driver::Claude => "claude",
         provider::Driver::Codex => "codex",
         provider::Driver::Copilot => "copilot",
-        provider::Driver::Acp | provider::Driver::TangWorker => "acp",
+        provider::Driver::TangWorker => "tangworker",
+        provider::Driver::Acp => "acp",
     }
 }
 

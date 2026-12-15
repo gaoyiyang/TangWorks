@@ -61,7 +61,7 @@ html[data-os="windows"] {
   --splash-offset: 38px;
   --splash-progress-duration: 4s;
   --splash-progress-easing: cubic-bezier(0.1, 0.7, 0.3, 1);
-  /* surfaces */
+  /* surfaces (IDEA Dark — OpenIDEA original palette) */
   --bg-app: #191a1c;
   --bg-elev: #212326;
   --bg-popup: #26282c;
@@ -633,7 +633,7 @@ html[data-os="windows"] {
   --fg-gutter: #aeb3c2;
   --fg-icon: #6c707e;
 
-  /* accent */
+  /* accent (IDEA Light — OpenIDEA original palette) */
   --accent: #3871e1;
   --link: #2f5eb9;
   --link-hover: #2e4d89;
@@ -1496,68 +1496,72 @@ html[data-os="windows"] {
 }
 
 :root[data-color-theme="tangworks-light"] {
-  /* 锐唐阁 浅色（基于 IDEA Islands Light：清透云白浮岛 + 锐唐蓝主色 #0068C0） */
+  /* Ruito 浅色：严格保留 IDEA 原版 Islands Light 清爽护眼底色与表面层级，仅将主题交互强调色优化为暖绯珊瑚红 */
   --palette-yellow: #946200;
   --palette-orange: #b85014;
-  --palette-red: #c4303a;
+  --palette-red: #d64550;
   --palette-magenta: #9f2d78;
   --palette-violet: #5f3dc4;
-  --palette-blue: #0068c0;
+  --palette-blue: #2f5eb9;
   --palette-cyan: #0b7285;
   --palette-green: #22704a;
-  --palette-bg: #fafcff;
-  --palette-panel: #eaf0f7;
+  --palette-bg: #ffffff;
+  --palette-panel: #f7f8f9;
   --palette-popup: #ffffff;
-  --palette-fg: #18212e;
-  --palette-muted: #5d6d82;
-  --palette-border: #d7e1ec;
-  --palette-hover: #e1eaf5;
-  --palette-selection: #d6eafd;
-  --palette-line: #f1f6fc;
-  --palette-accent: #0068c0;
+  --palette-fg: #080808;
+  --palette-muted: #6c707e;
+  --palette-border: #e9eaee;
+  --palette-hover: #ededed;
+  --palette-selection: #fae3e5;
+  --palette-line: #fdf4f5;
+  --palette-accent: #d64550;
   --palette-on-accent: #ffffff;
-  --palette-keyword: #0058a8;
-  --palette-type: #0b7285;
-  --palette-number: #1864ab;
-  --palette-variable: #5f3dc4;
-  --palette-property: #5f3dc4;
-  --palette-comment: #7b8ba1;
-  --palette-ansi-black: #18212e;
-  --palette-ansi-red: #c4303a;
-  --palette-ansi-green: #22704a;
-  --palette-ansi-yellow: #946200;
-  --palette-ansi-blue: #0068c0;
-  --palette-ansi-magenta: #9f2d78;
-  --palette-ansi-cyan: #0b7285;
-  --palette-ansi-white: #d7e1ec;
-  --palette-ansi-bright-black: #5d6d82;
-  --palette-ansi-bright-red: #dc3e47;
-  --palette-ansi-bright-green: #2d8a5c;
-  --palette-ansi-bright-yellow: #b0780c;
-  --palette-ansi-bright-blue: #1880db;
-  --palette-ansi-bright-magenta: #7950f2;
+  --palette-keyword: #0033b3;
+  --palette-type: #000000;
+  --palette-number: #1750eb;
+  --palette-variable: #000000;
+  --palette-property: #871094;
+  --palette-comment: #8c8c8c;
+  --palette-ansi-black: #000000;
+  --palette-ansi-red: #d64550;
+  --palette-ansi-green: #067d17;
+  --palette-ansi-yellow: #9e880d;
+  --palette-ansi-blue: #0033b3;
+  --palette-ansi-magenta: #871094;
+  --palette-ansi-cyan: #007e8a;
+  --palette-ansi-white: #ebecf0;
+  --palette-ansi-bright-black: #6c707e;
+  --palette-ansi-bright-red: #e85d68;
+  --palette-ansi-bright-green: #1f9e38;
+  --palette-ansi-bright-yellow: #b89800;
+  --palette-ansi-bright-blue: #3871e1;
+  --palette-ansi-bright-magenta: #a833b8;
   --palette-ansi-bright-cyan: #1098ad;
-  --palette-ansi-bright-white: #fafcff;
-  /* 精细浮岛层级与文本对比微调 */
-  --bg-elev: #f1f5fa;
-  --border-strong: #c2d0e0;
-  --border-popup: #c9d6e5;
-  --fg-strong: #0f1722;
-  --fg-secondary: #4a596d;
-  --syn-string: #22704a;
-  --syn-docstring: #22704a;
-  --syn-markup-code: #0b7285;
-  --syn-tag: #0058a8;
-  --syn-escape: #b85014;
-  --syn-go-package: #22704a;
-  --syn-go-type: #0b7285;
-  --syn-go-call: #0068c0;
-  --bg-editor-selection: #d6eafd;
-  --bg-editor-selection-inactive: #e3edf8;
+  --palette-ansi-bright-white: #ffffff;
+  /* IDEA 原版浅色浮岛层级 + 暖绯珊瑚红交互反馈 */
+  --bg-frame: #f7f8f9;
+  --bg-elev: #f7f8f9;
+  --border-strong: #d1d3d9;
+  --border-popup: #d1d3d9;
+  --fg-strong: #000000;
+  --fg-secondary: #5f6269;
+  --syn-string: #067d17;
+  --syn-docstring: #8c8c8c;
+  --syn-markup-code: #c93a45;
+  --syn-tag: #0033b3;
+  --syn-escape: #0037a6;
+  --syn-go-package: #067d17;
+  --syn-go-type: #007e8a;
+  --syn-go-call: #00627a;
+  --bg-editor-selection: #fae3e5;
+  --bg-editor-selection-inactive: #f2e8e9;
+  --link: #c93a45;
+  --link-hover: #b02b36;
+  --bg-selected-strong: #f6cfd3;
 }
 
 :root[data-color-theme="tangworks-dark"] {
-  /* 锐唐阁 深色：严格沿用 IDEA 原版 Islands Dark 背景与代码配色方案，仅保留锐唐蓝主题色 */
+  /* Ruito 深色：严格沿用 IDEA 原版 Islands Dark 舒适护眼深灰底色与代码配色，仅将主题交互强调色优化为暖绯珊瑚红 */
   --palette-yellow: #b3ae60;
   --palette-orange: #cf8e6d;
   --palette-red: #f75464;
@@ -1573,9 +1577,9 @@ html[data-os="windows"] {
   --palette-muted: #868a91;
   --palette-border: #393b40;
   --palette-hover: #2b2d30;
-  --palette-selection: #214283;
+  --palette-selection: #432329;
   --palette-line: #26282e;
-  --palette-accent: #1c78cf;
+  --palette-accent: #e85d68;
   --palette-on-accent: #ffffff;
   --palette-keyword: #cf8e6d;
   --palette-type: #bcbec4;
@@ -1599,7 +1603,8 @@ html[data-os="windows"] {
   --palette-ansi-bright-magenta: #dc9cd2;
   --palette-ansi-bright-cyan: #4cc9d4;
   --palette-ansi-bright-white: #dfe1e5;
-  /* IDEA 原版 Islands Dark 浮岛层级与完整语法着色 */
+  /* IDEA 原版深色浮岛层级 + 暖绯珊瑚红交互反馈 */
+  --bg-frame: #2b2d30;
   --bg-elev: #2b2d30;
   --border-strong: #4e5157;
   --border-popup: #43454a;
@@ -1613,8 +1618,11 @@ html[data-os="windows"] {
   --syn-go-package: #a9bb75;
   --syn-go-type: #6bb7c8;
   --syn-go-call: #bda77a;
-  --bg-editor-selection: #214283;
-  --bg-editor-selection-inactive: #32353d;
+  --bg-editor-selection: #47242b;
+  --bg-editor-selection-inactive: #352a2d;
+  --link: #f4838c;
+  --link-hover: #ffa4ab;
+  --bg-selected-strong: #592b34;
 }
 
 :root[data-color-theme="solarized-light"] {

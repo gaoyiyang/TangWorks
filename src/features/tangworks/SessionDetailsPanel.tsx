@@ -21,6 +21,7 @@ import {
   upsertAgentTeamMember,
   useAgents,
 } from "@/features/agents/store";
+import { filterSupersededLegacyProviders } from "@/features/agents/providerOptions";
 import { showError } from "@/workbench/messages";
 import type { SessionDrawerTarget } from "@/features/agents/session/drawerContext";
 import styles from "./SessionDetailsPanel.module.css";
@@ -133,7 +134,9 @@ export function SessionDetailsPanel({
   const [memberRole, setMemberRole] = useState("");
   const [memberAgentType, setMemberAgentType] = useState("");
   const [memberModel, setMemberModel] = useState("");
-  const providers = useAgents((s) => s.providers);
+  const rawProviders = useAgents((s) => s.providers);
+  // 隐藏已被新版 ACP 适配器取代的旧版 Claude/Codex Legacy 条目，避免团队成员下拉重复
+  const providers = useMemo(() => filterSupersededLegacyProviders(rawProviders), [rawProviders]);
   const teamFormOpen = Boolean(task && teamFormTaskId === task.id);
   const [planOpen, setPlanOpen] = useState(true);
   const [navOpen, setNavOpen] = useState(true);

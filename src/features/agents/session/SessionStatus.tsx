@@ -10,7 +10,7 @@ import { Button, Icon, IconButton, Popup, showContextMenu, T } from "@/ui";
 import styles from "../Session.module.css";
 import { ContextMeter } from "./ContextMeter";
 import { formatSentAt } from "../conversation";
-import { branchLabel, hasTaskTerminal, isBusy, providerIcon, statusLabel } from "../model";
+import { branchLabel, hasTaskTerminal, isBusy, isNativeEngineProvider, providerIcon, statusLabel } from "../model";
 import { useAgents } from "../store";
 import { taskMenu } from "../taskActions";
 import { providerName, useNow } from "./shared";
@@ -191,8 +191,9 @@ function Meters({ task, onOpenMemory }: { task: AgentTask; onOpenMemory?: () => 
 type AcpConnState = "connected" | "connecting" | "error" | "disconnected";
 
 /**
- * 会话右下角 ACP 连接状态指示器与重启弹窗（参照 Codeg `ComposerConnectionStatus`）：
- * 展示实时连接态、工作目录、会话 ID 与报错信息，并支持一键重启 ACP 连接进程。
+ * 会话右下角引擎 / ACP 连接状态指示器与重启弹窗：
+ *  - 对标准 ACP 智能体展示 `ACP` 与「重启 ACP」；
+ *  - 对内置 TangWorker 等非 ACP 原生引擎展示 `内置 / 引擎` 与「重启引擎」，避免误标为 ACP。
  */
 function AcpConnectionStatus({ task }: { task: AgentTask }) {
   const tx = useTx();
@@ -202,6 +203,8 @@ function AcpConnectionStatus({ task }: { task: AgentTask }) {
 
   const busy = isBusy(task.status);
   const archived = task.status === "archived";
+  const isNative = isNativeEngineProvider(task.provider);
+  const pillText = isNative ? (task.provider === "tangworker" ? tx("Built-in") : tx("Engine")) : "ACP";
 
   let connState: AcpConnState;
   let detailLabel: string;
@@ -227,8 +230,12 @@ function AcpConnectionStatus({ task }: { task: AgentTask }) {
 
   const agentLabel = providerName(task.provider);
   const tooltip = task.error
-    ? tx("ACP {status}: {error}").replace("{status}", detailLabel).replace("{error}", task.error)
-    : tx("{agent} ACP · {status}").replace("{agent}", agentLabel).replace("{status}", detailLabel);
+    ? (isNative ? tx("Engine {status}: {error}") : tx("ACP {status}: {error}"))
+        .replace("{status}", detailLabel)
+        .replace("{error}", task.error)
+    : (isNative ? tx("{agent} · {status}") : tx("{agent} ACP · {status}"))
+        .replace("{agent}", agentLabel)
+        .replace("{status}", detailLabel);
 
   const handleRestart = () => {
     if (restarting || archived) return;
@@ -237,14 +244,14 @@ function AcpConnectionStatus({ task }: { task: AgentTask }) {
       .then(() => {
         notifications().notify({
           level: "info",
-          title: tx("ACP restarted"),
+          title: isNative ? tx("Engine restarted") : tx("ACP restarted"),
           body: tx("{agent} connection is ready.").replace("{agent}", agentLabel),
         });
       })
       .catch((e: unknown) => {
         notifications().notify({
           level: "error",
-          title: tx("Failed to restart ACP"),
+          title: isNative ? tx("Failed to restart engine") : tx("Failed to restart ACP"),
           body: e instanceof Error ? e.message : String(e),
         });
       })
@@ -259,19 +266,22 @@ function AcpConnectionStatus({ task }: { task: AgentTask }) {
         className={styles.acpTrigger}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={tx("ACP connection status: {status}").replace("{status}", detailLabel)}
+        aria-label={(isNative
+          ? tx("Engine connection status: {status}")
+          : tx("ACP connection status: {status}")
+        ).replace("{status}", detailLabel)}
         title={tooltip}
         onClick={() => setOpen((v) => !v)}
       >
         <span className={styles.acpDot} data-state={connState} aria-hidden="true" />
-        <span>ACP</span>
+        <span>{pillText}</span>
       </button>
       <Popup
         open={open}
         anchor={anchorRef}
         placement="top-end"
         offset={6}
-        aria-label={tx("ACP connection")}
+        aria-label={isNative ? tx("Engine connection") : tx("ACP connection")}
         className={styles.acpPopup}
         onClose={() => setOpen(false)}
       >
@@ -300,12 +310,22 @@ function AcpConnectionStatus({ task }: { task: AgentTask }) {
         </dl>
 
         {busy && !archived && (
-          <p className={styles.acpPopupWarn}>{tx("Restarting ACP will interrupt the current reply.")}</p>
+          <p className={styles.acpPopupWarn}>
+            {isNative
+              ? tx("Restarting the engine will interrupt the current reply.")
+              : tx("Restarting ACP will interrupt the current reply.")}
+          </p>
         )}
 
         <Button size="small" className={styles.acpRestartBtn} disabled={restarting || archived} onClick={handleRestart}>
           <Icon name="refresh" size={12} className={clsx(restarting && styles.acpSpin)} />
-          {restarting ? tx("Restarting ACP…") : tx("Restart ACP")}
+          {isNative
+            ? restarting
+              ? tx("Restarting engine…")
+              : tx("Restart engine")
+            : restarting
+              ? tx("Restarting ACP…")
+              : tx("Restart ACP")}
         </Button>
       </Popup>
     </>

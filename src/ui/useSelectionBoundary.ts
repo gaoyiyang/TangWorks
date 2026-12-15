@@ -34,8 +34,11 @@ export function useSelectionBoundary(ref: RefObject<HTMLElement | null>): void {
         ? { node: selection.focusNode, offset: selection.focusOffset }
         : { node: selection.anchorNode, offset: selection.anchorOffset };
       const edge = textEdge(root, bounds.comparePoint(outside.node, outside.offset) < 0 ? "start" : "end");
+      // 重设跨界选区时同步保留阅读容器当前的 scrollTop，防止浏览器因焦点锚点变更向上跳滚
+      const prevTop = root.scrollTop;
       if (anchorIn) selection.setBaseAndExtent(selection.anchorNode, selection.anchorOffset, edge.node, edge.offset);
       else selection.setBaseAndExtent(edge.node, edge.offset, selection.focusNode, selection.focusOffset);
+      if (root.scrollTop !== prevTop) root.scrollTop = prevTop;
     };
     // While a drag starts in the pane, make everything outside it unselectable so the
     // browser never extends the selection there (see global.css).

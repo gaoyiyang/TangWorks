@@ -133,10 +133,12 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
             let Some(value) = m.get("value").and_then(Value::as_str) else { continue };
             let name = m.get("name").and_then(Value::as_str).unwrap_or(value);
             let provider = m.get("provider").and_then(Value::as_str).unwrap_or_default();
+            // 透传 TangWorker 构造的「供应商名称 · 上下文 · 多模态 · 思考」结构化描述，供前端按供应商树展示
+            let description = m.get("description").and_then(Value::as_str).unwrap_or(provider);
             model_options.push(json!({
                 "value": value,
                 "name": name,
-                "description": provider,
+                "description": description,
             }));
             let thinking_levels: Vec<String> = m
                 .get("thinkingLevels")
@@ -146,7 +148,14 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
             let level_opt = if thinking_levels.is_empty() {
                 None
             } else {
-                let default_level = if thinking_levels.iter().any(|l| l == "medium") {
+                // 优先使用模型配置页指定的默认思考挡位，否则在允许挡位中优先 medium 或首项
+                let configured_default = m
+                    .get("defaultThinkingLevel")
+                    .and_then(Value::as_str)
+                    .filter(|d| thinking_levels.iter().any(|l| l == d));
+                let default_level = if let Some(d) = configured_default {
+                    d.to_owned()
+                } else if thinking_levels.iter().any(|l| l == "medium") {
                     "medium".to_owned()
                 } else {
                     thinking_levels[0].clone()
@@ -181,6 +190,36 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
         if let Some(level_opt) = first_levels {
             options.push(level_opt);
         }
+        // 暴露标准权限模式配置项，使新任务面板及「默认跳过权限确认」策略均可直接控制 TangWorker 权限
+        let default_mode = init
+            .get("defaultPermissionMode")
+            .and_then(Value::as_str)
+            .filter(|m| matches!(*m, "default" | "acceptEdits" | "bypassPermissions"))
+            .unwrap_or("default");
+        options.push(json!({
+            "id": "mode",
+            "name": "Mode",
+            "category": "mode",
+            "type": "select",
+            "currentValue": default_mode,
+            "options": [
+                {
+                    "value": "default",
+                    "name": "Ask",
+                    "description": "Ask before editing files or running shell commands",
+                },
+                {
+                    "value": "acceptEdits",
+                    "name": "Accept edits",
+                    "description": "Automatically allow file edits; ask before running shell commands",
+                },
+                {
+                    "value": "bypassPermissions",
+                    "name": "Bypass permissions",
+                    "description": "Allow all file edits and shell commands without asking",
+                },
+            ],
+        }));
 
         Ok(Discovered { commands: Vec::new(), options: Value::Array(options), levels })
     })
@@ -442,6 +481,11 @@ impl TangWorkerShim {
                 if let Some(raw_input) = params.get("rawInput") {
                     update["rawInput"] = raw_input.clone();
                 }
+                if let Some(mcp_server) = params.get("mcpServer").and_then(Value::as_str)
+                    && !mcp_server.is_empty()
+                {
+                    update["_meta"] = json!({ "mcpServer": mcp_server });
+                }
                 self.emit_update(&session_id, update);
             }
             "event.tool_output" => {
@@ -499,6 +543,48 @@ impl TangWorkerShim {
                         json!({ "sessionUpdate": "config_option_update", "configOptions": options }),
                     );
                 }
+            }
+            "event.commands" => {
+                if let Some(commands) = params.get("commands") {
+                    self.emit_update(
+                        &session_id,
+                        json!({ "sessionUpdate": "available_commands_update", "availableCommands": commands }),
+                    );
+                }
+            }
+            "event.session_info" => {
+                // 将 TangWorker 自动生成或通过 set_session_title 工具更新的标题翻译为标准 ACP `session_info_update`
+                if let Some(title) =
+                    params.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty())
+                {
+                    let mut update = json!({
+                        "sessionUpdate": "session_info_update",
+                        "title": title,
+                    });
+                    if params.get("userNamed").and_then(Value::as_bool) == Some(true) {
+                        update["userNamed"] = json!(true);
+                    }
+                    self.emit_update(&session_id, update);
+                }
+            }
+            "event.retry" => {
+                // 翻译为原生 `openidea_retry` 更新：携带 attempt 时展示断连原因与重试倒计时，缺省时清空重试横幅
+                let mut update = json!({ "sessionUpdate": crate::RETRY_UPDATE });
+                if let Some(attempt) = params.get("attempt").and_then(Value::as_u64) {
+                    update["attempt"] = json!(attempt);
+                    if let Some(max) = params.get("maxRetries").and_then(Value::as_u64) {
+                        update["maxRetries"] = json!(max);
+                    }
+                    if let Some(delay) = params.get("retryDelayMs").and_then(Value::as_u64) {
+                        update["retryDelayMs"] = json!(delay);
+                    }
+                    if let Some(err) = params.get("error").and_then(Value::as_str)
+                        && !err.is_empty()
+                    {
+                        update["error"] = json!(err);
+                    }
+                }
+                self.emit_update(&session_id, update);
             }
             "event.error" => {
                 if let Some(message) = params.get("message").and_then(Value::as_str)
@@ -563,7 +649,8 @@ impl TangWorkerShim {
                     "agentInfo": agent_info,
                     "agentCapabilities": {
                         "loadSession": true,
-                        "mcpCapabilities": { "stdio": true },
+                        "promptCapabilities": { "image": true, "embeddedContext": true },
+                        "mcpCapabilities": { "stdio": true, "http": true, "sse": true },
                         "sessionCapabilities": { "fork": {} },
                         "_meta": {
                             "openidea": {
@@ -615,9 +702,12 @@ impl TangWorkerShim {
                 }))
             }
             "session/prompt" => {
-                // `session.prompt` 持续整轮工具执行，不加短超时
+                // `session.prompt` 持续整轮工具执行，不加短超时；若重试耗尽或模型报错则显式返回错误给时间线展示
                 let res =
                     worker.request("session.prompt", params, None).await.map_err(|e| (codes::INTERNAL_ERROR, e))?;
+                if let Some(err) = res.get("error").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+                    return Err((codes::INTERNAL_ERROR, err.to_owned()));
+                }
                 let stop_reason = res.get("stopReason").and_then(Value::as_str).unwrap_or("end_turn");
                 Ok(json!({ "stopReason": stop_reason }))
             }
@@ -700,6 +790,9 @@ fn session_request_params(params: &Value, session_id: Option<&str>) -> Value {
     if let Some(off) = params.pointer("/_meta/openidea/mcpServersOff") {
         out["mcpServersOff"] = off.clone();
     }
+    if let Some(skills) = params.pointer("/_meta/openidea/skills/tangworkerSkills") {
+        out["skills"] = skills.clone();
+    }
     out
 }
 
@@ -773,6 +866,10 @@ mod tests {
         let peer = connect(&spec, dir.path(), Arc::new(ide_jsonrpc::NoopHandler), Box::new(|_| {})).unwrap();
         let init: Value = peer.request("initialize", json!({ "protocolVersion": 1 }), None).await.unwrap();
         assert_eq!(init["agentInfo"]["name"], "tangworker");
+        assert_eq!(init["agentCapabilities"]["promptCapabilities"]["image"], json!(true));
+        assert_eq!(init["agentCapabilities"]["mcpCapabilities"]["stdio"], json!(true));
+        assert_eq!(init["agentCapabilities"]["mcpCapabilities"]["http"], json!(true));
+        assert_eq!(init["agentCapabilities"]["mcpCapabilities"]["sse"], json!(true));
         assert_eq!(init["agentCapabilities"]["sessionCapabilities"]["fork"], json!({}));
         assert_eq!(init["agentCapabilities"]["_meta"]["openidea"]["rollback"], json!(true));
         assert_eq!(init["agentCapabilities"]["_meta"]["openidea"]["steer"], json!(true));
@@ -783,7 +880,24 @@ mod tests {
             .unwrap();
         let sid = created["sessionId"].as_str().unwrap();
         assert!(sid.starts_with("tw-"));
-        assert!(created["configOptions"].as_array().is_some_and(|a| !a.is_empty()));
+        let config_options = created["configOptions"].as_array().unwrap();
+        assert!(!config_options.is_empty());
+        assert!(config_options.iter().any(|o| o["id"] == "mode" && o["category"] == "mode"));
+
+        // 验证权限模式切换为完全允许（bypassPermissions）可正常生效
+        let switched: Value = peer
+            .request(
+                "session/set_config_option",
+                json!({ "sessionId": sid, "configId": "mode", "value": "bypassPermissions" }),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            switched["configOptions"]
+                .as_array()
+                .is_some_and(|opts| opts.iter().any(|o| o["id"] == "mode" && o["currentValue"] == "bypassPermissions"))
+        );
 
         // 验证 rollback 与 fork 均可通过进程内 Shim 正常响应
         let _: Value = peer.request("_openidea/rollback", json!({ "sessionId": sid, "turns": 1 }), None).await.unwrap();

@@ -19,19 +19,52 @@ export const SESSIONS_DIR = "sessions";
 
 export const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
+/** TangWorker 会话权限模式：default（逐次确认）、acceptEdits（自动允许文件编辑）、bypassPermissions（完全允许，含命令执行）。 */
+export const PERMISSION_MODES = ["default", "acceptEdits", "bypassPermissions"] as const;
+export type PermissionMode = (typeof PERMISSION_MODES)[number];
+
+export function isPermissionMode(value: unknown): value is PermissionMode {
+  return typeof value === "string" && (PERMISSION_MODES as readonly string[]).includes(value);
+}
+
+export type ProviderApi = "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai";
+
+export interface ProviderModelSettings {
+  id: string;
+  name?: string;
+  enabled?: boolean;
+  imageInput?: boolean;
+  videoInput?: boolean;
+  contextWindow?: number;
+  maxTokens?: number;
+  reasoning?: boolean;
+  /** 该模型支持的思考挡位列表（按顺序暴露给前端选择器，如 `["high", "max"]`）。 */
+  thinkingLevels?: ThinkingLevel[];
+  /** 该模型默认选中的思考强度（需落在 `thinkingLevels` 范围内）。 */
+  thinkingLevel?: ThinkingLevel;
+}
+
 export interface ProviderSettings {
+  /** Optional display name for custom providers. */
+  name?: string;
+  /** Protocol / API format used to call this provider. */
+  api?: ProviderApi;
   /** Overrides the provider's endpoint (OpenAI-compatible gateways, private deployments). */
   baseUrl?: string;
   /** Stored in `auth.json`; kept here only for a one-way import. */
   apiKey?: string;
-  /** Extra model ids the gateway serves, beyond the provider's own catalog. */
-  models?: string[];
+  /** Whether this provider is enabled in the model picker (defaults to true). */
+  enabled?: boolean;
+  /** Models configured under this provider (supports legacy string ids or rich capability objects). */
+  models?: (string | ProviderModelSettings)[];
 }
 
 export interface TangWorkerSettings {
   defaultProvider?: string;
   defaultModel?: string;
   defaultThinkingLevel?: ThinkingLevel;
+  /** 新会话默认权限模式（缺省为 `default`，可设为 `acceptEdits` 或 `bypassPermissions`）。 */
+  defaultPermissionMode?: PermissionMode;
   providers?: Record<string, ProviderSettings>;
   /** Extra environment values for provider auth resolution; never the ambient shell. */
   env?: Record<string, string>;
@@ -40,6 +73,21 @@ export interface TangWorkerSettings {
 
 export function isThinkingLevel(value: unknown): value is ThinkingLevel {
   return typeof value === "string" && (THINKING_LEVELS as readonly string[]).includes(value);
+}
+
+/** 规范化用户配置的思考挡位列表（支持数组或逗号分隔字符串，按官方升序去重）。 */
+export function normalizeThinkingLevels(value: unknown): ThinkingLevel[] {
+  const rawItems: string[] = Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : typeof value === "string"
+      ? value.split(/[,，\s]+/)
+      : [];
+  const chosen = new Set<ThinkingLevel>();
+  for (const raw of rawItems) {
+    const clean = raw.trim().toLowerCase();
+    if (isThinkingLevel(clean)) chosen.add(clean);
+  }
+  return THINKING_LEVELS.filter((level) => chosen.has(level));
 }
 
 /** The TangWorker home: `TANGWORKER_HOME`, else `<home>/.tangworker` (the host always injects it). */
@@ -132,10 +180,12 @@ export class ConfigStore {
     const baseUrl = env.TANGWORKER_BASE_URL?.trim();
     const apiKey = env.TANGWORKER_API_KEY?.trim();
     const thinking = env.TANGWORKER_THINKING_LEVEL?.trim();
+    const permissionMode = env.TANGWORKER_PERMISSION_MODE?.trim();
     const next: TangWorkerSettings = { ...settings };
     if (provider) next.defaultProvider = provider;
     if (model) next.defaultModel = model;
     if (isThinkingLevel(thinking)) next.defaultThinkingLevel = thinking;
+    if (isPermissionMode(permissionMode)) next.defaultPermissionMode = permissionMode;
     if (baseUrl || apiKey) {
       const id = provider || next.defaultProvider || "openai";
       next.providers = { ...(next.providers ?? {}), [id]: { ...(next.providers?.[id] ?? {}), baseUrl, apiKey } };
@@ -143,15 +193,17 @@ export class ConfigStore {
     return next;
   }
 
-  /** Moves `providers.<id>.apiKey` values written by hand into `auth.json`, once. */
+  /** Moves `providers.<id>.apiKey` values into `auth.json` (overwriting when updated in settings UI). */
   importInlineKeys(): void {
     const settings = this.readSettings();
     const providers = settings.providers ?? {};
-    const inline = Object.entries(providers).filter(([, value]) => typeof value?.apiKey === "string" && value.apiKey);
+    const inline = Object.entries(providers).filter(
+      ([, value]) => typeof value?.apiKey === "string" && value.apiKey.trim(),
+    );
     if (inline.length === 0) return;
     const credentials = this.readAuth();
     for (const [id, value] of inline) {
-      if (!credentials[id]) credentials[id] = { type: "api_key", key: value.apiKey };
+      credentials[id] = { type: "api_key", key: value.apiKey!.trim() };
     }
     this.writeAuth(credentials);
     const next: Record<string, ProviderSettings> = {};

@@ -495,6 +495,18 @@ export async function refreshModels(
   await refreshProviderModels(selected, force, model, draftGeneration);
 }
 
+/** 强制刷新指定智能体的模型目录（不受当前新建会话所选智能体限制，保存供应商/模型配置后立即生效）。 */
+export async function refreshProviderCatalog(providerId: string): Promise<void> {
+  if (useProject.getState().project?.trusted === false) return;
+  const provider = useAgents.getState().providers.find((p) => p.id === providerId);
+  if (!provider?.installed) return;
+  const isDraft = selectedProvider()?.id === providerId;
+  const model = isDraft
+    ? (draftConfig(provider, useAgents.getState().draft).find((o) => o.category === "model")?.current ?? null)
+    : null;
+  await refreshProviderModels(provider, true, model, isDraft ? draftGeneration : null);
+}
+
 /** Discover switch candidates without using or updating the session's settings. */
 export async function refreshTaskModels(id: string, force = true, model: string | null = null): Promise<void> {
   const { tasks, providers } = useAgents.getState();
@@ -2129,6 +2141,15 @@ export async function setTaskMemoryOverrides(task: string, overrides: AgentMemor
   }));
 }
 
+/** 工作台视图当前正在展示的输入框 key（`HOME` 或具体任务 ID）；非工作台模式时为 null。 */
+let activeWorkbenchComposerKey: string | null = null;
+
+/** 供工作台画布同步当前活跃的输入框目标，确保右侧项目树「发送给 Agent」能准确投递到新建会话页或当前会话。 */
+export function setActiveWorkbenchComposer(key: string | null): void {
+  activeWorkbenchComposerKey = key;
+  if (key) useAgents.setState({ lastComposer: key });
+}
+
 /** The composer the user is looking at: the Agents surface on show, else the one typed in last. */
 function activeComposerKey(): string {
   const s = useAgents.getState();
@@ -2137,6 +2158,9 @@ function activeComposerKey(): string {
     const task = s.tasks.get(id);
     return !!task && task.status !== "archived";
   };
+  // 工作台模式下优先投递到当前可见画布（新建会话页 HOME 或当前会话），避免被旧会话 lastComposer 截胡
+  if (activeWorkbenchComposerKey === HOME) return HOME;
+  if (editableTask(activeWorkbenchComposerKey)) return activeWorkbenchComposerKey;
   // The tool window shows one conversation at a time; its inline New Task page wins.
   if (s.sessionLocation === "toolWindow") {
     if (s.homeOpen) return HOME;
@@ -2164,7 +2188,9 @@ export function homeProjectRoot(): string | null {
   const project = useProject.getState().project;
   const members = project?.workspace?.projects ?? [];
   const last = useAgents.getState().draft.projectRoot;
-  return last && members.includes(last) ? last : (members[0] ?? project?.root ?? null);
+  // 工作台模式下新建会话页可选中任意纳管项目（不限于当前窗口单项目），优先尊重 draft.projectRoot
+  if (last) return last;
+  return members[0] ?? project?.root ?? null;
 }
 
 /** A file or folder (trailing slash) to reference, with the lines meant. */
@@ -2185,6 +2211,17 @@ export function composerReferenceContext() {
     members: project?.workspace?.projects,
   };
   return { key, task, roots };
+}
+
+/** 工作台跨项目文件回退引用：当文件位于工作台多项目树中其他目录时，仍构造合法 FileRef 而不误拦截。 */
+function fallbackWorkbenchReference(root: string, targetPath: string): FileRef {
+  const cleanTarget = targetPath.replace(/[\\/]+$/, "");
+  const normTarget = cleanTarget.replace(/\\/g, "/");
+  const normRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (normRoot && normTarget.toLowerCase().startsWith(`${normRoot.toLowerCase()}/`)) {
+    return { path: cleanTarget, rel: normTarget.slice(normRoot.length + 1) };
+  }
+  return { path: cleanTarget, rel: normTarget };
 }
 
 /**
@@ -2211,11 +2248,14 @@ export function appendToComposer(
   targets: readonly ReferenceTarget[] = [],
 ): number {
   const { key, task, roots } = composerReferenceContext();
+  const inWorkbench = activeWorkbenchComposerKey !== null;
   const current = composerDraft(key);
   const files: FileRef[] = [];
   const mentions: string[] = [];
   for (const { path, lines } of targets) {
-    const ref = roots.root ? referenceOf(roots, path) : null;
+    const ref =
+      (roots.root ? referenceOf(roots, path) : null) ??
+      (inWorkbench ? fallbackWorkbenchReference(roots.root, path) : null);
     if (!ref) continue;
     // A folder keeps its trailing slash, so its chip is a folder reference.
     const rel = /[\\/]$/.test(path) && ref.rel !== "." ? `${ref.rel}/` : ref.rel;
@@ -2228,7 +2268,8 @@ export function appendToComposer(
   if (!joined) {
     // Every reference is already in the message: show it rather than doing nothing.
     if (!files.length) return 0;
-    if (task) openTask(task.id);
+    if (inWorkbench) focusComposer(key);
+    else if (task) openTask(task.id);
     else openHome();
     return files.length;
   }
@@ -2244,7 +2285,8 @@ export function appendToComposer(
       files.findIndex((o) => o.path === f.path && o.rel === f.rel) === i,
   );
   updateComposer(key, { text, files: [...current.files, ...added] });
-  if (task) openTask(task.id);
+  if (inWorkbench) focusComposer(key);
+  else if (task) openTask(task.id);
   else openHome();
   return files.length;
 }

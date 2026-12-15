@@ -50,7 +50,7 @@
   "app.lightEdit.openProjectTooltip": "Abrir {folder} como proyecto",
   "app.log.failed": "No se puede mostrar el registro",
   "app.project.opening": "Abriendo {name}…",
-  "app.title.default": "TangWorks",
+  "app.title.default": "Ruito",
   "app.unsaved.body": "{count, plural, one {# archivo tiene} other {# archivos tienen}} cambios sin guardar en {project}. ¿Guardar antes de cerrar?",
   "app.unsaved.discard": "No guardar",
   "app.unsaved.save": "Guardar todo",

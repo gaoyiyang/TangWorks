@@ -452,10 +452,16 @@ fn run_tangworker(paths: &AgentPaths) -> PreflightResult {
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v.as_object().map(|o| !o.is_empty()))
         .unwrap_or(false);
+    let settings_file = home.join("settings.json");
+    let has_settings_provider = std::fs::read_to_string(&settings_file)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("providers")?.as_object().map(|o| !o.is_empty()))
+        .unwrap_or(false);
     let has_env_key = spec_of(paths, "tangworker").is_some_and(|spec| {
         spec.env.iter().any(|(k, v)| !v.trim().is_empty() && (k.ends_with("_API_KEY") || k == "ANTHROPIC_AUTH_TOKEN"))
     });
-    if has_auth_file || has_env_key {
+    if has_auth_file || has_settings_provider || has_env_key {
         checks.push(pass("auth", "Provider credentials", format!("Configured ({})", home.display())));
     } else {
         checks.push(warn(

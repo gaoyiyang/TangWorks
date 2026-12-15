@@ -38,6 +38,8 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { copySourceOf } from "@/platform/clipboardSource";
 import { readClipboardText } from "@/platform/clipboard";
 import { blobLink, blobPathCandidates, isRemoteOf, markdownLink, pastedUrl } from "./composerLinks";
+import { sortProvidersByPreferences, useAgentPreferences } from "./agentPreferences";
+import { filterSupersededLegacyProviders } from "./providerOptions";
 import {
   EDITOR_TAB_MIME,
   getAgentContextSources,
@@ -107,6 +109,7 @@ import { useAgentSettings } from "./agentSettings";
 import styles from "./Composer.module.css";
 import { isImeKey } from "@/platform/ime";
 import { ipcPath } from "@/platform/paths";
+import { searchLiveFiles } from "./liveFileSearch";
 
 const MAX_ITEMS = 12;
 const MAX_OPEN_EDITORS = 5;
@@ -311,13 +314,21 @@ export function Composer(props: ComposerProps) {
   const [files, setFiles] = useState<Item[]>([]);
   const [active, setActive] = useState(0);
   const providers = useAgents((s) => s.providers);
-  // @ 提及只需要会话的 id / 标题 / provider：用稳定签名订阅，避免每次 usage 更新都重绘所有输入框
+  const agentDisabledIds = useAgentPreferences((s) => s.disabledIds);
+  const agentHiddenIds = useAgentPreferences((s) => s.hiddenIds);
+  const agentPrefOrder = useAgentPreferences((s) => s.order);
+  // 仅在 @ 提及弹窗激活时才订阅会话签名，且剔除高频跳动的 updatedMs，避免后台流式输出反复重绘当前输入框导致卡顿
+  const atPopupActive = completion?.kind === "file";
   const mentionTaskSignature = useAgents((s) => {
+    if (!atPopupActive) return "";
     let signature = "";
-    for (const t of s.tasks.values()) signature += `${t.id}\u0000${t.title}\u0000${t.provider}\u0000${t.updatedMs}\n`;
+    for (const t of s.tasks.values()) signature += `${t.id}\u0000${t.title}\u0000${t.provider}\n`;
     return signature;
   });
-  const tasks = useMemo(() => useAgents.getState().tasks, [mentionTaskSignature]);
+  const tasks = useMemo(
+    () => (atPopupActive ? useAgents.getState().tasks : new Map<string, AgentTask>()),
+    [atPopupActive, mentionTaskSignature],
+  );
   const recalled = useRef<{ index: number; stash: string }>({
     index: -1,
     stash: "",
@@ -346,6 +357,9 @@ export function Composer(props: ComposerProps) {
   const onPasteRef = useRef<(e: ClipboardEvent, view: EditorView) => boolean>(() => false);
   const onContextMenuRef = useRef<(e: MouseEvent, view: EditorView) => boolean>(() => false);
   const onUpdateRef = useRef<(u: ViewUpdate) => void>(() => {});
+  const onCompositionEndRef = useRef<(view: EditorView) => void>(() => {});
+  const lastDispatchedFiles = useRef<readonly FileRef[] | undefined>(undefined);
+  const lastDispatchedCommands = useRef<readonly AgentCommand[] | undefined>(undefined);
 
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -372,6 +386,11 @@ export function Composer(props: ComposerProps) {
               cut: (e, v) => onCopyRef.current(e, v),
               paste: (e, v) => onPasteRef.current(e, v),
               contextmenu: (e, v) => onContextMenuRef.current(e, v),
+              // 中文/CJK 输入法上屏结束时立刻刷新 @ / 补全查询，解决输入汉字后菜单不即时响应的问题
+              compositionend: (_e, v) => {
+                onCompositionEndRef.current(v);
+                return false;
+              },
             }),
           ),
           referenceExtensions(),
@@ -414,9 +433,10 @@ export function Composer(props: ComposerProps) {
   }, [tx, id]);
 
   // The store's text changed elsewhere (a quote, Send to Agent, a restored message).
+  // 输入法正在组合输入时绝不强行覆盖文档，防止 WebView2 IME 组合态被破坏导致输入框卡住。
   useLayoutEffect(() => {
     const view = viewRef.current;
-    if (!view) return;
+    if (!view || view.composing) return;
     const textChanged = view.state.doc.toString() !== text;
     if (!textChanged && view.state.field(composerImages).images === draftImages) return;
     view.dispatch({
@@ -430,12 +450,45 @@ export function Composer(props: ComposerProps) {
   }, [text, draftImages, id]);
 
   useLayoutEffect(() => {
-    viewRef.current?.dispatch({ effects: setReferences.of(draftFiles ?? []) });
+    const view = viewRef.current;
+    if (!view || view.composing) return;
+    const nextFiles = draftFiles ?? [];
+    if (lastDispatchedFiles.current === nextFiles) return;
+    lastDispatchedFiles.current = nextFiles;
+    view.dispatch({ effects: setReferences.of(nextFiles) });
   }, [draftFiles, id]);
 
   useLayoutEffect(() => {
-    viewRef.current?.dispatch({ effects: setCommands.of(props.commands) });
+    const view = viewRef.current;
+    if (!view || view.composing) return;
+    if (lastDispatchedCommands.current === props.commands) return;
+    lastDispatchedCommands.current = props.commands;
+    view.dispatch({ effects: setCommands.of(props.commands) });
   }, [props.commands, id]);
+
+  const refreshCompletionFromView = useCallback((view: EditorView, resetActive: boolean) => {
+    const next = completionAt(view.state.doc.toString(), view.state.selection.main.head);
+    const from = next?.from ?? null;
+    if (from === null || from !== completionFrom.current) setAtTab("all");
+    completionFrom.current = from;
+    setCompletion(next);
+    if (resetActive) setActive(0);
+  }, []);
+
+  useLayoutEffect(() => {
+    onCompositionEndRef.current = (view: EditorView) => {
+      // WebView2 中 compositionend 回调时 CodeMirror 事务可能尚未提交，微任务 + 下一帧各校验一次确保汉字上屏瞬间即时响应
+      queueMicrotask(() => {
+        if (viewRef.current === view) refreshCompletionFromView(view, true);
+      });
+      requestAnimationFrame(() => {
+        if (viewRef.current === view) {
+          updateComposer(id, { text: view.state.doc.toString(), images: view.state.field(composerImages).images });
+          refreshCompletionFromView(view, true);
+        }
+      });
+    };
+  }, [id, refreshCompletionFromView]);
 
   const onUpdate = (u: ViewUpdate) => {
     if (u.docChanged) {
@@ -452,9 +505,9 @@ export function Composer(props: ComposerProps) {
     }
     if (u.docChanged || u.selectionSet) {
       const composing = u.view.composing || u.view.compositionStarted;
-      const next = composing ? null : completionAt(u.state.doc.toString(), u.state.selection.main.head);
-      // A fresh `@` starts on All so an agent name is never hidden by an old Files/Sessions tab;
-      // typing on inside the same mention keeps the tab the reader chose.
+      // 组合输入过程中若已有 @ 菜单打开，先实时尝试解析当前文档（汉字上屏瞬间或预编辑态均不闪灭，不清空菜单）
+      const next = completionAt(u.state.doc.toString(), u.state.selection.main.head);
+      if (composing && !next) return;
       const from = next?.from ?? null;
       if (from === null || from !== completionFrom.current) setAtTab("all");
       completionFrom.current = from;
@@ -535,12 +588,34 @@ export function Composer(props: ComposerProps) {
           .catch(() => alive && setFiles([]));
         return;
       }
-      Promise.all([call(commands.findFiles(query, MAX_ITEMS)), call(commands.findDirs(query, MAX_ITEMS))])
-        .then(async ([found, dirs]) => {
+      // 优先结合目标目录 `root` 的实时磁盘扫描（确保工作台切换项目/Worktree 及新建中文文件即时可搜）；
+      // 当 `root` 属于当前窗口打开的项目/工作区/Worktree（或无多项目隔离的测试环境）时，同时合并后端索引结果。
+      const winProject = useProject.getState().project;
+      const winRoot = winProject?.root ?? "";
+      const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+      const normRoot = norm(root);
+      const normProjRoot = norm(projectRoot);
+      const normWinRoot = norm(winRoot);
+      const workspaceRoots = (winProject?.workspace?.projects ?? []).map(norm);
+      const includeWindowIndex =
+        !normWinRoot ||
+        normRoot === normWinRoot ||
+        normProjRoot === normWinRoot ||
+        normRoot.startsWith(`${normWinRoot}/`) ||
+        workspaceRoots.some(
+          (m) =>
+            normRoot === m || normRoot.startsWith(`${m}/`) || normProjRoot === m || normProjRoot.startsWith(`${m}/`),
+        );
+
+      Promise.all([
+        root ? searchLiveFiles(root, query, MAX_ITEMS).catch(() => []) : Promise.resolve([]),
+        includeWindowIndex ? call(commands.findFiles(query, MAX_ITEMS)).catch(() => []) : Promise.resolve([]),
+        includeWindowIndex ? call(commands.findDirs(query, MAX_ITEMS)).catch(() => []) : Promise.resolve([]),
+      ])
+        .then(async ([liveMatches, found, dirs]) => {
           if (!alive) return;
-          // A bare `@`: the files open in editors, then the root (the index has nothing to
-          // match on).
-          if (!query && found.length + dirs.length === 0) {
+          // 裸 `@`（空查询）：先显示已打开编辑器，再显示当前项目根目录实时文件
+          if (!query && liveMatches.length === 0 && found.length + dirs.length === 0) {
             const open: Item[] = [];
             for (const path of openEditorPaths()) {
               const ref = isVirtualUri(path) ? null : refOf(path);
@@ -563,15 +638,34 @@ export function Composer(props: ComposerProps) {
             );
             return;
           }
-          setFiles(
-            mergeMatches(found, dirs, MAX_ITEMS).map((f) => {
-              const ref = refOf(f.path) ?? { path: f.path, rel: f.rel };
-              // The index names a file from the window's root; the highlight follows the shorter name.
-              const cut = f.rel.endsWith(ref.rel) ? f.rel.length - ref.rel.length : null;
-              const indices = cut === null ? [] : f.indices.filter((i) => i >= cut).map((i) => i - cut);
-              return { kind: "file", rel: ref.rel, dir: f.dir, indices, path: ref.path };
-            }),
-          );
+
+          const seen = new Set<string>();
+          const merged: Item[] = [];
+
+          // 1. 先放入实时磁盘搜索结果（覆盖新建未建索引文件、中文文件名以及工作台任意项目目录）
+          for (const m of liveMatches) {
+            const ref = refOf(m.path) ?? { path: m.path, rel: m.rel };
+            const k = norm(ref.path);
+            if (seen.has(k)) continue;
+            seen.add(k);
+            const cut = m.rel.endsWith(ref.rel) ? m.rel.length - ref.rel.length : null;
+            const indices = cut === null ? [] : m.indices.filter((i) => i >= cut).map((i) => i - cut);
+            merged.push({ kind: "file", rel: ref.rel, dir: m.dir, indices, path: ref.path });
+          }
+
+          // 2. 同项目/工作区场景合并后端全量索引命中（覆盖深层路径与多成员工作区）
+          for (const f of mergeMatches(found, dirs, MAX_ITEMS)) {
+            if (merged.length >= MAX_ITEMS) break;
+            const ref = refOf(f.path) ?? { path: f.path, rel: f.rel };
+            const k = norm(ref.path);
+            if (seen.has(k)) continue;
+            seen.add(k);
+            const cut = f.rel.endsWith(ref.rel) ? f.rel.length - ref.rel.length : null;
+            const indices = cut === null ? [] : f.indices.filter((i) => i >= cut).map((i) => i - cut);
+            merged.push({ kind: "file", rel: ref.rel, dir: f.dir, indices, path: ref.path });
+          }
+
+          setFiles(merged.slice(0, MAX_ITEMS));
         })
         .catch(() => alive && setFiles([]));
     }, 60);
@@ -579,7 +673,7 @@ export function Composer(props: ComposerProps) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [completion?.kind, completion?.query, root, refOf]);
+  }, [completion?.kind, completion?.query, root, projectRoot, refOf]);
 
   // `!` completion: paths under the task's folder for the word being typed.
   // Every task's `!` commands, for a conversation that hasn't run one yet.
@@ -627,8 +721,14 @@ export function Composer(props: ComposerProps) {
     if (completion.kind === "file") {
       const q = completion.query.toLowerCase();
       const activeTab = atTab;
-      // 可用于委派的目标智能体（已安装优先）
-      const matchingAgents: Item[] = [...providers]
+      // 可用于委派的目标智能体：过滤旧版重复 Legacy 条目与未启用/隐藏项，并按用户偏好排序（已安装优先）
+      const eligibleProviders = sortProvidersByPreferences(
+        filterSupersededLegacyProviders(providers).filter(
+          (p) => !agentDisabledIds.includes(p.id) && !agentHiddenIds.includes(p.id),
+        ),
+        agentPrefOrder,
+      );
+      const matchingAgents: Item[] = eligibleProviders
         .filter((p) => {
           if (activeTab === "all" && !q && !p.installed) return false;
           return !q || p.id.toLowerCase().includes(q) || p.name.toLowerCase().includes(q);
@@ -754,6 +854,9 @@ export function Composer(props: ComposerProps) {
     props.onOpenMemory,
     atTab,
     providers,
+    agentDisabledIds,
+    agentHiddenIds,
+    agentPrefOrder,
     tasks,
     id,
     tx,

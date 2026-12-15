@@ -9,6 +9,7 @@ import {
   POLICY_PAGE,
   REGISTRY_PAGE,
   SKILLS_PAGE,
+  TANGWORKER_PAGE,
 } from "./model";
 
 export function activateSettingsPages(): () => void {
@@ -21,6 +22,15 @@ export function activateSettingsPages(): () => void {
       order: 450,
       keywords: ["agent", "acp", "registry", "install", "update", "Coding Agents"],
       component: lazyComponent(() => import("./AgentRegistryPage").then((m) => m.AgentRegistryPage)),
+    },
+    {
+      id: TANGWORKER_PAGE,
+      title: "TangWorker",
+      group: AGENTS_GROUP,
+      // 紧邻「智能体配置」下方，拥有完整右侧宽屏空间管理供应商与模型能力
+      order: 452,
+      keywords: ["tangworker", "provider", "model", "api key", "pi", "ruito", "thinking", "vision"],
+      component: lazyComponent(() => import("./TangWorkerSettingsPage").then((m) => m.TangWorkerSettingsPage)),
     },
     {
       id: AGENT_PLUGINS_PAGE,

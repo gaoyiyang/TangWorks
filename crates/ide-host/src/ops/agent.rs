@@ -2169,6 +2169,49 @@ pub async fn agent_skills_install(
         .await
 }
 
+/// 从本地文件夹或 `SKILL.md` / `.md` 文件导入技能到 `~/.agents/skills`（User）或 `<workspace>/.agents/skills`（Workspace）。
+#[command(trust = always)]
+pub async fn agent_skills_import_local(
+    host: &Host,
+    window: &str,
+    source_path: String,
+    scope: McpScope,
+    overwrite: bool,
+) -> IdeResult<Vec<AgentSkillState>> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    if scope == McpScope::Workspace {
+        host.require_trust(window)?;
+    }
+    let home = dirs::home_dir();
+    let target_root = match scope {
+        McpScope::User => home
+            .as_ref()
+            .map(|h| h.join(".agents").join("skills"))
+            .ok_or_else(|| IdeError::invalid("Could not determine home directory for user skills"))?,
+        McpScope::Workspace => project
+            .as_ref()
+            .map(|p| p.root.join(".agents").join("skills"))
+            .ok_or_else(|| IdeError::invalid("Open a project to import workspace skills"))?,
+    };
+    let source = std::path::PathBuf::from(source_path.trim());
+    blocking(move || {
+        ide_agent::skills::import_local_skill(&source, &target_root, overwrite).map_err(IdeError::invalid)
+    })
+    .await?;
+
+    let event = IdeEvent::SettingsChanged { key: "agents.skills".into() };
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        p.sink.emit(event.clone());
+    }
+
+    let policy = host_skills_policy(host, project.as_deref());
+    let plug_policy = host_plugins_policy(host, project.as_deref());
+    let secrets = host.agent_secrets.clone();
+    blocking(move || Ok(resolve_skills_with_host_plugins(&policy, &plug_policy, home.as_deref(), Some(&*secrets))))
+        .await
+}
+
 /// The user's and the workspace's skill policies (`[agents.skills.<name>]`).
 fn skills_maps(
     host: &Host,
@@ -2982,7 +3025,18 @@ pub async fn agent_automation_save(
         let validated = match &project {
             Some(p) => {
                 p.require_trust()?;
-                validate_project_root(&p.root, Some(&root.0))?
+                // 工作台窗口（tangworks-chats）承载本机所有纳管项目与已信任项目的自动化计划，
+                // 编辑或新建跨项目计划时允许通过工作台纳管目录校验或已信任项目校验。
+                if is_workbench_chat_root(&p.root)
+                    && root.0.is_absolute()
+                    && let Ok(canon) = dunce::canonicalize(&root.0)
+                    && (super::workbench::is_workbench_root(&host.config_dir, &canon)
+                        || host.trust.window_trusted(&canon).unwrap_or(false))
+                {
+                    canon
+                } else {
+                    validate_project_root_with_workbench(&p.root, &host.config_dir, Some(&root.0))?
+                }
             }
             None => {
                 if !host.trust.window_trusted(&root.0)? {
@@ -3544,6 +3598,7 @@ ide_command::domain!(
     agent_save_system_instructions,
     agent_sign_out,
     agent_skills_browse,
+    agent_skills_import_local,
     agent_skills_install,
     agent_skills_list,
     agent_skills_preview,

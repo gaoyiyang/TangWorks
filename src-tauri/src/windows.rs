@@ -35,7 +35,7 @@ use tauri::{AppHandle, Emitter, Manager, Theme, WebviewWindow, WebviewWindowBuil
 pub const LAUNCH_EVENT: &str = "openidea://launch";
 
 /// 应用展示名称：Debug 模式启动时统一追加 `-DEBUG` 后缀，便于与 Release 正式版区分
-pub const APP_TITLE: &str = if cfg!(debug_assertions) { "TangWorks-DEBUG" } else { "TangWorks" };
+pub const APP_TITLE: &str = if cfg!(debug_assertions) { "Ruito-DEBUG" } else { "Ruito" };
 const MAIN: &str = "main";
 const PREFIX: &str = "project-";
 const CASCADE: f64 = 28.0;
@@ -1387,6 +1387,10 @@ fn create_window_for_url(
     }
     if let Some(explicit_url) = url {
         config.url = tauri::WebviewUrl::App(explicit_url.into());
+    } else if launch.project.is_some() || launch.remote.is_some() || !launch.files.is_empty() {
+        // 恢复上次保存的项目窗口或直接打开项目/文件的新窗口必须固定为独立编辑器模式，
+        // 避免前端按「记住启动模式=工作台」把多个恢复出来的项目窗口全部劫持为工作台。
+        config.url = tauri::WebviewUrl::App("index.html?tangworksMode=editor".into());
     }
     // Cascade from the window the user is looking at; window-state overrides
     // this with the remembered geometry when it has one for the label.

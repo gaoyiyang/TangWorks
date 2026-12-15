@@ -53,9 +53,9 @@ const COLLAB_TOOL_NAMES: readonly CollabToolKind[] = [
   "get_agent_session",
 ];
 
-/** 提取标准 MCP 工具名后缀（匹配 `mcp__tangworks-collab__<tool>` 或裸名）。 */
+/** 提取标准 MCP 工具名后缀（匹配 `mcp__tangworks-collab__<tool>`、`tangworks-collab: <tool>` 或裸名）。 */
 export function collabToolKind(title: string): CollabToolKind | null {
-  const lower = title.trim().toLowerCase();
+  const lower = title.trim().toLowerCase().replace(/:\s+/g, ":");
   for (const name of COLLAB_TOOL_NAMES) {
     if (
       lower === name ||

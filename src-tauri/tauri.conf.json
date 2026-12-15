@@ -14,14 +14,14 @@
       {
         "label": "main",
         "create": false,
-        "title": "TangWorks",
+        "title": "Ruito",
         "width": 1440,
         "height": 900,
         "minWidth": 400,
         "minHeight": 500,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
-        "backgroundColor": "#E9EAEE",
+        "backgroundColor": "#171416",
         "dragDropEnabled": true
       }
     ],

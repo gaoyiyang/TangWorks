@@ -116,6 +116,7 @@ agent_set_task_tags                          always             project_host bin
 agent_shell                                  trusted            project_host bindings async
 agent_sign_out                               trusted            project_host bindings async
 agent_skills_browse                          always             project_host bindings async
+agent_skills_import_local                    always             project_host bindings async
 agent_skills_install                         always             project_host bindings async
 agent_skills_list                            always             project_host bindings async
 agent_skills_preview                         always             project_host bindings async

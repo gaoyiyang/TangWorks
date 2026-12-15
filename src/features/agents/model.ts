@@ -14,6 +14,8 @@ export const TASK_DRAG = "application/x-openidea-agent-task";
 export const GROUP_DRAG = "application/x-openidea-agent-group";
 /** Settings › Agents › Agent Setup. */
 export const REGISTRY_PAGE = "agents.list";
+/** Settings › Agents › TangWorker: dedicated provider & model capability management page. */
+export const TANGWORKER_PAGE = "agents.tangworker";
 /** The Settings folder holding the agent pages. */
 export const AGENTS_GROUP = "Agents";
 /** Settings › Agents › Agent Plugins: composite agent bundles (skills, MCP, rules, hooks). */
@@ -91,6 +93,10 @@ export function providerIcon(provider: string): string {
   const id = ICON_ALIASES[provider] ?? (provider.startsWith("hermes-") ? "hermes" : provider);
   return isIconName(`agent-${id}`) ? `agent-${id}` : "toolwindow-agents";
 }
+
+/** 非 ACP 原生驱动智能体（内置 TangWorker 与原生 CLI 协议），连接状态栏应展示引擎状态而非 ACP。 */
+const NATIVE_ENGINE_PROVIDERS: ReadonlySet<string> = new Set(["tangworker", "claude", "codex", "copilot"]);
+export const isNativeEngineProvider = (provider: string) => NATIVE_ENGINE_PROVIDERS.has(provider);
 
 export const isBusy = (s: AgentStatus) => s === "running" || s === "starting" || s === "needsInput";
 

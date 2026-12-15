@@ -86,6 +86,7 @@ import {
   HOME,
   moveTaskProject,
   restoreTask,
+  setActiveWorkbenchComposer,
   setTaskTags,
   softDeleteTask,
   setTasksUnread,
@@ -1351,10 +1352,13 @@ export function TangWorksWorkbenchView() {
           worktreeRoot: string;
         };
     const items: RecentItem[] = [];
+    // 非搜索状态下，「最近」分区不将已有父会话的委派/提问子代理作为平级孤立项重复展示
+    const allLiveIds = new Set(allTasks.map((t) => t.id));
     for (const task of allTasks) {
       const archived = task.status === "archived";
       if (!showArchivedSessions && archived) continue;
       if (task.deletedMs != null && !showDeletedSessions) continue;
+      if (!q && task.parentTaskId && allLiveIds.has(task.parentTaskId)) continue;
       items.push({
         kind: "live",
         key: `live:${task.id}`,
@@ -1557,24 +1561,49 @@ export function TangWorksWorkbenchView() {
   const activeWorkspacePath =
     activeTask?.cwd || activeTask?.projectRoot || activeFileWorkspacePath || targetProjectRoot || project?.root || "";
 
+  // 同步当前工作台可见画布到 agents store，确保右侧项目树「发送给 Agent」能精准投递到新建会话页或当前活跃会话
+  useEffect(() => {
+    const key = activeCanvas.kind === AGENT_HOME_KIND ? HOME : (activeTaskId ?? HOME);
+    setActiveWorkbenchComposer(key);
+    return () => setActiveWorkbenchComposer(null);
+  }, [activeCanvas.kind, activeTaskId]);
+
   useEffect(() => {
     let alive = true;
+    let changesTimer: number | null = null;
+    let snapTimer: number | null = null;
     const syncChanges = () => {
       void fetchWorkspaceChanges(activeWorkspacePath).then((list) => {
         if (alive) setChanges(list);
       });
     };
+    const scheduleChanges = () => {
+      if (changesTimer !== null) window.clearTimeout(changesTimer);
+      changesTimer = window.setTimeout(() => {
+        changesTimer = null;
+        if (alive) syncChanges();
+      }, 450);
+    };
+    const scheduleWorkbenchRefresh = () => {
+      if (snapTimer !== null) window.clearTimeout(snapTimer);
+      snapTimer = window.setTimeout(() => {
+        snapTimer = null;
+        if (alive) void refreshWorkbench({ silent: true });
+      }, 1200);
+    };
     syncChanges();
+    // 对高频 vcsChanged 事件做防抖合并，避免 Agent 连续写文件/执行 Git 命令时并发刷爆快照导致界面卡顿或未响应
     const offVcs = onIdeEvent("vcsChanged", () => {
-      syncChanges();
-      // 分支切换或 Git 状态变更时静默刷新左侧工作树快照，确保面包屑与分支列表即时同步最新分支名
-      void refreshWorkbench({ silent: true });
+      scheduleChanges();
+      scheduleWorkbenchRefresh();
     });
-    window.addEventListener("focus", syncChanges);
+    window.addEventListener("focus", scheduleChanges);
     return () => {
       alive = false;
+      if (changesTimer !== null) window.clearTimeout(changesTimer);
+      if (snapTimer !== null) window.clearTimeout(snapTimer);
       offVcs();
-      window.removeEventListener("focus", syncChanges);
+      window.removeEventListener("focus", scheduleChanges);
     };
   }, [activeWorkspacePath, fetchWorkspaceChanges, refreshWorkbench]);
 
@@ -3326,9 +3355,17 @@ export function TangWorksWorkbenchView() {
       if (!alive) return;
       void refreshGitLog();
     });
-    const offVcs = onIdeEvent("vcsChanged", () => void refreshGitLog());
+    let gitLogTimer: number | null = null;
+    const offVcs = onIdeEvent("vcsChanged", () => {
+      if (gitLogTimer !== null) window.clearTimeout(gitLogTimer);
+      gitLogTimer = window.setTimeout(() => {
+        gitLogTimer = null;
+        if (alive) void refreshGitLog();
+      }, 600);
+    });
     return () => {
       alive = false;
+      if (gitLogTimer !== null) window.clearTimeout(gitLogTimer);
       offVcs();
     };
   }, [inspectorTab, refreshGitLog, rightInspectorOpen]);
@@ -4626,6 +4663,27 @@ export function TangWorksWorkbenchView() {
                                                   data-session-row={task.id}
                                                   onContextMenu={(e) => showLiveTaskContextMenu(e, task)}
                                                 >
+                                                  {/* 子会话展开/收起按钮置于行最左侧，与树节点折叠箭头保持同一侧触发 */}
+                                                  {hasChildren && (
+                                                    <button
+                                                      type="button"
+                                                      className={styles.childToggle}
+                                                      title={tx("Sub-sessions")}
+                                                      aria-expanded={childrenOpen}
+                                                      onClick={() =>
+                                                        setExpandedParents((prev) => ({
+                                                          ...prev,
+                                                          [task.id]: !childrenOpen,
+                                                        }))
+                                                      }
+                                                    >
+                                                      <Icon
+                                                        name={childrenOpen ? "chevron-down" : "chevron-right"}
+                                                        size={11}
+                                                      />
+                                                      <span>{children.length}</span>
+                                                    </button>
+                                                  )}
                                                   <button
                                                     type="button"
                                                     className={clsx(
@@ -4698,26 +4756,6 @@ export function TangWorksWorkbenchView() {
                                                       {shortAge(task.updatedMs)}
                                                     </span>
                                                   </button>
-                                                  {hasChildren && (
-                                                    <button
-                                                      type="button"
-                                                      className={styles.childToggle}
-                                                      title={tx("Sub-sessions")}
-                                                      aria-expanded={childrenOpen}
-                                                      onClick={() =>
-                                                        setExpandedParents((prev) => ({
-                                                          ...prev,
-                                                          [task.id]: !childrenOpen,
-                                                        }))
-                                                      }
-                                                    >
-                                                      <Icon
-                                                        name={childrenOpen ? "chevron-down" : "chevron-right"}
-                                                        size={11}
-                                                      />
-                                                      <span>{children.length}</span>
-                                                    </button>
-                                                  )}
                                                   <div className={styles.rowHoverActions}>
                                                     {!nestedChild && !isDeleted && (
                                                       <IconButton
@@ -5116,27 +5154,37 @@ export function TangWorksWorkbenchView() {
                       </div>
                     </div>
 
-                    {sectionsOpen.chats && (
-                      <div className={styles.flatSectionList}>
-                        {liveChats.length === 0 ? (
-                          <button
-                            type="button"
-                            className={styles.emptyWorktreeAction}
-                            onClick={() => startNewSessionAt(standaloneChatRoot ?? null, null)}
-                          >
-                            <T>No active chats — click to start one</T>
-                          </button>
-                        ) : (
-                          liveChats.map((task) => {
-                            const isActive = activeTaskId === task.id;
-                            const isArchived = task.status === "archived";
-                            const pinKey = `live:${task.id}`;
-                            const isPinned = pinnedRankMap.has(pinKey);
-                            const busy =
-                              task.status === "running" || task.status === "starting" || task.status === "needsInput";
-                            return (
+                    {sectionsOpen.chats &&
+                      (() => {
+                        // 聊天分区同样按父子关系聚合委派/提问子会话，避免子代理平铺成孤立项且支持在父行最左侧展开查看
+                        const chatIdSet = new Set(liveChats.map((t) => t.id));
+                        const chatChildrenByParent = new Map<string, AgentTask[]>();
+                        const topChatTasks: AgentTask[] = [];
+                        for (const t of liveChats) {
+                          if (t.parentTaskId && chatIdSet.has(t.parentTaskId)) {
+                            const list = chatChildrenByParent.get(t.parentTaskId) ?? [];
+                            list.push(t);
+                            chatChildrenByParent.set(t.parentTaskId, list);
+                          } else {
+                            topChatTasks.push(t);
+                          }
+                        }
+                        const renderChatRow = (task: AgentTask, nestedChild = false) => {
+                          const isActive = activeTaskId === task.id;
+                          const isArchived = task.status === "archived";
+                          const pinKey = `live:${task.id}`;
+                          const isPinned = pinnedRankMap.has(pinKey);
+                          const busy =
+                            task.status === "running" || task.status === "starting" || task.status === "needsInput";
+                          const children = nestedChild ? [] : (chatChildrenByParent.get(task.id) ?? []);
+                          const hasChildren = children.length > 0;
+                          const childrenOpen =
+                            !!expandedParents[task.id] ||
+                            !!treeQuery.trim() ||
+                            children.some((c) => c.id === activeTaskId);
+                          return (
+                            <div key={`chat:${task.id}`}>
                               <div
-                                key={`chat:${task.id}`}
                                 className={clsx(
                                   styles.sessionRowWrap,
                                   isActive && styles.sessionRowWrapActive,
@@ -5146,13 +5194,40 @@ export function TangWorksWorkbenchView() {
                                 data-session-row={task.id}
                                 onContextMenu={(e) => showLiveTaskContextMenu(e, task)}
                               >
+                                {/* 子会话展开/收起按钮统一放在行最左侧 */}
+                                {hasChildren && (
+                                  <button
+                                    type="button"
+                                    className={styles.childToggle}
+                                    title={tx("Sub-sessions")}
+                                    aria-expanded={childrenOpen}
+                                    onClick={() =>
+                                      setExpandedParents((prev) => ({
+                                        ...prev,
+                                        [task.id]: !childrenOpen,
+                                      }))
+                                    }
+                                  >
+                                    <Icon name={childrenOpen ? "chevron-down" : "chevron-right"} size={11} />
+                                    <span>{children.length}</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   className={clsx(styles.sessionRow, isActive && styles.sessionRowActive)}
                                   title={task.title}
                                   onClick={() => void openLiveTask(task)}
                                 >
-                                  <Icon name={agentBrandIcon(task.provider)} size={13} />
+                                  <Icon
+                                    name={
+                                      nestedChild
+                                        ? task.relation === "ask"
+                                          ? "help"
+                                          : "branch"
+                                        : agentBrandIcon(task.provider)
+                                    }
+                                    size={13}
+                                  />
                                   <span className={styles.sessionTitle}>{task.title}</span>
                                   {isPinned && <Icon name="pin" size={11} className={styles.pinnedIcon} />}
                                   {isArchived && <span className={styles.pill}>{tx("Archived")}</span>}
@@ -5205,11 +5280,30 @@ export function TangWorksWorkbenchView() {
                                   )}
                                 </div>
                               </div>
-                            );
-                          })
-                        )}
-                      </div>
-                    )}
+                              {hasChildren && childrenOpen && (
+                                <div className={styles.childSessionList}>
+                                  {children.map((child) => renderChatRow(child, true))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        };
+                        return (
+                          <div className={styles.flatSectionList}>
+                            {topChatTasks.length === 0 ? (
+                              <button
+                                type="button"
+                                className={styles.emptyWorktreeAction}
+                                onClick={() => startNewSessionAt(standaloneChatRoot ?? null, null)}
+                              >
+                                <T>No active chats — click to start one</T>
+                              </button>
+                            ) : (
+                              topChatTasks.map((task) => renderChatRow(task, false))
+                            )}
+                          </div>
+                        );
+                      })()}
                   </div>
                 );
               }
@@ -6458,19 +6552,22 @@ export function TangWorksWorkbenchView() {
           },
         ]}
       >
-        <Input
-          autoFocus
-          value={renameValue}
-          onChange={(e) => setRenameValue(e.target.value)}
-          placeholder={tx("Conversation title…")}
-          aria-label={tx("Conversation title…")}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              void commitRenameTask();
-            }
-          }}
-        />
+        <div className={styles.renameDialogBody}>
+          <Input
+            autoFocus
+            className={styles.renameDialogInput}
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
+            placeholder={tx("Conversation title…")}
+            aria-label={tx("Conversation title…")}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void commitRenameTask();
+              }
+            }}
+          />
+        </div>
       </Dialog>
       <LinkedWorkspaceModal
         open={linkedModalOpen}

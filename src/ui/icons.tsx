@@ -25,6 +25,7 @@ import { useId, useLayoutEffect, useMemo, useRef, type CSSProperties } from "rea
 import clsx from "clsx";
 import { create } from "zustand";
 import styles from "./icons.module.css";
+import ruitoAvatarPng from "../../src-tauri/icons/128x128.png";
 
 const RAW = import.meta.glob<string>(["./expui/**/*.svg", "./openidea/**/*.svg", "./brands/*.svg"], {
   query: "?raw",
@@ -270,6 +271,7 @@ const ICONS = {
   "toolwindow-nuget": "openidea/toolwindows/nuget",
   "toolwindow-ports": "openidea/toolwindows/ports",
   // Coding agents (logos via Paseo)
+  "agent-tangworker": "openidea/agents/tangworker",
   "agent-claude": "openidea/agents/claude",
   "agent-codex": "openidea/agents/codex",
   "agent-gemini": "openidea/agents/gemini",
@@ -968,6 +970,12 @@ export interface IconProps {
 }
 
 export function Icon(props: IconProps) {
+  // TangWorker 内置引擎图标统一使用 Ruito 头像，保持品牌视觉一致
+  if (props.name === "agent-tangworker") {
+    return (
+      <ImageIcon {...props} name={ruitoAvatarPng} style={{ borderRadius: "25%", objectFit: "cover", ...props.style }} />
+    );
+  }
   return isImageIcon(props.name) ? <ImageIcon {...props} /> : <SvgIcon {...props} />;
 }
 
