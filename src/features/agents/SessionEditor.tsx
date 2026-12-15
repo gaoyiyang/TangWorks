@@ -284,7 +284,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
           {view && <SubagentBar task={task} path={path} cards={cards} onNavigate={setPath} />}
           <FoldedContent.Provider value={finding && shown}>
             <Stream
-              key={view ?? ""}
+              key={`${task.id}:${view ?? ""}`}
               task={task}
               entries={viewEntries ?? null}
               loadError={loadError}
